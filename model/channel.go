@@ -1668,7 +1668,14 @@ func (channel *Channel) GetStatusCodeMapping() string {
 }
 
 func (channel *Channel) Insert() error {
+	return channel.InsertWithEgressIdentity(nil)
+}
+
+func (channel *Channel) InsertWithEgressIdentity(identity *AuthSessionIdentity) error {
 	err := DB.Session(&gorm.Session{Logger: gormlogger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if err := validateChannelEgressPolicyForInsert(tx, []Channel{*channel}, identity); err != nil {
+			return err
+		}
 		channel.ChannelInfo.KeyEntryRevision = 0
 		channel.ChannelInfo.AuthorizationEpoch = 0
 		if err := tx.Create(channel).Error; err != nil {
@@ -1782,6 +1789,26 @@ func (channel *Channel) saveConfiguration(omit ...string) error {
 		var current Channel
 		if err := lockForUpdate(tx).First(&current, "id = ?", channel.Id).Error; err != nil {
 			return err
+		}
+		baseline := current
+		if err := current.MergeSettingPatch(channel.Setting); err != nil {
+			return err
+		}
+		channel.Setting = current.Setting
+		// Only an actual egress policy edit joins the egress write order. Every
+		// other settings save must neither depend on the egress lock anchor row
+		// nor serialize behind egress management writes.
+		egressChanged, err := EgressPolicyChanged(baseline.Setting, channel.Setting)
+		if err != nil {
+			return err
+		}
+		if egressChanged {
+			if err := LockEgressPolicyTx(tx); err != nil {
+				return err
+			}
+			if err := EgressChannelPolicyChangedTx(tx, &baseline, channel, nil); err != nil {
+				return err
+			}
 		}
 		if err := tx.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
 			return err
@@ -2612,6 +2639,9 @@ func (channel *Channel) ValidateSettings() error {
 	if err := channelParams.ValidateRequestLimits(); err != nil {
 		return err
 	}
+	if err := channelParams.NormalizeEgressNodePolicy(); err != nil {
+		return err
+	}
 	if err := common.ValidateChannelSupportedEndpoints(channel.Type, channelParams); err != nil {
 		return err
 	}
@@ -2681,9 +2711,8 @@ func (channel *Channel) AdmitsModelIdentity(requested, canonical string, catalog
 		FoldModelIDASCII(requested) == FoldModelIDASCII(canonical) && channel.ModelIDCaseInsensitive()
 }
 
-// MergeSettingPatch preserves the model-case override for older clients that
-// replace settings without knowing this field. Every other setting keeps the
-// existing replacement semantics; explicit null restores policy inheritance.
+// MergeSettingPatch preserves selected security-sensitive settings for older
+// clients that replace the setting object without knowing newly added fields.
 func (channel *Channel) MergeSettingPatch(patch *string) error {
 	if patch == nil {
 		return nil
@@ -2694,7 +2723,7 @@ func (channel *Channel) MergeSettingPatch(patch *string) error {
 			return err
 		}
 	}
-	if _, supplied := updates["model_id_case_insensitive"]; supplied || channel.Setting == nil || *channel.Setting == "" {
+	if channel.Setting == nil || *channel.Setting == "" {
 		channel.Setting = patch
 		return nil
 	}
@@ -2702,15 +2731,52 @@ func (channel *Channel) MergeSettingPatch(patch *string) error {
 	if err := common.UnmarshalJsonStr(*channel.Setting, &stored); err != nil {
 		return err
 	}
-	value, exists := stored["model_id_case_insensitive"]
-	if !exists {
-		channel.Setting = patch
-		return nil
-	}
 	if updates == nil {
 		updates = make(map[string]json.RawMessage)
 	}
-	updates["model_id_case_insensitive"] = value
+	injected := false
+	if _, supplied := updates["model_id_case_insensitive"]; !supplied {
+		if value, exists := stored["model_id_case_insensitive"]; exists {
+			updates["model_id_case_insensitive"] = value
+			injected = true
+		}
+	}
+	mode, modeProvided := updates["egress_node_mode"]
+	if !modeProvided || common.GetJsonType(mode) == "null" {
+		if value, exists := stored["egress_node_mode"]; exists {
+			updates["egress_node_mode"] = value
+			mode = value
+			injected = true
+		}
+	}
+	modeValue := ""
+	if common.GetJsonType(mode) == "string" {
+		_ = common.Unmarshal(mode, &modeValue)
+	}
+	if modeValue == "" {
+		if storedMode, exists := stored["egress_node_mode"]; exists {
+			updates["egress_node_mode"] = storedMode
+			injected = true
+			if common.GetJsonType(storedMode) == "string" {
+				_ = common.Unmarshal(storedMode, &modeValue)
+			}
+		}
+	}
+	if modeValue != dto.EgressNodeModeDirect {
+		refs, refsProvided := updates["egress_node_refs"]
+		if !refsProvided || common.GetJsonType(refs) == "null" {
+			if storedRefs, exists := stored["egress_node_refs"]; exists {
+				updates["egress_node_refs"] = storedRefs
+				injected = true
+			}
+		}
+	}
+	if !injected {
+		// Nothing from the stored setting had to be carried over, so keep the
+		// client's raw object verbatim instead of re-encoding map key order.
+		channel.Setting = patch
+		return nil
+	}
 	encoded, err := common.Marshal(updates)
 	if err != nil {
 		return err

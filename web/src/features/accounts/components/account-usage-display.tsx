@@ -3,6 +3,11 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
@@ -138,6 +143,44 @@ function rollingUsageBuckets(
   return buckets
 }
 
+function usageMessage(rawMessage: string): string {
+  const text = rawMessage.trim()
+  if (!text) return text
+  // An upstream body may be wrapped by the HTTP client into a single line
+  // like `Request failed with status code 429: {...}`. Reduce any embedded
+  // JSON object to its message fragment so the cell shows a short sentence.
+  const jsonStart = text.indexOf('{')
+  const candidate = jsonStart >= 0 ? text.slice(jsonStart) : text
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(candidate) as {
+        error?: { message?: unknown; type?: unknown } | string
+        message?: unknown
+      }
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim()
+      }
+      if (parsed.error && typeof parsed.error === 'object') {
+        if (
+          typeof parsed.error.message === 'string' &&
+          parsed.error.message.trim()
+        ) {
+          return parsed.error.message.trim()
+        }
+        if (typeof parsed.error.type === 'string' && parsed.error.type.trim()) {
+          return parsed.error.type.trim()
+        }
+      }
+      if (typeof parsed.message === 'string' && parsed.message.trim()) {
+        return parsed.message.trim()
+      }
+    } catch {
+      // Not JSON: fall through below.
+    }
+  }
+  return text.replaceAll(/\s+/g, ' ').trim()
+}
+
 function QuotaBucket(props: { bucket: AccountQuotaBucket }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -223,28 +266,32 @@ function QuotaBucket(props: { bucket: AccountQuotaBucket }) {
   ]
 
   return (
-    <div role='group' aria-label={label} className='space-y-1'>
-      <div className='flex flex-wrap justify-between gap-x-2'>
-        <span>{label}</span>
+    <div role='group' aria-label={label} className='min-w-0 space-y-1'>
+      <div className='flex min-w-0 flex-wrap justify-between gap-x-2'>
+        <span className='min-w-0 truncate'>{label}</span>
         {percentage && bucket.status === 'ready' && !unlimited && (
-          <span className='tabular-nums'>{percentText}</span>
+          <span className='shrink-0 tabular-nums'>{percentText}</span>
         )}
       </div>
       {bucket.status === 'unfetched' && (
-        <p className='text-muted-foreground'>
+        <p className='text-muted-foreground break-words'>
           {bucket.wireState === 'unknown'
             ? t('Quota is unknown')
             : t('Quota has not been fetched')}
         </p>
       )}
       {bucket.status === 'error' && (
-        <p role='alert' className='text-destructive'>
+        <p role='alert' className='text-destructive break-words'>
           {t('Failed to fetch quota')}
         </p>
       )}
-      {unlimited && <p className='text-muted-foreground'>{t('Unlimited')}</p>}
+      {unlimited && (
+        <p className='text-muted-foreground break-words'>{t('Unlimited')}</p>
+      )}
       {bucket.wireState === 'partial' && (
-        <p className='text-muted-foreground'>{t('Partial quota data')}</p>
+        <p className='text-muted-foreground break-words'>
+          {t('Partial quota data')}
+        </p>
       )}
       {bucket.status === 'ready' && !unlimited && (
         <>
@@ -268,7 +315,9 @@ function QuotaBucket(props: { bucket: AccountQuotaBucket }) {
                 return (
                   <div key={field.key} className='contents'>
                     <dt className='text-muted-foreground'>{field.label}</dt>
-                    <dd className='text-end tabular-nums'>{formatted}</dd>
+                    <dd className='text-end break-words tabular-nums'>
+                      {formatted}
+                    </dd>
                   </div>
                 )
               })}
@@ -300,33 +349,67 @@ export function AccountUsageDisplay(props: AccountUsageDisplayProps) {
       (bucket) => !rolling.some((window) => window.id === bucket.id)
     ),
   ]
-  const message = props.errorMessage ?? props.snapshot?.message
+  const rawMessage = props.errorMessage ?? props.snapshot?.message
+  // Known gateway sentences are localized and never split into JSON; an
+  // upstream body is reduced to a short readable sentence for the inline row
+  // and its original text stays in the tooltip.
+  const shown = rawMessage ? usageMessage(rawMessage) : ''
+  const message = shown ? t(shown) : undefined
+  // The tooltip carries the original upstream text when the inline summary
+  // differs from it; a known gateway sentence is shown localized as-is.
+  const detailMessage =
+    rawMessage && shown !== rawMessage ? rawMessage : undefined
   const supported = props.supported ?? true
 
   return (
-    <div className='min-w-0 space-y-2 text-xs'>
+    <div className='max-w-full min-w-0 space-y-2 overflow-hidden text-xs'>
       {buckets.map((bucket) => (
         <QuotaBucket key={bucket.id} bucket={bucket} />
       ))}
-      {message && (
-        <p
-          role='alert'
-          className='text-destructive flex items-start gap-1 break-words'
-        >
-          <AlertTriangle
-            className='mt-0.5 size-3 shrink-0'
-            aria-hidden='true'
-          />
-          {t(message)}
-        </p>
-      )}
+      {message &&
+        (detailMessage ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <p
+                  role='alert'
+                  className='text-destructive flex max-w-full min-w-0 items-start gap-1'
+                >
+                  <AlertTriangle
+                    className='mt-0.5 size-3 shrink-0'
+                    aria-hidden='true'
+                  />
+                  <span className='line-clamp-2 min-w-0 flex-1 break-words'>
+                    {message}
+                  </span>
+                </p>
+              }
+            />
+            <TooltipContent className='max-w-[320px] break-words whitespace-pre-wrap'>
+              {detailMessage}
+            </TooltipContent>
+          </Tooltip>
+        ) : (
+          <p
+            role='alert'
+            className='text-destructive flex max-w-full min-w-0 items-start gap-1'
+          >
+            <AlertTriangle
+              className='mt-0.5 size-3 shrink-0'
+              aria-hidden='true'
+            />
+            <span className='line-clamp-2 min-w-0 flex-1 break-words'>
+              {message}
+            </span>
+          </p>
+        ))}
       {!supported && buckets.length === 0 && !message && (
-        <p className='text-muted-foreground'>
+        <p className='text-muted-foreground break-words'>
           {t('Plan usage is not supported for this account')}
         </p>
       )}
       {supported && buckets.length === 0 && !message && (
-        <p className='text-muted-foreground'>
+        <p className='text-muted-foreground break-words'>
           {t('Usage has not been fetched')}
         </p>
       )}

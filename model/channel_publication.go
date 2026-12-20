@@ -292,6 +292,8 @@ type BatchChannelPublication struct {
 	// Audit is the secret-free audit obligation committed with the rows. An empty
 	// EventId records no audit here, which keeps pre-existing callers working.
 	Audit AuditEventDraft
+	// EgressIdentity authorizes creation of restricted channel policies.
+	EgressIdentity *AuthSessionIdentity
 }
 
 // BatchInsertChannelsWithAudit inserts every channel, its allocations, its
@@ -313,6 +315,10 @@ func BatchInsertChannelsWithAudit(channels []Channel, publication BatchChannelPu
 			panic(r)
 		}
 	}()
+	if err := validateChannelEgressPolicyForInsert(tx, channels, publication.EgressIdentity); err != nil {
+		tx.Rollback()
+		return err
+	}
 	// Insert in bounded chunks. The rows are inserted as pointer slices so GORM
 	// fills each generated ID on the caller's own elements; a value chunk would
 	// only populate a copy and the caller would never see the new IDs.
@@ -550,6 +556,12 @@ func updateChannelStatusAtomic(channelID int, status int, reason string, require
 // optional key/mode edit reconciled against the authoritative allocation rows in
 // the same transaction.
 type ChannelConfigEdit struct {
+	// PreLock acquires cross-row policy fences before the owning channel lock.
+	PreLock func(tx *gorm.DB) error
+	// EgressIdentity is the authenticated browser session making any policy change.
+	EgressIdentity *AuthSessionIdentity
+	// Validate runs after the effective locked edit is assembled and before SQL writes.
+	Validate func(tx *gorm.DB, baseline, stored *Channel) error
 	// Apply writes the requested configuration columns onto the freshly read row.
 	// It runs inside the transaction after the row is locked, so a stale request
 	// snapshot cannot put back a key or scope another writer replaced. baseline is
@@ -615,7 +627,7 @@ func updateChannelConfigAtomic(channelID int, edit ChannelConfigEdit, requiredTa
 	defer pollingLock.Unlock()
 	var committed *Channel
 	var keyChanged bool
-	err := ChannelBudgetTransaction(context.Background(), channelID, func(tx *gorm.DB) error {
+	err := ChannelBudgetTransactionWithPreLock(context.Background(), channelID, edit.PreLock, func(tx *gorm.DB) error {
 		var stored Channel
 		if err := tx.First(&stored, channelID).Error; err != nil {
 			return err
@@ -659,6 +671,14 @@ func updateChannelConfigAtomic(channelID int, edit ChannelConfigEdit, requiredTa
 			return err
 		}
 		keyChanged = changedKey
+		if err := EgressChannelPolicyChangedTx(tx, &baseline, &stored, edit.EgressIdentity); err != nil {
+			return err
+		}
+		if edit.Validate != nil {
+			if err := edit.Validate(tx, &baseline, &stored); err != nil {
+				return err
+			}
+		}
 		if edit.Apply != nil {
 			if err := invalidateChannelCheckinTx(tx, &baseline, &stored); err != nil {
 				return err

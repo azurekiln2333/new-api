@@ -2,9 +2,12 @@ package model
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,13 +18,22 @@ import (
 	"gorm.io/gorm"
 )
 
+type accountStoreLegacySchema struct {
+	Id          int    `gorm:"primaryKey"`
+	Name        string `gorm:"type:varchar(100);not null;index"`
+	Platform    string `gorm:"type:varchar(50);not null;index"`
+	Type        string `gorm:"type:varchar(20);not null;index"`
+	Credentials string `gorm:"type:text"`
+}
+
+func (accountStoreLegacySchema) TableName() string { return "accounts" }
+
 func assertChannelCheckinRowsGone(t *testing.T, channelIDs ...int) {
 	t.Helper()
 	var count int64
 	require.NoError(t, DB.Model(&ChannelCheckinState{}).Where("channel_id IN ?", channelIDs).Count(&count).Error)
 	assert.Zero(t, count, "deleting the account removes every binding bound to it")
 }
-
 func TestAccountStoreDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -45,9 +57,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
 			common.SetMainDatabaseType(dbType)
-			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &ChannelCheckinState{}))
+			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}, &ChannelCheckinState{}))
 			t.Cleanup(func() {
-				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &ChannelCheckinState{}))
+				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}, &ChannelCheckinState{}))
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
 				assert.NoError(t, connection.Close())
@@ -61,10 +73,30 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			t.Logf("account store engine=%s version=%s", dialect, version)
 			recorder := &migrationSQLRecorder{}
 			db = db.Session(&gorm.Session{Logger: recorder})
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			assert.Empty(t, recorder.schemaMutations(), "second fresh migration performs no DDL")
+			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.AutoMigrate(&accountStoreLegacySchema{}))
+			legacy := accountStoreLegacySchema{Id: 900001, Name: "legacy account", Platform: "legacy", Type: "oauth", Credentials: "legacy-sealed-envelope"}
+			require.NoError(t, db.Create(&legacy).Error)
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			var upgraded Account
+			require.NoError(t, DB.First(&upgraded, legacy.Id).Error)
+			assert.Equal(t, legacy.Name, upgraded.Name)
+			assert.Equal(t, legacy.Platform, upgraded.Platform)
+			assert.Equal(t, legacy.Type, upgraded.Type)
+			assert.Equal(t, legacy.Credentials, upgraded.Credentials)
+			assert.False(t, upgraded.Pinned)
+			assert.False(t, upgraded.Hidden)
+			assert.Empty(t, upgraded.GroupName)
+			tags, err := AccountMetadataTags(upgraded.Tags)
+			require.NoError(t, err)
+			assert.Empty(t, tags, "legacy tag projection defaults to an empty list")
+			recorder.reset()
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			assert.Empty(t, recorder.schemaMutations(), "second upgrade migration performs no DDL")
 
 			credentials := map[string]common.RawMessage{
 				"access_token": common.RawMessage(`"synthetic-model-access"`),
@@ -344,6 +376,145 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, 1, wins)
 				assert.Equal(t, 1, conflicts)
 			})
+			t.Run("sparse metadata preserves scheduler and source isolation", func(t *testing.T) {
+				owner, err := CreateAccount(t.Context(), AccountInput{
+					Name: common.GetPointer("metadata owner"), Platform: common.GetPointer("openai"), Type: common.GetPointer("oauth"),
+					Priority: common.GetPointer(0), Credentials: credentials,
+				})
+				require.NoError(t, err)
+				// The Team 4 field is used only when that additive schema is in
+				// the integrated tree. Never define a second scheduling column.
+				hasWeight := DB.Migrator().HasColumn(&Account{}, "weight")
+				state := map[string]any{"status": "disabled", "proxy_id": 27, "concurrency": 9, "usage_snapshot": `{"rate_limit":{"primary_window":{"used_percent":25}}}`, "rate_limit_reset_at": int64(99), "extra": `{"bound_channel_ids":[17],"keep":false}`}
+				if hasWeight {
+					state["weight"] = uint(7)
+				}
+				require.NoError(t, DB.Model(owner).Updates(state).Error)
+				before, err := GetAccount(t.Context(), owner.Id)
+				require.NoError(t, err)
+				local := AccountMetadataIdentity{Kind: "local", AccountID: owner.Id}
+				sources := []CPASource{{Name: "same", BaseURL: "https://one.invalid", Revision: "one"}, {Name: "same", BaseURL: "https://two.invalid", Revision: "two"}}
+				require.NoError(t, DB.Create(&sources).Error)
+				first := AccountMetadataIdentity{Kind: "cpa", SourceID: sources[0].Id, AuthIndex: "same.json"}
+				second := AccountMetadataIdentity{Kind: "cpa", SourceID: sources[1].Id, AuthIndex: "same.json"}
+				available := map[AccountMetadataIdentity]string{first: "one", second: "two"}
+				count, err := PatchAccountMetadata(t.Context(), AccountMetadataPatch{Items: []AccountMetadataIdentity{local, first}, Pinned: common.RawMessage(`true`), GroupName: common.RawMessage(`" Production "`), Tags: common.RawMessage(`[" one ","Two"]`)}, available)
+				require.NoError(t, err)
+				assert.Equal(t, 2, count)
+				for _, metadataFirst := range []bool{true, false} {
+					for _, concurrent := range []bool{false, true} {
+						t.Run(fmt.Sprintf("metadata-first=%t/concurrent=%t", metadataFirst, concurrent), func(t *testing.T) {
+							metadataWrite := func() error {
+								_, err := PatchAccountMetadata(t.Context(), AccountMetadataPatch{Items: []AccountMetadataIdentity{local, first}, Hidden: common.RawMessage(`false`), GroupName: common.RawMessage(`"Team A"`)}, available)
+								return err
+							}
+							schedulerWrite := func() error {
+								updates := map[string]any{"priority": 0, "notes": "scheduler edit"}
+								if hasWeight {
+									updates["weight"] = uint(7)
+								}
+								return DB.Model(&Account{}).Where("id = ?", owner.Id).Updates(updates).Error
+							}
+							if concurrent {
+								connection.SetMaxOpenConns(2)
+								defer connection.SetMaxOpenConns(1)
+								start, results := make(chan struct{}), make(chan error, 2)
+								var workers sync.WaitGroup
+								for _, write := range []func() error{metadataWrite, schedulerWrite} {
+									workers.Go(func() { <-start; results <- write() })
+								}
+								close(start)
+								workers.Wait()
+								close(results)
+								for result := range results {
+									require.NoError(t, result)
+								}
+							} else if metadataFirst {
+								require.NoError(t, metadataWrite())
+								require.NoError(t, schedulerWrite())
+							} else {
+								require.NoError(t, schedulerWrite())
+								require.NoError(t, metadataWrite())
+							}
+							stored, err := GetAccount(t.Context(), owner.Id)
+							require.NoError(t, err)
+							assert.Zero(t, stored.Priority)
+							assert.Equal(t, before.Credentials, stored.Credentials)
+							assert.Equal(t, before.ProxyId, stored.ProxyId)
+							assert.Equal(t, before.Extra, stored.Extra)
+							assert.Equal(t, before.Status, stored.Status)
+							assert.Equal(t, before.Concurrency, stored.Concurrency)
+							assert.Equal(t, before.UsageSnapshot, stored.UsageSnapshot)
+							assert.Equal(t, before.RateLimitResetAt, stored.RateLimitResetAt)
+							assert.Equal(t, "scheduler edit", stored.Notes)
+							assert.Equal(t, "Team A", stored.GroupName)
+							assert.JSONEq(t, `["one","Two"]`, stored.Tags, "group-only edits retain tags")
+							if hasWeight {
+								var weight uint
+								require.NoError(t, DB.Model(&Account{}).Select("weight").Where("id = ?", owner.Id).Scan(&weight).Error)
+								assert.Equal(t, uint(7), weight)
+							}
+						})
+					}
+				}
+				metadata, err := ListCPAAccountMetadata(t.Context(), nil)
+				require.NoError(t, err)
+				assert.Equal(t, "Team A", metadata[first].GroupName)
+				assert.NotContains(t, metadata, second)
+				_, err = PatchAccountMetadata(t.Context(), AccountMetadataPatch{Items: []AccountMetadataIdentity{local, {Kind: "local", AccountID: owner.Id + 99999}}, GroupName: common.RawMessage(`"must roll back"`)}, available)
+				assert.ErrorIs(t, err, ErrAccountMetadataNotFound)
+				stored, err := GetAccount(t.Context(), owner.Id)
+				require.NoError(t, err)
+				assert.Equal(t, "Team A", stored.GroupName)
+				for _, raw := range []string{`{"items":[{"kind":"local","account_id":1}],"pinned":null}`, `{"items":[{"kind":"local","account_id":1}],"tags":["a"," a "]}`, `{"items":[{"kind":"local","account_id":1,"source_id":2}],"hidden":false}`, `{"items":[{"kind":"local","account_id":1}],"weight":7}`, `{"items":[{"kind":"local","account_id":1}],"tags":[null]}`} {
+					_, err := ParseAccountMetadataPatch([]byte(raw))
+					assert.ErrorIs(t, err, ErrAccountInvalid, raw)
+				}
+				_, err = PatchAccountMetadata(t.Context(), AccountMetadataPatch{Items: []AccountMetadataIdentity{local, first}, Pinned: common.RawMessage(`false`), Hidden: common.RawMessage(`false`), GroupName: common.RawMessage(`""`), Tags: common.RawMessage(`[]`)}, available)
+				require.NoError(t, err)
+				stored, err = GetAccount(t.Context(), owner.Id)
+				require.NoError(t, err)
+				assert.False(t, stored.Pinned)
+				assert.False(t, stored.Hidden)
+				assert.Empty(t, stored.GroupName)
+				assert.Equal(t, "[]", stored.Tags)
+				for _, authIndex := range []string{"new.json", "NEW.json"} {
+					identity := AccountMetadataIdentity{Kind: "cpa", SourceID: sources[0].Id, AuthIndex: authIndex}
+					available[identity] = "one"
+					start, results := make(chan struct{}), make(chan error, 2)
+					connection.SetMaxOpenConns(2)
+					var workers sync.WaitGroup
+					for _, patch := range []AccountMetadataPatch{{Items: []AccountMetadataIdentity{identity}, Pinned: common.RawMessage(`true`)}, {Items: []AccountMetadataIdentity{identity}, Tags: common.RawMessage(`["keep"]`)}} {
+						workers.Go(func() { <-start; _, err := PatchAccountMetadata(t.Context(), patch, available); results <- err })
+					}
+					close(start)
+					workers.Wait()
+					close(results)
+					connection.SetMaxOpenConns(1)
+					for result := range results {
+						require.NoError(t, result)
+					}
+				}
+				metadata, err = ListCPAAccountMetadata(t.Context(), nil)
+				require.NoError(t, err)
+				for _, authIndex := range []string{"new.json", "NEW.json"} {
+					value, ok := metadata[AccountMetadataIdentity{Kind: "cpa", SourceID: sources[0].Id, AuthIndex: authIndex}]
+					require.True(t, ok)
+					assert.True(t, value.Pinned)
+					assert.Equal(t, []string{"keep"}, value.Tags)
+				}
+				require.NoError(t, DB.Transaction(func(tx *gorm.DB) error { return DeleteCPAAccountMetadataForSourceTx(tx, sources[0].Id) }))
+				_, err = PatchAccountMetadata(t.Context(), AccountMetadataPatch{Items: []AccountMetadataIdentity{second}, Hidden: common.RawMessage(`true`)}, available)
+				require.NoError(t, err)
+				metadata, err = ListCPAAccountMetadata(t.Context(), nil)
+				require.NoError(t, err)
+				assert.NotContains(t, metadata, first)
+				assert.True(t, metadata[second].Hidden)
+				assert.True(t, slices.Contains(metadata[second].Tags, "") == false)
+				_, err = PatchAccountMetadata(t.Context(), AccountMetadataPatch{Items: []AccountMetadataIdentity{second}, Pinned: common.RawMessage(`true`)}, map[AccountMetadataIdentity]string{second: "obsolete"})
+				assert.ErrorIs(t, err, ErrAccountConflict)
+				assert.False(t, errors.Is(err, ErrAccountStorage))
+			})
 			changed, err = UpdateAccount(t.Context(), created.Id, AccountInput{ExtraJSON: common.GetPointer(`{"large":9007199254740993,"enabled":false}`)})
 			require.NoError(t, err)
 			assert.JSONEq(t, `{"large":9007199254740993,"enabled":false}`, changed.Extra)
@@ -353,8 +524,8 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			assert.ErrorIs(t, err, ErrAccountInvalid)
 			before := *changed
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			assert.Empty(t, recorder.schemaMutations(), "migration with existing account data remains idempotent")
 			var storedEscrow AccountProxyEscrow
 			require.NoError(t, DB.First(&storedEscrow, escrow.Id).Error)

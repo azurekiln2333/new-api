@@ -1405,7 +1405,7 @@ describe('model cards', () => {
   })
 
   it.each([1, 2, 3, 4, 5, 6])(
-    'lays out %i model cards in equal grid columns with uniform fixed heights',
+    'lays out %i model cards so an incomplete last row fills the row without placeholder cards',
     (count) => {
       const models = Array.from({ length: count }, (_, index) =>
         pricingModel({ id: index + 1, model_name: `model-${index + 1}` })
@@ -1429,13 +1429,18 @@ describe('model cards', () => {
       const grid = cards[0]?.parentElement
       expect(grid?.children).toHaveLength(count)
       expect(grid).toHaveClass(
-        'grid',
-        'grid-cols-1',
+        'flex',
+        'flex-wrap',
         'items-stretch',
-        'md:grid-cols-2',
-        'xl:grid-cols-3'
+        '[&>*]:min-w-0',
+        '[&>*]:grow',
+        '[&>*]:basis-full',
+        'md:[&>*]:basis-[calc((100%_-_1rem)/2)]',
+        'xl:[&>*]:basis-[calc((100%_-_2rem)/3)]'
       )
-      expect(grid?.className).not.toMatch(/flex-wrap|basis-\[/)
+      expect(grid?.className).not.toMatch(
+        /\bgrid-cols-|md:grid-cols-|xl:grid-cols-/
+      )
       for (const card of cards) {
         expect(card?.parentElement).toBe(grid)
         // Fixed height per breakpoint, never min-h, so no content can grow it.

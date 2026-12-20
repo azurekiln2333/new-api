@@ -73,6 +73,71 @@ export interface AccountListParams {
   platform?: string
   type?: string
   status?: string
+  group_name?: string
+  tag?: string
+  pinned?: boolean
+  visibility?: AccountVisibility
+  sort?: AccountSortKey
+  order?: AccountSortOrder
+}
+
+export type AccountVisibility = 'visible' | 'all' | 'hidden'
+
+export type AccountSortKey =
+  | 'priority'
+  | 'weight'
+  | 'recent'
+  | 'quota_remaining'
+  | 'created'
+
+export type AccountSortOrder = 'asc' | 'desc'
+
+export interface AccountGroupOption {
+  name: string
+  count: number
+}
+
+// Metadata UI-owned fields. Priority, weight and scheduler state are never sent
+// by the metadata patch; omitted fields stay untouched on the server.
+export interface AccountMetadataPatch {
+  pinned?: boolean
+  hidden?: boolean
+  group_name?: string
+  tags?: string[]
+}
+
+export type AccountCredentialIdentity =
+  | { kind: 'local'; account_id: number }
+  | { kind: 'cpa'; source_id: number; auth_index: string }
+
+export interface AccountCredentialListResponse {
+  items: UnifiedAccountRow[]
+  total: number
+  page: number
+  page_size: number
+  groups: string[]
+  errors: {
+    source_id?: number
+    source_name?: string
+    code?: string
+    error_class?: string
+    message?: string
+  }[]
+}
+
+export interface AccountMetadataPatchResponse {
+  updated: number
+  items: AccountCredentialIdentity[]
+}
+
+export type AccountCredentialsParams = AccountListParams & {
+  source?: string
+}
+
+export interface AccountMetadataTarget {
+  id: AccountCredentialIdentity
+  rowId: string
+  name: string
 }
 
 export interface AccountImportResult {
@@ -101,9 +166,15 @@ export type UnifiedAccountRow =
       sourceKey: 'local'
       sourceLabel: string
       name: string
+      source_label?: string
+      row_id?: string
       platform: string
       type: string
       status: string
+      pinned?: boolean
+      hidden?: boolean
+      group_name?: string
+      tags?: string[]
       account: Account
     }
   | {
@@ -114,8 +185,14 @@ export type UnifiedAccountRow =
       sourceName: string
       sourceLabel: string
       name: string
+      source_label?: string
+      row_id?: string
       platform: string
       type: string
       status: string
+      pinned?: boolean
+      hidden?: boolean
+      group_name?: string
+      tags?: string[]
       credential: import('./cpa-types').CpaCredential
     }

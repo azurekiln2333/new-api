@@ -1,0 +1,5 @@
+{"file":".trellis/spec/backend/node-coordination.md","reason":"Cluster instance freshness and publication contract for egress member projection."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Cross-dialect model, transaction, and channel-setting persistence constraints."}
+{"file":".trellis/spec/backend/secure-verification.md","reason":"Root management proof and secret-free audit boundary."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Phase 1 spans model, API, relay transport, and frontend contracts."}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"Reuse existing system instance, proxy management, channel settings, and UI components."}

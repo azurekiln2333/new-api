@@ -1,8 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { RefreshCw } from 'lucide-react'
 import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { cn } from '@/lib/utils'
 
 import { getCpaSourceUsage } from '../cpa-api'
 import type { CpaCredential } from '../cpa-types'
@@ -98,25 +101,37 @@ export function CpaRowUsageCell(props: {
   }
 
   return (
-    <AccountUsageDisplay
-      provider={canonicalPlatform(provider)}
-      snapshot={usage.data?.usage}
-      supported={supported}
-      errorMessage={errorMessage}
-      refreshLabel={t('Refresh usage for {{name}}', {
-        name: props.displayName,
-      })}
-      refreshDisabled={props.stopped}
-      refreshPending={usage.isFetching}
-      onRefresh={
-        supported
-          ? () => {
-              if (!props.stopped && !usage.isFetching) {
-                void usage.refetch()
-              }
+    <div className='flex max-w-full min-w-0 items-start gap-1 text-xs'>
+      <div className='min-w-0 flex-1 overflow-hidden'>
+        <AccountUsageDisplay
+          provider={canonicalPlatform(provider)}
+          snapshot={usage.data?.usage}
+          supported={supported}
+          errorMessage={errorMessage}
+        />
+      </div>
+      {supported && (
+        <Button
+          size='icon'
+          variant='ghost'
+          className='size-7 shrink-0'
+          disabled={props.stopped || usage.isFetching}
+          aria-label={t('Refresh usage for {{name}}', {
+            name: props.displayName,
+          })}
+          title={t('Refresh usage')}
+          onClick={() => {
+            if (!props.stopped && !usage.isFetching) {
+              void usage.refetch()
             }
-          : undefined
-      }
-    />
+          }}
+        >
+          <RefreshCw
+            className={cn('size-3.5', usage.isFetching && 'animate-spin')}
+            aria-hidden='true'
+          />
+        </Button>
+      )}
+    </div>
   )
 }
