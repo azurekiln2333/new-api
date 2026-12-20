@@ -27,84 +27,137 @@ export type KeyRoutePriorityChange = {
 }
 
 /**
- * The priority a dragged Key takes when it lands between tiers, or null when
- * it already occupies the requested slot.
+ * The priority changes a dragged Key needs so it lands in the requested slot.
  *
- * Drag order is priority descending: dropping `before` a target outranks it,
- * dropping `after` ranks below it. A gap of at least two between neighbouring
- * tiers reuses the midpoint. Adjacent tiers have no room, so the cheaper side
- * is renumbered to make room, mirroring `planChannelPriorityMove` in the
- * gateway.
+ * The drop slot is resolved after the moving Key is removed from the list, so
+ * its two neighbours are the Keys that will actually flank it afterwards.
+ * Dropping where the Key already sits writes nothing. Between two Keys of one
+ * tier the Key joins that tier, so no priority is invented. Between two tiers
+ * it takes an integer midpoint; when those tiers are adjacent, the cheaper side
+ * is shifted as one block of consecutive tiers, preserving every other order
+ * and tier membership. Dropping at the front or end steps 10 past the boundary
+ * tier, clamped to the priority range. Weights never change, and entries whose
+ * priority did not move are never reported.
  */
-export function planKeyRoutePriority(
+export function planKeyRoutePriorityChanges(
   items: ModelKeyRouteItem[],
   movingId: string,
   targetId: string,
   position: 'before' | 'after'
-): number | null {
+): KeyRoutePriorityChange[] {
   const moving = items.find((item) => item.entry_id === movingId)
-  const target = items.find((item) => item.entry_id === targetId)
-  if (!moving || !target || movingId === targetId) return null
-  // Staying inside the same tier is a pure reorder: sharing a priority already
-  // makes those Keys weighted peers, so the priority must not change.
-  if (moving.effective_priority === target.effective_priority) return null
-  const levels = [
-    ...new Set(
-      items
-        .filter((item) => item.entry_id !== movingId)
-        .map((item) => item.effective_priority)
-    ),
-  ].sort((left, right) => right - left)
-  const targetIndex = levels.indexOf(target.effective_priority)
-  if (targetIndex < 0) return null
-  const index = targetIndex + (position === 'after' ? 1 : 0)
-  let hi = index > 0 ? levels[index - 1] : MAX_KEY_ROUTE_PRIORITY + 1
-  let lo = index < levels.length ? levels[index] : -MAX_KEY_ROUTE_PRIORITY - 1
+  if (!moving || movingId === targetId) return []
+  const rest = items.filter((item) => item.entry_id !== movingId)
+  const targetIndex = rest.findIndex((item) => item.entry_id === targetId)
+  if (targetIndex < 0) return []
+
+  const originalIndex = items.findIndex((item) => item.entry_id === movingId)
+  const slot = targetIndex + (position === 'after' ? 1 : 0)
+  if (slot === originalIndex) return []
+
+  const above = slot > 0 ? rest[slot - 1] : undefined
+  const below = slot < rest.length ? rest[slot] : undefined
+  const hi = above ? above.effective_priority : MAX_KEY_ROUTE_PRIORITY + 1
+  const lo = below ? below.effective_priority : -MAX_KEY_ROUTE_PRIORITY - 1
+
+  // Between two Keys of the same tier the drop joins that tier as a peer.
+  if (above && below && hi === lo) {
+    return hi === moving.effective_priority
+      ? []
+      : [{ entryId: movingId, priority: hi }]
+  }
+
+  // The Key already sorts strictly between these tiers, so the slot is set.
   if (moving.effective_priority < hi && moving.effective_priority > lo) {
-    return null
+    return []
   }
-  if (hi - lo < 2) {
-    const counts = new Map<number, number>()
-    for (const item of items) {
-      if (item.entry_id === movingId) continue
-      counts.set(
-        item.effective_priority,
-        (counts.get(item.effective_priority) ?? 0) + 1
-      )
+
+  const changes = new Map<string, number>()
+  const moved = (entryId: string, priority: number) =>
+    changes.set(entryId, priority)
+  let hiBound = hi
+  let loBound = lo
+
+  if (hiBound - loBound < 2) {
+    // No integer gap: shift the cheaper side by one, widening the shifted
+    // block until a gap opens on its far side.
+    const tiersByPriority = new Map<number, ModelKeyRouteItem[]>()
+    for (const item of rest) {
+      const group = tiersByPriority.get(item.effective_priority)
+      if (group) group.push(item)
+      else tiersByPriority.set(item.effective_priority, [item])
     }
-    let up = index - 1
-    let upCost = 0
-    while (up >= 0) {
-      upCost += counts.get(levels[up]) ?? 0
+    const tiers = [...tiersByPriority.entries()]
+      .sort(([left], [right]) => right - left)
+      .map(([priority, group]) => ({ priority, items: group }))
+    const aboveTier = above
+      ? tiers.findIndex((tier) => tier.priority === hi)
+      : -1
+    const belowTier = below
+      ? tiers.findIndex((tier) => tier.priority === lo)
+      : tiers.length
+
+    let upFrom = aboveTier
+    let upCount = 0
+    while (upFrom >= 0) {
+      upCount += tiers[upFrom].items.length
       const canStop =
-        (up === 0 && levels[up] < MAX_KEY_ROUTE_PRIORITY) ||
-        (up > 0 && levels[up - 1] - levels[up] > 1)
+        upFrom === 0
+          ? tiers[0].priority < MAX_KEY_ROUTE_PRIORITY
+          : tiers[upFrom - 1].priority - tiers[upFrom].priority >= 2
       if (canStop) break
-      up--
+      upFrom -= 1
     }
-    let down = index
-    let downCost = 0
-    while (down < levels.length) {
-      downCost += counts.get(levels[down]) ?? 0
+    let downTo = belowTier
+    let downCount = 0
+    while (downTo < tiers.length) {
+      downCount += tiers[downTo].items.length
       const canStop =
-        (down === levels.length - 1 &&
-          levels[down] > -MAX_KEY_ROUTE_PRIORITY) ||
-        (down + 1 < levels.length && levels[down] - levels[down + 1] > 1)
+        downTo === tiers.length - 1
+          ? tiers[downTo].priority > -MAX_KEY_ROUTE_PRIORITY
+          : tiers[downTo].priority - tiers[downTo + 1].priority >= 2
       if (canStop) break
-      down++
+      downTo += 1
     }
-    const canUp = up >= 0 && index > 0
-    const canDown = down < levels.length && index < levels.length
-    if (!canUp && !canDown) return null
-    if (canUp && (!canDown || upCost < downCost)) {
-      hi++
+    const canUp = upFrom >= 0
+    const canDown = downTo < tiers.length
+    if (!canUp && !canDown) return []
+    if (canUp && (!canDown || upCount <= downCount)) {
+      for (let index = upFrom; index <= aboveTier; index += 1) {
+        const tier = tiers[index]
+        for (const item of tier.items) {
+          moved(item.entry_id, tier.priority + 1)
+        }
+      }
+      hiBound = tiers[aboveTier].priority + 1
     } else {
-      lo--
+      for (let index = belowTier; index <= downTo; index += 1) {
+        const tier = tiers[index]
+        for (const item of tier.items) {
+          moved(item.entry_id, tier.priority - 1)
+        }
+      }
+      loBound = tiers[belowTier].priority - 1
     }
   }
-  if (index === 0) return Math.min(MAX_KEY_ROUTE_PRIORITY, lo + 10)
-  if (index === levels.length) return Math.max(-MAX_KEY_ROUTE_PRIORITY, hi - 10)
-  return lo + Math.trunc((hi - lo) / 2)
+
+  if (slot === 0) {
+    moved(movingId, Math.min(MAX_KEY_ROUTE_PRIORITY, loBound + 10))
+  } else if (slot === rest.length) {
+    moved(movingId, Math.max(-MAX_KEY_ROUTE_PRIORITY, hiBound - 10))
+  } else {
+    moved(movingId, loBound + Math.trunc((hiBound - loBound) / 2))
+  }
+
+  const current = new Map(
+    items.map((item) => [item.entry_id, item.effective_priority])
+  )
+  const result: KeyRoutePriorityChange[] = []
+  for (const [entryId, priority] of changes) {
+    if (current.get(entryId) === priority) continue
+    result.push({ entryId, priority })
+  }
+  return result
 }
 
 /** Groups items into visible priority tiers, highest priority first. */

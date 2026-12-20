@@ -38,6 +38,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 func TestLogRequestDetailStorageDatabaseMatrix(t *testing.T) {
@@ -970,6 +971,107 @@ func TestLogRequestDetailConfiguredSQLiteAlias(t *testing.T) {
 	detail, err := GetLogRequestDetail(t.Context(), snapshot.Ref)
 	require.NoError(t, err)
 	assert.Equal(t, string(snapshot.Payload), string(detail.Payload))
+}
+
+func TestWithLogRequestDetailFallbackDiagnosticRedactsErrors(t *testing.T) {
+	for _, testCase := range []struct {
+		name         string
+		cause        error
+		category     string
+		sameStore    bool
+		stage        string
+		failurePoint string
+		raw          bool
+	}{
+		{name: "deadline", cause: context.DeadlineExceeded, category: "deadline_exceeded", sameStore: true, stage: "acquire_protection", failurePoint: "create_protection"},
+		{name: "sql", cause: errors.New("SQL INSERT secret_parameter request_body_secret"), category: "sql_error", sameStore: true, stage: "acquire_protection", failurePoint: "create_protection"},
+		{name: "independent_sql", cause: errors.New("SQL INSERT secret_parameter request_body_secret"), category: "sql_error", sameStore: false, stage: "lock_write_protection", failurePoint: "create_protection"},
+		{name: "independent_verify_deadline", cause: context.DeadlineExceeded, category: "deadline_exceeded", sameStore: false, stage: "verify_write_operation", failurePoint: "second_protection_read"},
+		{name: "raw_db_time_deadline", cause: context.DeadlineExceeded, category: "deadline_exceeded", sameStore: true, stage: "queue_raw_pending", failurePoint: "raw_db_time", raw: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			main := openRequestLogSQLite(t)
+			logs := main
+			if !testCase.sameStore {
+				logs = openRequestLogSQLite(t)
+			}
+			useRequestLogTestStores(t, main, logs, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+			require.NoError(t, main.AutoMigrate(&LogRequestContentProtection{}))
+			require.NoError(t, logs.AutoMigrate(&LogRequestDetail{}, &Log{}))
+
+			callbackName := "test:request_content_protection_failure"
+			switch testCase.failurePoint {
+			case "create_protection":
+				require.NoError(t, DB.Callback().Create().Before("gorm:create").Register(callbackName, func(tx *gorm.DB) {
+					if tx.Statement.Table == "log_request_content_protections" {
+						tx.AddError(testCase.cause)
+					}
+				}))
+				t.Cleanup(func() { assert.NoError(t, DB.Callback().Create().Remove(callbackName)) })
+			case "second_protection_read":
+				protectionReads := 0
+				require.NoError(t, DB.Callback().Query().Before("gorm:query").Register(callbackName, func(tx *gorm.DB) {
+					if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "LogRequestContentProtection" {
+						protectionReads++
+						if protectionReads == 2 {
+							tx.AddError(testCase.cause)
+						}
+					}
+				}))
+				t.Cleanup(func() { assert.NoError(t, DB.Callback().Query().Remove(callbackName)) })
+			case "raw_db_time":
+				require.NoError(t, DB.Callback().Row().Before("gorm:row").Register(callbackName, func(tx *gorm.DB) {
+					if strings.Contains(tx.Statement.SQL.String(), "strftime('%s','now')") {
+						tx.AddError(testCase.cause)
+					}
+				}))
+				t.Cleanup(func() { assert.NoError(t, DB.Callback().Row().Remove(callbackName)) })
+			}
+
+			previousWriter := gin.DefaultErrorWriter
+			var diagnostic bytes.Buffer
+			gin.DefaultErrorWriter = &diagnostic
+			t.Cleanup(func() { gin.DefaultErrorWriter = previousWriter })
+
+			snapshot := &common.RequestContentSnapshot{
+				Ref: common.GetUUID(), RequestID: "request_id_secret", UserID: 7,
+				Status: common.RequestContentStatusRecorded, Payload: []byte(`{"prompt":"request_body_secret"}`),
+			}
+			if testCase.raw {
+				snapshot.Raw = &common.RequestContentRaw{Ref: snapshot.Ref, RequestID: snapshot.RequestID, UserID: snapshot.UserID}
+			}
+			fallbackCalls := 0
+			require.NoError(t, WithLogRequestDetail(t.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
+				fallbackCalls++
+				assert.Equal(t, gormlogger.Discard, logDB.Config.Logger, "the fallback must keep GORM SQL logging discarded")
+				if !assert.Error(t, detailErr) {
+					return detailErr
+				}
+				return logDB.Create(&Log{UserId: snapshot.UserID, RequestId: snapshot.RequestID,
+					CreatedAt: 1001, Type: LogTypeError}).Error
+			}))
+			assert.Equal(t, 1, fallbackCalls)
+			var logCount int64
+			require.NoError(t, logs.Model(&Log{}).Where("request_id = ?", snapshot.RequestID).Count(&logCount).Error)
+			assert.EqualValues(t, 1, logCount, "the ordinary log must persist after its optional content write fails")
+			if testCase.failurePoint == "second_protection_read" {
+				var protection LogRequestContentProtection
+				require.NoError(t, main.Where("ref = ?", snapshot.Ref).Take(&protection).Error)
+				assert.Equal(t, requestContentPhaseWritePending, protection.Phase, "a verification timeout must not release the pending-write fence")
+			}
+
+			message := diagnostic.String()
+			assert.Contains(t, message, "ref="+snapshot.Ref)
+			assert.Equal(t, testCase.sameStore, strings.Contains(message, "same_store=true"))
+			assert.Contains(t, message, "stage="+testCase.stage)
+			assert.Contains(t, message, "error="+testCase.category)
+			assert.Equal(t, 1, strings.Count(message, "request content protected write failed"))
+			assert.Equal(t, 1, strings.Count(message, "ref="+snapshot.Ref))
+			for _, secret := range []string{"SQL INSERT", "secret_parameter", "request_body_secret", "request_id_secret"} {
+				assert.NotContains(t, message, secret)
+			}
+		})
+	}
 }
 
 func TestLogRequestDetailIndependentStoreRecovery(t *testing.T) {

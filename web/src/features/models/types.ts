@@ -433,8 +433,13 @@ export type ModelKeyRouteItem = {
   bound_user_id: number
   new: boolean
   concurrency_current: number | null
-  concurrency_limit?: number | null
+  /** Pool cap; 0 means unlimited. Read `concurrency_limit_known` for meaning. */
+  concurrency_limit?: number
+  /** False when the limit could not be resolved; an unknown limit is not unlimited. */
+  concurrency_limit_known?: boolean
   concurrency_scope: string
+  /** "key" for an independent pool, "unlimited" for an explicit-zero Key, "shared" for an inherited Key. */
+  concurrency_pool?: 'key' | 'shared' | 'unlimited'
 }
 
 export type ModelKeyRouteOrder = {
@@ -454,6 +459,16 @@ export type ModelKeyRouteReset = {
 
 export type ModelKeyRouteSave = ModelKeyRouteReset & {
   entry_ids: string[]
+  /**
+   * Priority overrides saved together with the permutation in one transaction.
+   * Omitted when the drop changes no tier, so older readers see the same body.
+   */
+  priority_changes?: ModelKeyRoutePriorityChange[]
+}
+
+export type ModelKeyRoutePriorityChange = {
+  entry_id: string
+  priority: number
 }
 
 export type ModelKeyRouteSettings = ModelKeyRouteReset & {

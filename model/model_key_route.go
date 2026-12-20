@@ -758,7 +758,16 @@ func sortModelKeyRouteItems(items []ModelKeyRouteItem) {
 }
 
 func SaveModelKeyRouteOrder(modelName, group, revision string, entryIDs []int64) (ModelKeyRouteOrder, error) {
-	return mutateModelKeyRouteOrder(modelName, group, revision, entryIDs, false, nil)
+	return mutateModelKeyRouteOrder(modelName, group, revision, entryIDs, nil, false, nil)
+}
+
+// SaveModelKeyRouteOrderWithPriorities saves the visible order and the named
+// scope priority overrides in one transaction. Priorities are keyed by stable
+// allocation ID; an omitted allocation keeps its saved override and every
+// allocation keeps its saved weight. The order stays the complete visible
+// permutation, and the revision check covers the whole save.
+func SaveModelKeyRouteOrderWithPriorities(modelName, group, revision string, entryIDs []int64, priorities map[int64]int64) (ModelKeyRouteOrder, error) {
+	return mutateModelKeyRouteOrder(modelName, group, revision, entryIDs, priorities, false, nil)
 }
 
 // SaveModelKeyRouteSettings stores model/group routing overrides for one stable
@@ -769,7 +778,7 @@ func SaveModelKeyRouteSettings(modelName, group, revision string, entryID int64,
 	if entryID <= 0 || !validKeyRoutingValues(priority, weight) {
 		return ModelKeyRouteOrder{}, ErrModelKeyRouteInvalid
 	}
-	return mutateModelKeyRouteOrder(modelName, group, revision, nil, false, map[int64]modelKeyRouteSettingsChange{
+	return mutateModelKeyRouteOrder(modelName, group, revision, nil, nil, false, map[int64]modelKeyRouteSettingsChange{
 		entryID: {Priority: cloneInt64Pointer(priority), Weight: cloneUintPointer(weight)},
 	})
 }
@@ -790,14 +799,14 @@ func SaveModelKeyRouteSettingsBatch(modelName, group, revision string, entryIDs 
 		}
 		settings[entryID] = modelKeyRouteSettingsChange{Priority: cloneInt64Pointer(priority), Weight: cloneUintPointer(weight)}
 	}
-	return mutateModelKeyRouteOrder(modelName, group, revision, nil, false, settings)
+	return mutateModelKeyRouteOrder(modelName, group, revision, nil, nil, false, settings)
 }
 
 func ResetModelKeyRouteOrder(modelName, group, revision string) (ModelKeyRouteOrder, error) {
-	return mutateModelKeyRouteOrder(modelName, group, revision, nil, true, nil)
+	return mutateModelKeyRouteOrder(modelName, group, revision, nil, nil, true, nil)
 }
 
-func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int64, reset bool, settings map[int64]modelKeyRouteSettingsChange) (ModelKeyRouteOrder, error) {
+func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int64, priorities map[int64]int64, reset bool, settings map[int64]modelKeyRouteSettingsChange) (ModelKeyRouteOrder, error) {
 	channelPublicationLock.Lock()
 	defer channelPublicationLock.Unlock()
 
@@ -932,12 +941,28 @@ func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int6
 			for _, item := range current.Items {
 				byEntry[item.EntryID] = item
 			}
+			// The order check above already proved entryIDs is the exact visible
+			// permutation, so each override only needs its own range and membership.
+			for entryID, priority := range priorities {
+				if priority < -maxSortablePriority || priority > maxSortablePriority {
+					return ErrModelKeyRouteInvalid
+				}
+				if _, ok := byEntry[entryID]; !ok {
+					return ErrModelKeyRouteInvalid
+				}
+			}
 			for i := range rows {
 				if hidden[rows[i].ChannelId] {
 					continue
 				}
-				if item, ok := byEntry[rows[i].KeyEntryId]; ok {
-					rows[i].Priority, rows[i].Weight = cloneInt64Pointer(item.PriorityOverride), cloneUintPointer(item.WeightOverride)
+				item, ok := byEntry[rows[i].KeyEntryId]
+				if !ok {
+					continue
+				}
+				rows[i].Priority, rows[i].Weight = cloneInt64Pointer(item.PriorityOverride), cloneUintPointer(item.WeightOverride)
+				if priority, ok := priorities[rows[i].KeyEntryId]; ok {
+					rows[i].Priority = cloneInt64Pointer(&priority)
+					rows[i].UpdatedAt = common.GetTimestamp()
 				}
 			}
 		}

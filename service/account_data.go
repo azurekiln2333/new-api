@@ -51,6 +51,7 @@ type AccountDataAccount struct {
 	ProxyKey           *string                      `json:"proxy_key,omitempty"`
 	Concurrency        int                          `json:"concurrency"`
 	Priority           int                          `json:"priority"`
+	Weight             *uint                        `json:"weight,omitempty"`
 	RateMultiplier     *float64                     `json:"rate_multiplier,omitempty"`
 	ExpiresAt          *int64                       `json:"expires_at,omitempty"`
 	AutoPauseOnExpired *bool                        `json:"auto_pause_on_expired,omitempty"`
@@ -288,7 +289,7 @@ func ImportAccountData(ctx context.Context, payload AccountDataPayload, authorit
 		}
 		input := model.AccountInput{
 			Name: &item.Name, Notes: item.Notes, Platform: &item.Platform, Type: &item.Type, Credentials: item.Credentials, Extra: item.Extra,
-			Concurrency: &item.Concurrency, Priority: &item.Priority, RateMultiplier: item.RateMultiplier,
+			Concurrency: &item.Concurrency, Priority: &item.Priority, Weight: item.Weight, RateMultiplier: item.RateMultiplier,
 			ExpiresAt: item.ExpiresAt, AutoPauseOnExpired: item.AutoPauseOnExpired, ImportData: state,
 		}
 		var proxyID *int
@@ -1014,6 +1015,10 @@ func ExportAccountData(ctx context.Context, ids []int) (*AccountDataPayload, err
 		item := state.Account
 		item.Name, item.Platform, item.Type = account.Name, account.Platform, account.Type
 		item.Concurrency, item.Priority = account.Concurrency, account.Priority
+		if account.Weight != 0 || item.Weight != nil || account.ImportData == "" {
+			weight := account.Weight
+			item.Weight = &weight
+		}
 		item.Credentials = credentials
 		if account.Notes != "" || item.Notes != nil {
 			item.Notes = &account.Notes

@@ -1,0 +1,30 @@
+{
+  "id": "raw-content-timeout",
+  "name": "raw-content-timeout",
+  "title": "P0: Fix request content write timeout and storage diagnostics",
+  "description": "Raise request-content persistence timeouts, add strictly redacted fallback diagnostics, and hide stored-byte UI for failed content saves.",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P0",
+  "creator": "lcy",
+  "assignee": "lcy",
+  "createdAt": "2026-12-17",
+  "completedAt": null,
+  "branch": "fix/raw-content-write-timeout-20261217",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-08-agent-work-takeover",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "worktree_path": "E:\\MyNewProjects\\Temp\\new-api-fix-raw-content-timeout-20261217",
+    "branch": "fix/raw-content-write-timeout-20261217",
+    "meta.e2e_status": "pending_hosted_ci"
+  }
+}

@@ -6,7 +6,13 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
-type LogRow = { id: number; request_id: string; channel: number; model_name: string }
+type LogRow = {
+  id: number
+  request_id: string
+  channel: number
+  model_name: string
+  other: string
+}
 
 const savedThemes = new WeakMap<Page, string>()
 
@@ -130,6 +136,84 @@ test('N1 keeps separate drawing and task routes, sidebar leaves and filters with
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
         await page.screenshot({ path: testInfo.outputPath(`n1-${section}-${theme}-${width}.png`), fullPage: true })
       }
+    }
+  }
+})
+
+test('R100 hides captured-size metadata for storage-failed request content', async ({ page }) => {
+  test.setTimeout(120_000)
+  const provider = createServer((request, response) => {
+    request.resume()
+    request.on('end', () => {
+      if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+        response.writeHead(404).end()
+        return
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({
+        id: 'r100-storage-failure-fixture', object: 'chat.completion', created: 1_780_000_000,
+        model: 'gpt-4o-mini',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'Fixture reply' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+      }))
+    })
+  })
+  await new Promise<void>((resolve, reject) => {
+    provider.once('error', reject)
+    provider.listen(0, '127.0.0.1', resolve)
+  })
+  let channel: number | undefined
+  try {
+    await loginAsRoot(page)
+    const address = provider.address()
+    if (!address || typeof address === 'string') throw new Error('The fixture upstream needs a loopback port')
+    const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+      method: 'POST',
+      data: { mode: 'single', channel: {
+        name: `r100-content-${randomUUID().slice(0, 8)}`, type: 1, status: 1,
+        key: 'r100-upstream-fixture', models: 'gpt-4o-mini', group: 'default',
+        base_url: `http://127.0.0.1:${address.port}`,
+      } },
+    })
+    channel = created.data?.ids[0]
+    if (!channel) throw new Error('The fixture channel must exist')
+    const row = await diagnosticLog(page, channel, 0)
+
+    await page.route('**/api/log*', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname.replace(/\/$/, '') !== '/api/log') {
+        await route.continue()
+        return
+      }
+      const response = await route.fetch()
+      const body = await response.json() as { data?: { items?: LogRow[] } }
+      const target = body.data?.items?.find((item) => item.id === row.id)
+      if (target) {
+        const other = JSON.parse(target.other) as { admin_info?: Record<string, unknown> }
+        other.admin_info = {
+          ...other.admin_info,
+          request_content: { ref: '', status: 'storage_failed', captured_bytes: 262144, truncated: false },
+        }
+        target.other = JSON.stringify(other)
+      }
+      await route.fulfill({ response, json: body })
+    })
+
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await page.goto(`/usage-logs/common?channel=${channel}&requestId=${encodeURIComponent(row.request_id)}&type=2&match=exact`)
+    const usageRow = page.getByRole('row', { name: `Log Details #${row.id}`, exact: true })
+    await expect(usageRow).toBeVisible()
+    await usageRow.click()
+    const dialog = page.getByRole('dialog', { name: /^Log Details/ })
+    const originalRequest = dialog.getByRole('button', { name: /^Original Request/ })
+    await originalRequest.click()
+    await expect(dialog.getByText('Prompt content could not be stored', { exact: true })).toHaveCount(2)
+    await expect(dialog.getByText('262.1 KB stored', { exact: true })).toHaveCount(0)
+  } finally {
+    try {
+      if (channel) await apiRequest(page, `/api/channel/${channel}`, { method: 'DELETE' })
+    } finally {
+      await new Promise<void>((resolve, reject) => provider.close((error) => error ? reject(error) : resolve()))
     }
   }
 })
@@ -269,7 +353,9 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
         await expect(fresh).toBeVisible()
         await expect(fresh).toHaveClass(/usage-log-row-arrive/)
         await expect(existing).not.toHaveClass(/usage-log-row-arrive/)
-        const params = new URL(listRequests.at(-1)!).searchParams
+        const lastListRequest = listRequests.at(-1)
+        if (!lastListRequest) throw new Error('The refresh must issue a usage-log request')
+        const params = new URL(lastListRequest).searchParams
         expect(Object.fromEntries(params)).toMatchObject({
           channel: String(channel), model_name: 'gpt-4o-mini', type: '2',
           p: '1', page_size: '20', user_scope: 'self', match_mode: 'exact',
