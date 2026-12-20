@@ -42,19 +42,21 @@ import { cn } from '@/lib/utils'
 
 import { useModelKeyRouteDrag } from '../hooks/use-model-key-route-drag'
 import { groupKeyRouteTiers } from '../lib/key-route-priority'
-import type { ModelKeyRouteItem, ModelKeyRouteOrder } from '../types'
+import type {
+  ModelKeyRouteItem,
+  ModelKeyRouteOrder,
+  ModelKeyRoutePriorityChange,
+} from '../types'
 
 export function ModelKeyRouteList(props: {
   model: string
   order: ModelKeyRouteOrder
   showDisabledKeys: boolean
   enabled: boolean
-  save: (entryIds: string[], revision: string) => Promise<boolean>
-  /** Saves the priority a drop implies for one Key. */
-  setPriority?: (
-    entryId: string,
-    priority: number,
-    revision: string
+  save: (
+    entryIds: string[],
+    revision: string,
+    priorityChanges?: ModelKeyRoutePriorityChange[]
   ) => Promise<boolean>
 
   /** Saves one shared priority for every selected Key. */
@@ -84,17 +86,12 @@ export function ModelKeyRouteList(props: {
     [visibleItems]
   )
   const selected = visibleIds.filter((id) => selectedIds.includes(id))
-  const setPriority = props.setPriority
   const drag = useModelKeyRouteDrag({
     items: props.order.items,
     visibleItems,
     revision: props.order.revision,
     enabled: props.enabled,
     save: props.save,
-    applyPriority: setPriority
-      ? (entryId, priority) =>
-          setPriority(entryId, priority, props.order.revision)
-      : undefined,
     onDraggingChange: props.onDraggingChange,
   })
   useEffect(() => {

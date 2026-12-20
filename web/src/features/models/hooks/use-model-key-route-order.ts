@@ -40,6 +40,7 @@ import {
 import type {
   ModelChannelPriorityQueryIdentity,
   ModelKeyRouteOrder,
+  ModelKeyRoutePriorityChange,
   ModelKeyRouteReset,
   ModelKeyRouteSave,
   ModelKeyRouteSettings,
@@ -208,13 +209,31 @@ export function useModelKeyRouteOrder(props: {
         const itemsById = new Map(
           previous.items.map((item) => [item.entry_id, item])
         )
+        // The single save writes order and tier together, so the optimistic
+        // snapshot applies both and matches what the server returns.
+        const priorities = new Map(
+          (operation.request.priority_changes ?? []).map((change) => [
+            change.entry_id,
+            change.priority,
+          ])
+        )
         setOptimisticOrder({
           ...previous,
           custom: true,
           custom_scope: props.group === '' ? 'all' : 'group',
           items: operation.request.entry_ids.flatMap((id) => {
             const item = itemsById.get(id)
-            return item ? [item] : []
+            if (!item) return []
+            const priority = priorities.get(id)
+            return [
+              priority === undefined
+                ? item
+                : {
+                    ...item,
+                    priority_override: priority,
+                    effective_priority: priority,
+                  },
+            ]
           }),
         })
       }
@@ -250,6 +269,16 @@ export function useModelKeyRouteOrder(props: {
             saved.priority_override !== operation.request.priority ||
             saved.weight_override !== operation.request.weight
           ) {
+            throw new Error('Key route changed. Refresh and try again.')
+          }
+        }
+      }
+      if (operation.kind === 'save') {
+        for (const change of operation.request.priority_changes ?? []) {
+          const saved = result.items.find(
+            (item) => item.entry_id === change.entry_id
+          )
+          if (!saved || saved.priority_override !== change.priority) {
             throw new Error('Key route changed. Refresh and try again.')
           }
         }
@@ -295,7 +324,14 @@ export function useModelKeyRouteOrder(props: {
     }
   }
 
-  function save(entryIds: string[], revision: string): Promise<boolean> {
+  function save(
+    entryIds: string[],
+    revision: string,
+    priorityChanges: ModelKeyRoutePriorityChange[] = []
+  ): Promise<boolean> {
+    // The permutation and the tiers a drop implies are one atomic write, so the
+    // server never publishes an order whose priorities still describe the old
+    // layout. An empty change set is omitted, keeping the legacy body shape.
     return persist({
       kind: 'save',
       request: {
@@ -303,6 +339,9 @@ export function useModelKeyRouteOrder(props: {
         group: props.group,
         revision,
         entry_ids: entryIds,
+        ...(priorityChanges.length > 0
+          ? { priority_changes: priorityChanges }
+          : {}),
       },
     })
   }
@@ -367,24 +406,6 @@ export function useModelKeyRouteOrder(props: {
     })
   }
 
-  /** Applies a dropped tier's priority to the dragged Key alone. */
-  function setPriority(
-    entryId: string,
-    priority: number,
-    revision: string
-  ): Promise<boolean> {
-    const current = snapshot?.items.find((item) => item.entry_id === entryId)
-    if (!current || !isKeyRoutingPriority(priority)) {
-      return Promise.resolve(false)
-    }
-    return settings(
-      entryId,
-      revision,
-      priority,
-      current.weight_override ?? null
-    )
-  }
-
   function reset(revision: string): Promise<boolean> {
     return persist({
       kind: 'reset',
@@ -422,6 +443,5 @@ export function useModelKeyRouteOrder(props: {
     reset,
     settings,
     settingsBatch,
-    setPriority,
   }
 }

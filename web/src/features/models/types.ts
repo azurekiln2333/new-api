@@ -454,6 +454,16 @@ export type ModelKeyRouteReset = {
 
 export type ModelKeyRouteSave = ModelKeyRouteReset & {
   entry_ids: string[]
+  /**
+   * Priority overrides saved together with the permutation in one transaction.
+   * Omitted when the drop changes no tier, so older readers see the same body.
+   */
+  priority_changes?: ModelKeyRoutePriorityChange[]
+}
+
+export type ModelKeyRoutePriorityChange = {
+  entry_id: string
+  priority: number
 }
 
 export type ModelKeyRouteSettings = ModelKeyRouteReset & {

@@ -21,6 +21,11 @@ type modelKeyRouteRequest struct {
 	EntryIDs []string `json:"entry_ids"`
 }
 
+type modelKeyRoutePriorityChange struct {
+	EntryID  string `json:"entry_id"`
+	Priority *int64 `json:"priority"`
+}
+
 type modelKeyRouteResponseItem struct {
 	model.ModelKeyRouteItem
 	ConcurrencyCurrent *int   `json:"concurrency_current"`
@@ -38,8 +43,11 @@ func GetModelKeyRouteOrder(c *gin.Context) {
 }
 
 func SaveModelKeyRouteOrder(c *gin.Context) {
-	var request modelKeyRouteRequest
-	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.EntryIDs == nil {
+	var request struct {
+		modelKeyRouteRequest
+		PriorityChanges []modelKeyRoutePriorityChange `json:"priority_changes"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.EntryIDs == nil || len(request.PriorityChanges) > len(request.EntryIDs) {
 		common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
 		return
 	}
@@ -52,7 +60,17 @@ func SaveModelKeyRouteOrder(c *gin.Context) {
 		}
 		entryIDs = append(entryIDs, entryID)
 	}
-	order, err := model.SaveModelKeyRouteOrder(request.Model, request.Group, request.Revision, entryIDs)
+	priorities := make(map[int64]int64, len(request.PriorityChanges))
+	for _, change := range request.PriorityChanges {
+		entryID, err := strconv.ParseInt(change.EntryID, 10, 64)
+		_, duplicate := priorities[entryID]
+		if err != nil || entryID <= 0 || strconv.FormatInt(entryID, 10) != change.EntryID || duplicate || change.Priority == nil {
+			common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+			return
+		}
+		priorities[entryID] = *change.Priority
+	}
+	order, err := model.SaveModelKeyRouteOrderWithPriorities(request.Model, request.Group, request.Revision, entryIDs, priorities)
 	if err != nil {
 		writeModelKeyRouteError(c, err)
 		return
