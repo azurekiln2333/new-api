@@ -887,8 +887,7 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 		// proves the total on its own. Either way a COUNT that runs is bounded
 		// by logSearchCountLimit so a huge unfiltered table never aggregates
 		// every stored row.
-		page := tx.Session(&gorm.Session{})
-		err = page.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
+		err = findLogPage(tx, order, startIdx, num, &logs)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1014,24 +1013,80 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 	if err != nil {
 		return nil, 0, err
 	}
-	err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
-	if err != nil {
-		common.SysError(common.LogText("failed to count user logs: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to query logs")
-	}
 	order := "logs.id desc"
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		order = clickHouseLogOrder("logs.")
 	}
-	err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
+	err = findLogPage(tx, order, startIdx, num, &logs)
 	if err != nil {
 		common.SysError(common.LogText("failed to search user logs: %s", err.Error()))
 		return nil, 0, common.NewMessage("Failed to query logs")
+	}
+	// A short first page or an empty page proves the total on its own; any
+	// other page runs the same bounded subquery count as the admin list, so a
+	// huge table is never aggregated in full and a past-the-end page still
+	// reports the real total instead of counting a LIMIT-wrapped scan.
+	if startIdx == 0 && len(logs) < num {
+		total = int64(len(logs))
+	} else {
+		total, _, err = countBoundedLogRows(tx, startIdx+num)
+		if err != nil {
+			common.SysError(common.LogText("failed to count user logs: %s", err.Error()))
+			return nil, 0, common.NewMessage("Failed to query logs")
+		}
 	}
 
 	formatUserLogs(logs, startIdx)
 	hydrateLogUserAvatars(logs)
 	return logs, total, err
+}
+
+// findLogPage reads one page of logs ordered by order.
+//
+// Relational stores hold large other/content payloads inline (TOAST on
+// PostgreSQL), so a plain SELECT ... OFFSET ... reads every skipped and every
+// returned row's payload just to drop or sort it. The delayed join first seeks
+// the page's primary keys through the order index, then loads full rows by
+// primary key and restores the requested order; each page row is read once,
+// and rows outside the page are never loaded. ClickHouse keeps its single
+// ordered query.
+func findLogPage(tx *gorm.DB, order string, startIdx int, num int, logs *[]*Log) error {
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return tx.Order(order).Limit(num).Offset(startIdx).Find(logs).Error
+	}
+	var ids []int
+	// The column is qualified because the filtered session may carry a JOIN;
+	// an unqualified id would be an ambiguous reference there.
+	if err := tx.Session(&gorm.Session{}).Model(&Log{}).Order(order).Limit(num).Offset(startIdx).Pluck("logs.id", &ids).Error; err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	// The id list is already the exact page, so the row query starts from a
+	// clean statement: re-running the filtered predicates (LIKE, JOIN, audit
+	// text match) would scan the expensive condition a second time for nothing.
+	// orderLogsByIDs restores the requested order, so no ORDER BY is needed.
+	var rows []*Log
+	if err := tx.Session(&gorm.Session{NewDB: true}).Model(&Log{}).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return err
+	}
+	*logs = orderLogsByIDs(rows, ids)
+	return nil
+}
+
+func orderLogsByIDs(rows []*Log, ids []int) []*Log {
+	ordered := make([]*Log, 0, len(rows))
+	byID := make(map[int]*Log, len(rows))
+	for _, row := range rows {
+		byID[row.Id] = row
+	}
+	for _, id := range ids {
+		if row := byID[id]; row != nil {
+			ordered = append(ordered, row)
+		}
+	}
+	return ordered
 }
 
 // StreamAllLogs calls fn with each log matching filter, newest first, as an
