@@ -3176,8 +3176,8 @@ test('upstream preview offers separate empty Key selectors and confirms only cho
       expected_revision: 10,
       preview_token: 'preview-7',
       model_selections: [
-        { key_entry_id: '101', rev: 3, models: ['model-b'] },
-        { key_entry_id: '102', rev: 7, models: ['model-c'] },
+        { key_entry_id: '101', rev: 3, models: ['model-b'], mode: 'replace' },
+        { key_entry_id: '102', rev: 7, models: ['model-c'], mode: 'replace' },
       ],
     }),
     expect.anything()
@@ -3361,8 +3361,18 @@ test('the global Select all and Clear apply to every Key only for its visible fi
         expected_revision: 10,
         preview_token: 'preview-9',
         model_selections: [
-          { key_entry_id: '101', rev: 3, models: ['alpha-two'] },
-          { key_entry_id: '102', rev: 7, models: ['beta-nine'] },
+          {
+            key_entry_id: '101',
+            rev: 3,
+            models: ['alpha-two'],
+            mode: 'replace',
+          },
+          {
+            key_entry_id: '102',
+            rev: 7,
+            models: ['beta-nine'],
+            mode: 'replace',
+          },
         ],
       }),
       expect.anything()
@@ -3403,6 +3413,126 @@ test('a failed Apply keeps the sync dialog open with the error and the chosen mo
     post.mock.calls.filter(([, body]) => (body as { apply?: boolean }).apply)
   ).toHaveLength(1)
   expect(error).not.toHaveBeenCalled()
+})
+
+test('the sync dialog applies replace by default and switches every submitted Key to append', async () => {
+  const { post, user, first, second } = await openSyncPreview()
+  const mode = screen.getByRole('group', { name: 'Apply fetched models' })
+  const replaceMode = within(mode).getByRole('button', {
+    name: 'Replace all',
+  })
+  const appendMode = within(mode).getByRole('button', {
+    name: 'Append to list',
+  })
+
+  // Apply starts in replace mode so an untouched sync never silently merges.
+  expect(replaceMode).toHaveAttribute('aria-pressed', 'true')
+  expect(appendMode).toHaveAttribute('aria-pressed', 'false')
+  expect(
+    screen.getByText(
+      'Each selected Key will use only the models you select for it.'
+    )
+  ).toBeVisible()
+
+  await user.click(within(first).getByRole('checkbox', { name: 'alpha-one' }))
+  await user.click(appendMode)
+  expect(appendMode).toHaveAttribute('aria-pressed', 'true')
+  expect(replaceMode).toHaveAttribute('aria-pressed', 'false')
+  expect(
+    screen.getByText(
+      'Each selected Key keeps its current models and adds your selections.'
+    )
+  ).toBeVisible()
+  await user.click(within(second).getByRole('checkbox', { name: 'beta-nine' }))
+  await user.click(screen.getByRole('button', { name: 'Apply' }))
+
+  // One Apply writes the chosen mode on every submitted Key, not just one.
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        action: 'sync_key_models',
+        apply: true,
+        preview_token: 'preview-9',
+        model_selections: [
+          {
+            key_entry_id: '101',
+            rev: 3,
+            models: ['alpha-one'],
+            mode: 'append',
+          },
+          {
+            key_entry_id: '102',
+            rev: 7,
+            models: ['beta-nine'],
+            mode: 'append',
+          },
+        ],
+      }),
+      expect.anything()
+    )
+  )
+})
+
+test('switching the sync mode back to replace submits replace for the next Apply', async () => {
+  const { post, user, first } = await openSyncPreview()
+  const mode = screen.getByRole('group', { name: 'Apply fetched models' })
+
+  await user.click(within(mode).getByRole('button', { name: 'Append to list' }))
+  await user.click(screen.getByRole('button', { name: 'Replace all' }))
+  await user.click(within(first).getByRole('checkbox', { name: 'alpha-one' }))
+  await user.click(screen.getByRole('button', { name: 'Apply' }))
+
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        apply: true,
+        model_selections: [
+          {
+            key_entry_id: '101',
+            rev: 3,
+            models: ['alpha-one'],
+            mode: 'replace',
+          },
+        ],
+      }),
+      expect.anything()
+    )
+  )
+})
+
+test('reopening the sync dialog resets a previously chosen append back to replace', async () => {
+  const { user, first } = await openSyncPreview()
+  const mode = () => screen.getByRole('group', { name: 'Apply fetched models' })
+
+  await user.click(
+    within(mode()).getByRole('button', { name: 'Append to list' })
+  )
+  expect(
+    within(mode()).getByRole('button', { name: 'Append to list' })
+  ).toHaveAttribute('aria-pressed', 'true')
+  await user.click(within(first).getByRole('checkbox', { name: 'alpha-one' }))
+  await user.click(screen.getByRole('button', { name: 'Apply' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Sync models from upstream' })
+    ).not.toBeInTheDocument()
+  )
+
+  // A fresh opening must not inherit the append choice of the closed session.
+  const reopen = screen.getByRole('button', {
+    name: 'Sync models from upstream',
+  })
+  await waitFor(() => expect(reopen).toBeEnabled())
+  await user.click(reopen)
+  await screen.findByRole('group', { name: 'Models for Key 101' })
+  expect(
+    within(mode()).getByRole('button', { name: 'Replace all' })
+  ).toHaveAttribute('aria-pressed', 'true')
+  expect(
+    within(mode()).getByRole('button', { name: 'Append to list' })
+  ).toHaveAttribute('aria-pressed', 'false')
 })
 test.each(['all', 'allowlist'] as const)(
   'Replace all overwrites the %s Key list with the upstream models and drops models the upstream removed',

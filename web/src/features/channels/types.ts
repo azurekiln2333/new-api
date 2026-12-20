@@ -732,6 +732,9 @@ export interface MultiKeyManageParams {
   page?: number
   page_size?: number
   status?: number // 1=enabled, 2=manual_disabled, 3=auto_disabled
+  // get_key_status: empty or omitted reads every Key, 'none' reads Keys that
+  // belong to no concurrency group, and any other value is a group id.
+  concurrency_group_filter?: string
   upstream_protocol?: ChannelUpstreamProtocol // set_key_protocol: explicitly present; set_key_configuration
   models?: string[] // set_key_models: empty array clears; set_key_configuration
   secret?: string // set_key_configuration: empty preserves the saved credential
@@ -777,6 +780,8 @@ export interface MultiKeyModelSelection {
   key_entry_id: string
   rev: number
   models: string[]
+  /** How the selected models combine with this Key's saved list. */
+  mode?: 'replace' | 'append'
 }
 
 /** `sync_key_models` preview: per-key candidates, never automatic additions. */

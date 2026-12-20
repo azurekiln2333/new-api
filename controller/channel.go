@@ -2691,9 +2691,14 @@ type MultiKeyManageRequest struct {
 	Page                       int             `json:"page,omitempty"`      // for get_key_status pagination
 	PageSize                   int             `json:"page_size,omitempty"` // for get_key_status pagination
 	Status                     *int            `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
-	KeyEntryID                 string          `json:"key_entry_id,omitempty"`
-	ExpectedRev                *int64          `json:"expected_rev,omitempty"`
-	ExpectedRevision           *int64          `json:"expected_revision,omitempty"`
+	// ConcurrencyGroupFilter narrows get_key_status to one concurrency group:
+	// empty or omitted reads every Key, "none" reads Keys that belong to no
+	// group, and any other value is the decimal id of an existing group. It
+	// intersects with Status and never changes the channel-wide statistics.
+	ConcurrencyGroupFilter string `json:"concurrency_group_filter,omitempty"`
+	KeyEntryID             string `json:"key_entry_id,omitempty"`
+	ExpectedRev            *int64 `json:"expected_rev,omitempty"`
+	ExpectedRevision       *int64 `json:"expected_revision,omitempty"`
 	// KeyEntryIDs is an explicit set. On create/update_concurrency_group and each
 	// batch item a nil value leaves membership untouched while an explicit empty
 	// list clears the group, so omitting the field never silently drops members.
@@ -2859,6 +2864,44 @@ type KeyStatus struct {
 	// leaves it absent for other projections of KeyStatus.
 	// Disabled Keys stay manually testable. Known empty scopes serialize [].
 	TestableModels *[]string `json:"testable_models,omitempty"`
+}
+
+// filterKeyStatusByConcurrencyGroup narrows a Key status list to one group.
+// An empty filter never reaches this helper. "none" keeps Keys assigned to no
+// group at all, and a decimal group id keeps the Keys assigned to that group.
+// Membership comes from the same snapshot the caller already holds, through
+// the same projection the row itself shows, so the filter can never disagree
+// with the visible concurrency_group_id. An id that names no existing group
+// keeps nothing instead of silently widening back to every Key.
+func filterKeyStatusByConcurrencyGroup(channel *model.Channel, keyStatuses []KeyStatus, groupFilter string) []KeyStatus {
+	if groupFilter == "none" {
+		filtered := make([]KeyStatus, 0, len(keyStatuses))
+		for _, keyStatus := range keyStatuses {
+			if keyStatus.ConcurrencyGroupID == "" {
+				filtered = append(filtered, keyStatus)
+			}
+		}
+		return filtered
+	}
+	// Only an existing group can match; an unknown or malformed value keeps
+	// nothing so a stale UI filter never shows every Key as if it matched.
+	exists := false
+	for _, group := range channel.ChannelInfo.ConcurrencyGroups {
+		if strconv.FormatInt(group.ID, 10) == groupFilter {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		return []KeyStatus{}
+	}
+	filtered := make([]KeyStatus, 0, len(keyStatuses))
+	for _, keyStatus := range keyStatuses {
+		if keyStatus.ConcurrencyGroupID == groupFilter {
+			filtered = append(filtered, keyStatus)
+		}
+	}
+	return filtered
 }
 
 // maskKeyPreview renders just enough of a key to tell it apart from the other
@@ -3101,6 +3144,15 @@ func ManageMultiKeys(c *gin.Context) {
 			}
 		} else {
 			filteredKeyStatusList = allKeyStatusList
+		}
+
+		// Apply the concurrency-group filter on top of the status filter. An
+		// empty value keeps every Key, "none" keeps Keys that belong to no
+		// group, and any other value names an existing group by its decimal
+		// id; the two filters intersect. This narrows the pageable list only,
+		// so the channel-wide statistics above stay unchanged.
+		if groupFilter := strings.TrimSpace(request.ConcurrencyGroupFilter); groupFilter != "" {
+			filteredKeyStatusList = filterKeyStatusByConcurrencyGroup(channel, filteredKeyStatusList, groupFilter)
 		}
 
 		// Calculate pagination based on filtered results
