@@ -31,6 +31,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { modelKeyRouteQueryKeys } from '../lib/query-keys'
 import {
+  applyModelKeyRouteGlobal,
   getModelKeyRouteOrder,
   resetModelKeyRouteOrder,
   saveModelKeyRouteOrder,
@@ -39,6 +40,7 @@ import {
 } from '../model-key-route-api'
 import type {
   ModelChannelPriorityQueryIdentity,
+  ModelKeyRouteApplyGlobal,
   ModelKeyRouteOrder,
   ModelKeyRoutePriorityChange,
   ModelKeyRouteReset,
@@ -52,6 +54,7 @@ type RouteWrite =
   | { kind: 'reset'; request: ModelKeyRouteReset }
   | { kind: 'settings'; request: ModelKeyRouteSettings }
   | { kind: 'settings-batch'; request: ModelKeyRouteSettingsBatch }
+  | { kind: 'apply-global'; request: ModelKeyRouteApplyGlobal }
 
 // Share read capacity across rendered cards; TanStack Query owns caching,
 // deduplication, retries and cancellation for each exact query identity.
@@ -165,6 +168,9 @@ export function useModelKeyRouteOrder(props: {
           operation.signal
         )
       }
+      if (operation.kind === 'apply-global') {
+        return applyModelKeyRouteGlobal(operation.request, operation.signal)
+      }
       return saveModelKeyRouteOrder(operation.request, operation.signal)
     },
     meta: { errorToast: false },
@@ -275,7 +281,14 @@ export function useModelKeyRouteOrder(props: {
           }
         }
       }
-      await client.cancelQueries({ queryKey, exact: true })
+      if (operation.kind === 'apply-global') {
+        const affected = { queryKey: modelKeyRouteQueryKeys.model(props.model) }
+        await client.cancelQueries(affected)
+        if (!isCurrent() || writeController.signal.aborted) return false
+        await client.invalidateQueries(affected)
+      } else {
+        await client.cancelQueries({ queryKey, exact: true })
+      }
       if (!isCurrent() || writeController.signal.aborted) return false
       client.setQueryData(queryKey, result)
       return true
@@ -408,6 +421,22 @@ export function useModelKeyRouteOrder(props: {
     })
   }
 
+  function applyGlobal(
+    revision: string,
+    globalRevision: string
+  ): Promise<boolean> {
+    if (!revision || !globalRevision) return Promise.resolve(false)
+    return persist({
+      kind: 'apply-global',
+      request: {
+        model: props.model,
+        group: props.group,
+        revision,
+        global_revision: globalRevision,
+      },
+    })
+  }
+
   useEffect(() => {
     if (!props.available) controller.current?.abort()
   }, [props.available])
@@ -427,6 +456,7 @@ export function useModelKeyRouteOrder(props: {
     setDragging,
     save,
     reset,
+    applyGlobal,
     settings,
     settingsBatch,
   }
