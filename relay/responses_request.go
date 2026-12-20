@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -23,7 +22,8 @@ import (
 // The returned adaptor retains route/conversion state for DoRequest/DoResponse.
 func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *dto.OpenAIResponsesRequest) (relaychannel.Adaptor, common.ReplayableBody, io.Closer, *types.NewAPIError) {
 	info.InitChannelMeta(c)
-	if _, apiErr := resolveTextUpstreamEndpoint(c, info); apiErr != nil {
+	target, apiErr := resolveTextUpstreamEndpoint(c, info)
+	if apiErr != nil {
 		return nil, nil, nil, apiErr
 	}
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
@@ -36,7 +36,7 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		)
 	}
 
-	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	passThrough := passthroughTextRequest(info, target)
 	requestCopy := *req
 	request := &requestCopy
 	var err error

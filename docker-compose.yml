@@ -23,6 +23,10 @@ services:
     image: ${NEW_API_IMAGE:-ghcr.io/azurekiln2333/new-api:latest}
     container_name: new-api
     restart: always
+    # 2C2G 主机建议：同时取消下面两行注释，限制容器内存并保留少量 swap 余量，避免占满宿主机。
+    # For a 2C2G host, uncomment these two lines to cap container memory while leaving a small swap allowance.
+#   mem_limit: 1024m
+#   memswap_limit: 1280m
     logging: *default-logging
     command: ["--log-dir", "${LOG_DIR-/app/logs}"]
     mem_limit: ${NEW_API_MEM_LIMIT:-1024m}        # 硬内存上限（默认 1GB，可在 .env 覆盖）
@@ -44,6 +48,8 @@ services:
       - ERROR_LOG_ENABLED=${ERROR_LOG_ENABLED:-true}
       - BATCH_UPDATE_ENABLED=${BATCH_UPDATE_ENABLED:-true}
       - NODE_NAME=${NODE_NAME:-new-api-node-1}
+#      - GOMEMLIMIT=750MiB  # 2C2G 主机的 Go 内存（含非堆）软上限；由 Go 运行时读取 (Go heap soft limit for a 2C2G host; read by the Go runtime)
+#      - GOGC=50  # 2C2G 主机建议更积极地回收 Go 堆 (Recommended for more aggressive Go heap collection on a 2C2G host)
     networks:
       - new-api-network
     healthcheck:

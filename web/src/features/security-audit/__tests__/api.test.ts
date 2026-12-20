@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -26,6 +27,7 @@ import {
   filenameFromDisposition,
   getAuditDetail,
   normalizeChangedSettings,
+  startAuditSegment,
   updateAuditRetention,
 } from '../api'
 
@@ -63,6 +65,52 @@ describe('audit API contracts', () => {
         singleUseAuthorization: true,
       })
     )
+  })
+
+  it('starts the requested audit segment once with a single-use proof header', async () => {
+    const result = { generation: 8, event_id: 'evt-segment' }
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: result },
+    })
+    await expect(startAuditSegment(7, 'segment-proof')).resolves.toEqual(result)
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/security-audit/chain/segment',
+      { generation: 7 },
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'segment-proof' },
+        singleUseAuthorization: true,
+      })
+    )
+  })
+
+  it('preserves the real 409 segment-unavailable Axios response', async () => {
+    const error = new AxiosError(
+      'Request failed with status code 409',
+      'ERR_BAD_REQUEST',
+      undefined,
+      undefined,
+      {
+        status: 409,
+        statusText: 'Conflict',
+        headers: {},
+        config: {} as InternalAxiosRequestConfig,
+        data: {
+          success: false,
+          code: 'AUDIT_SEGMENT_UNAVAILABLE',
+          message: 'Please try again later.',
+        },
+      }
+    )
+    vi.spyOn(api, 'post').mockRejectedValue(error)
+    await expect(startAuditSegment(7, 'segment-proof')).rejects.toMatchObject({
+      response: {
+        status: 409,
+        data: {
+          code: 'AUDIT_SEGMENT_UNAVAILABLE',
+          message: 'Please try again later.',
+        },
+      },
+    })
   })
 
   it('sends explicit keep-forever retention with its single-use proof', async () => {

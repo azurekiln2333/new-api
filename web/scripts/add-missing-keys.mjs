@@ -6153,6 +6153,53 @@ for (const [locale, translations] of Object.entries(
   Object.assign(newKeys[locale], translations)
 }
 
+// Channel site check-in: binding an authorized account to a channel requires a
+// fresh step-up proof for that exact account before the status request.
+const channelCheckinBindTranslations = {
+  en: {
+    'Verify to bind the site account': 'Verify to bind the site account',
+    'Use Passkey or 2FA to confirm your identity before binding this account to the channel.':
+      'Use Passkey or 2FA to confirm your identity before binding this account to the channel.',
+  },
+  zh: {
+    'Verify to bind the site account': '验证后绑定站点账号',
+    'Use Passkey or 2FA to confirm your identity before binding this account to the channel.':
+      '请使用 Passkey 或双重身份验证确认身份后再将此账号绑定到渠道。',
+  },
+  'zh-TW': {
+    'Verify to bind the site account': '驗證後綁定站點帳號',
+    'Use Passkey or 2FA to confirm your identity before binding this account to the channel.':
+      '請使用 Passkey 或雙重身份驗證確認身份後再將此帳號綁定到渠道。',
+  },
+  fr: {
+    'Verify to bind the site account': 'Vérifier pour lier le compte du site',
+    'Use Passkey or 2FA to confirm your identity before binding this account to the channel.':
+      'Utilisez une Passkey ou la 2FA pour confirmer votre identité avant de lier ce compte au canal.',
+  },
+  ja: {
+    'Verify to bind the site account': '認証してサイトアカウントを紐付け',
+    'Use Passkey or 2FA to confirm your identity before binding this account to the channel.':
+      'このアカウントをチャネルに紐付ける前に、Passkey または 2FA で本人確認を行ってください。',
+  },
+  ru: {
+    'Verify to bind the site account':
+      'Подтвердить для привязки аккаунта сайта',
+    'Use Passkey or 2FA to confirm your identity before binding this account to the channel.':
+      'Подтвердите личность с помощью Passkey или 2FA перед привязкой этого аккаунта к каналу.',
+  },
+  vi: {
+    'Verify to bind the site account': 'Xác minh để liên kết tài khoản trang',
+    'Use Passkey or 2FA to confirm your identity before binding this account to the channel.':
+      'Hãy dùng Passkey hoặc 2FA để xác nhận danh tính trước khi liên kết tài khoản này với kênh.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  channelCheckinBindTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys

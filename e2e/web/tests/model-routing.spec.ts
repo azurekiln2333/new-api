@@ -1108,8 +1108,8 @@ for (const mobile of [false, true]) {
         await expect(defaultReloadRow.getByText('Key weight: 0', { exact: true })).toBeVisible()
         await defaultReloadRow.getByRole('button', { name: 'Edit routing for Key', exact: false }).click()
         let modelEditor = page.getByRole('dialog', { name: 'Edit Model Key routing', exact: true })
-        const modelPriority = modelEditor.getByRole('textbox', { name: 'Model priority', exact: true })
-        const modelWeight = modelEditor.getByRole('textbox', { name: 'Model weight', exact: true })
+        const modelPriority = modelEditor.getByRole('textbox', { name: 'Key priority', exact: true })
+        const modelWeight = modelEditor.getByRole('textbox', { name: 'Key weight', exact: true })
         await expect(modelPriority).toHaveValue('')
         await expect(modelWeight).toHaveValue('')
         await page.route(settingsPath, async (route) => {
@@ -1141,8 +1141,8 @@ for (const mobile of [false, true]) {
         await expect(modelEditor).toHaveCount(0)
         await defaultReloadRow.getByRole('button', { name: 'Edit routing for Key', exact: false }).click()
         modelEditor = page.getByRole('dialog', { name: 'Edit Model Key routing', exact: true })
-        await modelEditor.getByRole('textbox', { name: 'Model priority', exact: true }).fill('0')
-        await modelEditor.getByRole('textbox', { name: 'Model weight', exact: true }).fill('0')
+        await modelEditor.getByRole('textbox', { name: 'Key priority', exact: true }).fill('0')
+        await modelEditor.getByRole('textbox', { name: 'Key weight', exact: true }).fill('0')
         const modelSaved = page.waitForResponse((response) =>
           new URL(response.url()).pathname === '/api/channel/model_key_route/settings' &&
           response.request().method() === 'POST'
@@ -1173,8 +1173,8 @@ for (const mobile of [false, true]) {
         await expect(refreshedRow.getByText('Model weight: 0', { exact: true })).toBeVisible()
         await refreshedRow.getByRole('button', { name: 'Edit routing for Key', exact: false }).click()
         const resetEditor = page.getByRole('dialog', { name: 'Edit Model Key routing', exact: true })
-        await resetEditor.getByRole('textbox', { name: 'Model priority', exact: true }).fill('')
-        await resetEditor.getByRole('textbox', { name: 'Model weight', exact: true }).fill('')
+        await resetEditor.getByRole('textbox', { name: 'Key priority', exact: true }).fill('')
+        await resetEditor.getByRole('textbox', { name: 'Key weight', exact: true }).fill('')
         const resetResponse = page.waitForResponse((response) =>
           new URL(response.url()).pathname === '/api/channel/model_key_route/settings' &&
           response.request().method() === 'POST'

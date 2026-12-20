@@ -35,6 +35,8 @@ export function CodeMobileCard(props: {
   fields: Field[]
   actions: ReactNode
   selection?: ReactNode
+  /** Extra control rendered beside the code, e.g. a share-link copy button. */
+  codeAccessory?: ReactNode
   selected?: boolean
   inactive?: boolean
   rowProps: Omit<ComponentProps<'div'>, 'children' | 'className'>
@@ -70,13 +72,16 @@ export function CodeMobileCard(props: {
         </div>
       </div>
       <div className='flex min-w-0 items-center justify-between gap-2'>
-        <div className='min-w-0 flex-1 [&_button:first-child]:max-w-full [&_button:first-child]:truncate [&_button:first-child]:px-0'>
-          <CodeDisplay
-            code={props.code}
-            label={props.fullCodeLabel}
-            copyTooltip={props.copyTooltip}
-            copyAriaLabel={props.copyAriaLabel}
-          />
+        <div className='flex min-w-0 flex-1 items-center gap-1'>
+          <div className='min-w-0 flex-1 [&_button:first-child]:max-w-full [&_button:first-child]:truncate [&_button:first-child]:px-0'>
+            <CodeDisplay
+              code={props.code}
+              label={props.fullCodeLabel}
+              copyTooltip={props.copyTooltip}
+              copyAriaLabel={props.copyAriaLabel}
+            />
+          </div>
+          {props.codeAccessory}
         </div>
         {props.actions}
       </div>

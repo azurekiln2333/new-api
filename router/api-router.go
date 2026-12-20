@@ -112,6 +112,9 @@ func SetApiRouter(router *gin.Engine) {
 			userRoute.POST("/auth/refresh", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimitFor(middleware.CriticalScopeRefresh), middleware.DisableCache(), controller.RefreshAuth)
 			userRoute.POST("/auth/logout", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimitFor(middleware.CriticalScopeLogout), middleware.DisableCache(), controller.AuthLogout)
 			userRoute.POST("/register", middleware.CriticalRateLimitFor(middleware.CriticalScopeRegistration), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Register)
+			// Read-only invitation probe for the sign-up hint. Its own IP bucket
+			// keeps form validation from spending the registration allowance.
+			userRoute.POST("/invitation/validate", middleware.InvitationValidationRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.ValidateInvitation)
 			userRoute.GET("/login/encryption-key", middleware.DisableCache(), controller.GetPasswordEncryptionKey)
 			userRoute.POST("/login", middleware.CriticalRateLimitFor(middleware.CriticalScopeLogin), middleware.DisableCache(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Login)
 			userRoute.POST("/login/2fa", middleware.CriticalRateLimitFor(middleware.CriticalScopeLogin), middleware.DisableCache(), anonymousRequestBodyLimit, controller.Verify2FALogin)
@@ -456,6 +459,9 @@ func SetApiRouter(router *gin.Engine) {
 		// audit.read (least privilege), so the route checks export itself.
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/export", authz.AuditExport, controller.ExportSecurityAuditLogs)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/clear", authz.AuditClear, controller.ClearSecurityAuditLogsHandler)
+		// Sealing a segment only recovers a chain whose signing key changed, so
+		// it shares the clear grant and binds its own one-use root proof.
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/chain/segment", authz.AuditClear, controller.StartSecurityAuditSegment)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPut, "/settings/retention", authz.AuditClear, controller.UpdateSecurityAuditRetention)
 		// C3/C4 risk control. Reads share the audit-read permission; every write
 		// is a session-only root action with its own one-time step-up proof, so
@@ -490,6 +496,9 @@ func SetApiRouter(router *gin.Engine) {
 		systemTaskRoute := apiRouter.Group("/system-task", middleware.RootAuth())
 		{
 			handlePermissionRoute(systemTaskRoute, http.MethodPost, "/log-cleanup", authz.SystemSettingWrite, controller.CreateLogCleanupSystemTask)
+			handlePermissionRoute(systemTaskRoute, http.MethodPost, "/usage-event-archive", authz.SystemSettingWrite, controller.CreateUsageEventArchiveSystemTask)
+			handlePermissionRoute(systemTaskRoute, http.MethodPost, "/legacy-acknowledgement-cleanup", authz.SystemSettingWrite, controller.CreateLegacyAckCleanupSystemTask)
+			handlePermissionRoute(systemTaskRoute, http.MethodGet, "/usage-event-retention", authz.SystemSettingRead, controller.GetUsageEventRetentionStats)
 			handlePermissionRoute(systemTaskRoute, http.MethodGet, "/list", authz.SystemSettingRead, controller.ListSystemTasks)
 			handlePermissionRoute(systemTaskRoute, http.MethodDelete, "/history", authz.SystemSettingWrite, controller.DeleteSystemTaskHistory)
 			handlePermissionRoute(systemTaskRoute, http.MethodGet, "/current", authz.SystemSettingRead, controller.GetCurrentSystemTask)

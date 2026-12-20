@@ -1231,6 +1231,57 @@ test.describe('security audit console', () => {
     }
   })
 
+  test('does not offer recovery for an empty checkpoint after a key change', async ({ page }) => {
+    await loginAsRoot(page)
+    await page.route(`${BASE}/settings`, async (route) => {
+      await route.fulfill({ json: { success: true, data: {
+        retention_days: 30, retention_min_days: 0, retention_max_days: 36500,
+        record_ip_enabled: true,
+        chain: { supported: true, partial: false, generation: 1, verifiable: false, verified_rows: 0, total_rows: 0, reason: 'secret_changed' },
+      } } })
+    })
+    await openAuditPage(page)
+    await page.getByRole('tab', { name: 'Settings', exact: true }).click()
+    const panel = page.getByRole('tabpanel')
+    await expect(panel.getByText('0 / 0', { exact: true })).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Start a new audit segment', exact: true })).toHaveCount(0)
+  })
+
+  test('starts a new segment after root verification and distinguishes old signatures', async ({ page }) => {
+    await loginAsRoot(page)
+    // Simulate the two key epochs without rotating the shared test server's key.
+    // The real verification dialog, operation binding and proof endpoint still run.
+    let recovered = false
+    await page.route(`${BASE}/settings`, async (route) => {
+      const chain = recovered
+        ? { generation: 8, anchor_seq: 1, verifiable: true, verified_rows: 1, total_rows: 13, previous_key_rows: 12 }
+        : { generation: 7, anchor_seq: 12, verifiable: false, verified_rows: 0, total_rows: 12, reason: 'secret_changed' }
+      await route.fulfill({ json: { success: true, data: {
+        retention_days: 30, retention_min_days: 0, retention_max_days: 36500,
+        record_ip_enabled: true, chain: { supported: true, partial: false, ...chain },
+      } } })
+    })
+    await page.route(`${BASE}/chain/segment`, async (route) => {
+      const request = route.request()
+      expect(request.method()).toBe('POST')
+      expect(request.postDataJSON()).toEqual({ generation: 7 })
+      expect(Boolean(await request.headerValue('x-security-proof'))).toBe(true)
+      expect(recovered).toBe(false)
+      recovered = true
+      await route.fulfill({ json: { success: true, data: { generation: 8, event_id: 'segment-started' } } })
+    })
+    await openAuditPage(page)
+    await page.getByRole('tab', { name: 'Settings', exact: true }).click()
+    const panel = page.getByRole('tabpanel')
+    const start = panel.getByRole('button', { name: 'Start a new audit segment', exact: true })
+    await expect(panel.getByText(/A signing-key change does not by itself mean/)).toBeVisible()
+    await start.click()
+    await submitRootVerification(page, 'Start a new audit segment')
+    await expect(panel.getByText('Only the current segment is verified. 12 earlier rows remain stored but cannot be verified without the previous key.')).toBeVisible()
+    await expect(panel.getByText('1 / 13', { exact: true })).toBeVisible()
+    await expect(start).toHaveCount(0)
+  })
+
   // Workers=1 and serial mode exclude concurrent suite mutations. Keep the
   // full-store assertion: pending outbox delivery is a server clear-fence
   // contract, not a reason to accept surviving pre-clear history here.

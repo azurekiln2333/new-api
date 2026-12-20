@@ -15,14 +15,14 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
 )
 
 func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
-	if _, apiErr := resolveTextUpstreamEndpoint(c, info); apiErr != nil {
+	target, apiErr := resolveTextUpstreamEndpoint(c, info)
+	if apiErr != nil {
 		return apiErr
 	}
 
@@ -31,7 +31,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return types.NewErrorWithStatusCode(fmt.Errorf("invalid request type, expected *dto.GeminiChatRequest, got %T", info.Request), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 
-	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	passThrough := passthroughTextRequest(info, target)
 	requestCopy := *geminiReq
 	request := &requestCopy
 	var err error
@@ -68,6 +68,14 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		request.SystemInstructions = &system
 	}
 	applyGeminiSystemPrompt(c, info, request)
+	if target == types.RelayFormatOpenAIResponses {
+		usage, apiErr := textRequestViaResponses(c, info, adaptor, request)
+		if apiErr != nil {
+			return apiErr
+		}
+		service.PostTextConsumeQuota(c, info, usage, nil)
+		return nil
+	}
 
 	var requestBody io.Reader
 	if passThrough {

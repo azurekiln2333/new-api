@@ -20,6 +20,8 @@ import { z } from 'zod'
 
 import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 
+import type { UpstreamEndpoint } from './lib/upstream-endpoints'
+
 export type { StatisticsCoverage }
 
 // ============================================================================
@@ -43,6 +45,7 @@ export const channelUpstreamProtocolSchema = z.enum([
   'messages',
   'chat',
   'responses',
+  'gemini',
 ])
 
 export type ChannelUpstreamProtocol = z.infer<
@@ -109,6 +112,7 @@ export const channelSchema = z.object({
   test_model: z.string().nullish(),
   status: z.number(), // 1: enabled, 0: manual disabled, 2: auto disabled
   hidden: z.boolean().optional(),
+  site_type: z.enum(['none', 'sub2api', 'newapi', '']).nullish(),
   name: z.string(),
   weight: z.number().nullish(),
   created_time: z.number(),
@@ -154,7 +158,9 @@ export interface ChannelSettings {
   model_id_case_insensitive?: boolean | null
   max_concurrent_requests?: number
   upstream_first_byte_timeout_seconds?: number | null
-  supported_endpoints?: ('chat' | 'responses' | 'messages')[]
+  supported_endpoints?: UpstreamEndpoint[]
+  model_endpoints?: Record<string, UpstreamEndpoint>
+  gemini_upstream_auth?: '' | 'bearer'
   task_plugin_key?: string
   task_extend_plugin_keys?: string[]
   /** Request processing instance ids, in the order they run. */
@@ -288,6 +294,26 @@ export interface ChannelOpsResponse {
   }
 }
 
+export const channelCheckinSummarySchema = z.object({
+  channel_id: z.number().int().positive(),
+  pending_action: z.string(),
+  request_id: z.string(),
+  result: z.string(),
+  last_checked_at: z.number().int().nonnegative(),
+  last_confirmed_at: z.number().int().nonnegative(),
+  next_run_at: z.number().int().nonnegative(),
+  balance: z.number().finite().nullish(),
+  balance_unit: z.string().optional(),
+})
+
+export type ChannelCheckinSummary = z.infer<typeof channelCheckinSummarySchema>
+
+export interface ChannelCheckinRequestResponse {
+  request_id: string
+  pending: boolean
+  summary: ChannelCheckinSummary
+}
+
 /**
  * R64 admin-only upstream failure evidence, the top-level `upstream_error`
  * of the test response: `{status, code?, type?, message?, body?}`. The server
@@ -406,6 +432,26 @@ export interface ResetChannelBudgetParams {
   operation_id: string
 }
 
+export interface KeyConcurrencyGroup {
+  id: string
+  name: string
+  max_concurrent_requests: number
+  assigned_keys: number
+  /** Stable decimal IDs of every assigned allocation, sorted for echo. */
+  member_key_ids?: string[]
+  current: number | null
+  scope: 'instance' | 'cluster'
+  sample_time: number
+}
+
+/** One named pool submitted by a batch create. */
+export interface BatchCreateConcurrencyGroupItem {
+  name: string
+  max_concurrent_requests: number
+  key_entry_ids?: string[]
+  append_keys?: { key: string; name?: string; remark?: string }[]
+}
+
 export interface KeyStatus {
   index: number
   /** Stable allocation ID as a decimal string; survives add, reorder, delete. */
@@ -435,6 +481,8 @@ export interface KeyStatus {
   effective_model_mapping?: string
   /** Null inherits the channel pool; zero is unlimited; positive is independent. */
   max_concurrent_requests?: number | null
+  /** Shared named concurrency group ID (decimal string); empty/absent = own policy. */
+  concurrency_group_id?: string
   /** Within-channel routing defaults; null uses priority 0 and weight 1. */
   priority?: number | null
   weight?: number | null
@@ -623,6 +671,12 @@ export interface CopyChannelParams {
 export type MultiKeyManageAction =
   | 'append_keys'
   | 'get_key_status'
+  | 'get_concurrency_groups'
+  | 'create_concurrency_group'
+  | 'update_concurrency_group'
+  | 'delete_concurrency_group'
+  | 'batch_create_concurrency_groups'
+  | 'set_key_concurrency_group'
   | 'disable_key'
   | 'enable_key'
   | 'enable_all_keys'
@@ -673,6 +727,11 @@ export interface MultiKeyManageParams {
   remark?: string // set_key_remark: empty clears the note
   reason?: string // set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key
   max_concurrent_requests?: number | null // set_key_concurrency: explicit null restores inheritance
+  // create/update/delete_concurrency_group and set_key_concurrency_group.
+  group_id?: string
+  concurrency_group_id?: string
+  confirm_assigned?: boolean
+  concurrency_groups?: BatchCreateConcurrencyGroupItem[]
   // set_key_routing: both fields are always present; null restores the default.
   priority?: number | null
   weight?: number | null
@@ -735,6 +794,7 @@ export interface TagOperationParams {
 
 export interface ChannelFormData {
   name: string
+  site_type?: 'none' | 'sub2api' | 'newapi'
   type: number
   base_url: string
   key: string
@@ -830,4 +890,15 @@ export interface ChannelConcurrencyEntry {
   scope: ChannelConcurrencyScope
   /** Coordinator/server clock, Unix milliseconds. */
   sample_time: number
+  /** Shared-pool live count when requested; null means the requested sample is unavailable. */
+  shared?: number | null
+  /** Per-Key samples when requested; omitted when not sampled. */
+  keys?: ChannelConcurrencyKeyEntry[]
+}
+
+export interface ChannelConcurrencyKeyEntry {
+  id: string
+  current: number | null
+  limit: number | null
+  pool: 'key' | 'shared' | 'unlimited'
 }

@@ -49,6 +49,7 @@ import {
   supportsChannelUpstreamPool,
 } from './channel-utils'
 import { supportsResponsesWebSocket } from './responses-websocket'
+import { parseModelEndpoints, validEndpointPattern } from './upstream-endpoints'
 
 // ============================================================================
 // Form Validation Schema
@@ -222,6 +223,7 @@ function addRequiredIssue(
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
+    site_type: z.enum(['none', 'sub2api', 'newapi']).optional(),
     type: z.number().min(0, ERROR_MESSAGES.REQUIRED_TYPE),
     base_url: z.string().optional(),
     base_urls: z.string().optional(),
@@ -301,16 +303,26 @@ export const channelFormSchema = z
     upstream_first_byte_timeout_seconds: z.number().optional(),
     supported_endpoints: z
       .array(
-        z.enum(['chat', 'responses', 'messages'], {
+        z.enum(['chat', 'responses', 'messages', 'gemini'], {
           error:
-            'supported_endpoints must contain only chat, responses or messages',
+            'supported_endpoints must contain only chat, responses, messages or gemini',
         }),
         {
           error:
-            'supported_endpoints must contain only chat, responses or messages',
+            'supported_endpoints must contain only chat, responses, messages or gemini',
         }
       )
       .optional(),
+    model_endpoints: z
+      .record(
+        z.string(),
+        z.enum(['chat', 'responses', 'messages', 'gemini'], {
+          error:
+            'model_endpoints must map models to chat, responses, messages or gemini',
+        })
+      )
+      .optional(),
+    gemini_upstream_auth: z.enum(['', 'bearer']).optional(),
     force_format: z.boolean().optional(),
     thinking_to_content: z.boolean().optional(),
     proxy: z
@@ -474,6 +486,54 @@ export const channelFormSchema = z
         )
       }
     }
+    if (data.model_endpoints && Object.keys(data.model_endpoints).length) {
+      if (!supportsChannelEndpointSelection(data.type)) {
+        addRequiredIssue(
+          ctx,
+          'model_endpoints',
+          'model_endpoints is not supported for this channel type'
+        )
+      }
+      if (data.pass_through_body_enabled) {
+        addRequiredIssue(
+          ctx,
+          'model_endpoints',
+          'model_endpoints cannot be combined with pass_through_body_enabled'
+        )
+      }
+      for (const [model, endpoint] of Object.entries(data.model_endpoints)) {
+        if (!model.trim()) {
+          addRequiredIssue(
+            ctx,
+            'model_endpoints',
+            'model_endpoints must use non-empty model names'
+          )
+        } else if (!validEndpointPattern(model)) {
+          addRequiredIssue(
+            ctx,
+            'model_endpoints',
+            'Use an exact model name or a prefix ending in a single *.'
+          )
+        }
+        if (endpoint === 'messages' && !supportsMessagesEndpoint(data.type)) {
+          addRequiredIssue(
+            ctx,
+            'model_endpoints',
+            'model_endpoints messages is only supported for the OpenAI channel type'
+          )
+        }
+      }
+    }
+    if (
+      data.gemini_upstream_auth === 'bearer' &&
+      !supportsChannelEndpointSelection(data.type)
+    ) {
+      addRequiredIssue(
+        ctx,
+        'gemini_upstream_auth',
+        'gemini_upstream_auth is not supported for this channel type'
+      )
+    }
     if (
       data.upstream_first_byte_timeout_mode === 'custom' &&
       (!Number.isInteger(data.upstream_first_byte_timeout_seconds) ||
@@ -621,6 +681,7 @@ export type ChannelFormValues = z.infer<typeof channelFormSchema>
 
 export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   name: '',
+  site_type: 'none',
   type: 1,
   base_url: '',
   base_urls: '',
@@ -657,6 +718,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   upstream_first_byte_timeout_mode: 'inherit',
   upstream_first_byte_timeout_seconds: 0,
   supported_endpoints: [],
+  model_endpoints: {},
+  gemini_upstream_auth: '',
   force_format: false,
   thinking_to_content: false,
   proxy: '',
@@ -719,6 +782,11 @@ export function transformChannelToFormDefaults(
     supported_endpoints: [] as NonNullable<
       ChannelSettings['supported_endpoints']
     >,
+    model_endpoints: {} as Record<
+      string,
+      'chat' | 'responses' | 'messages' | 'gemini'
+    >,
+    gemini_upstream_auth: '' as '' | 'bearer',
     task_plugin_key: '',
     task_extend_plugin_keys: [] as string[],
     request_plugins: [] as string[],
@@ -761,6 +829,9 @@ export function transformChannelToFormDefaults(
         upstream_first_byte_timeout_seconds:
           parsed.upstream_first_byte_timeout_seconds ?? 0,
         supported_endpoints: parsed.supported_endpoints ?? [],
+        model_endpoints: parseModelEndpoints(parsed.model_endpoints),
+        gemini_upstream_auth:
+          parsed.gemini_upstream_auth === 'bearer' ? 'bearer' : '',
         task_plugin_key: parsed.task_plugin_key || '',
         task_extend_plugin_keys: readTaskExtendPluginKeys(channel.type, parsed),
         request_plugins: Array.isArray(parsed.request_plugins)
@@ -867,6 +938,7 @@ export function transformChannelToFormDefaults(
 
   return {
     name: channel.name || '',
+    site_type: channel.site_type || 'none',
     type: channel.type,
     base_url: channel.base_url || '',
     key: '', // Never populate key from backend for security
@@ -966,6 +1038,16 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     supported_endpoints: formData.supported_endpoints?.length
       ? formData.supported_endpoints
       : undefined,
+    // Endpoint rules configure routing, not model availability or authorization.
+    model_endpoints:
+      formData.model_endpoints && Object.keys(formData.model_endpoints).length
+        ? formData.model_endpoints
+        : undefined,
+    gemini_upstream_auth:
+      supportsChannelEndpointSelection(formData.type) &&
+      formData.gemini_upstream_auth === 'bearer'
+        ? 'bearer'
+        : undefined,
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy?.trim() || '',
@@ -1229,6 +1311,7 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
 
   const channel: Partial<Channel> = {
     name: formData.name,
+    site_type: formData.site_type ?? 'none',
     type: formData.type,
     base_url: normalizeBaseUrl(formData.base_url) || null,
     key: formData.key,
@@ -1277,6 +1360,7 @@ export function transformFormDataToUpdatePayload(
 ): Partial<Channel> {
   const payload: Partial<Channel> = {
     id: channelId,
+    site_type: formData.site_type ?? 'none',
     name: formData.name,
     type: formData.type,
     base_url: normalizeBaseUrl(formData.base_url) || null,

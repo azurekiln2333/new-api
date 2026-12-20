@@ -10,16 +10,11 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/go-redis/redis/v8"
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
 func (c ChannelWaitCandidate) poolIdentity() channelCapacityPool {
-	entryID := int64(0)
-	if c.Allocation.MaxConcurrentRequests != nil {
-		entryID = c.Allocation.EntryID
-	}
-	return channelCapacityPool{channelID: c.ChannelID, entryID: entryID}
+	return channelCapacityPool{channelID: c.ChannelID, entryID: c.Allocation.CapacityPoolID()}
 }
 
 func (c ChannelWaitCandidate) queueKey() string {
@@ -51,6 +46,7 @@ type channelPoolWaitAttempt struct {
 	owner        string
 	started      time.Time
 	command      *redis.Cmd
+	claimErr     error
 	move         *redis.Cmd
 	queues       []string
 	apiErr       *types.NewAPIError
@@ -198,21 +194,46 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 	var pending, legacy []*channelWaitEntry
 	blocked := make(map[channelCapacityPool]bool)
 	attempts := make(map[*channelWaitEntry]*channelPoolWaitAttempt)
+	var claimErr error
 	if c.client != nil {
-		pipe := c.client.Pipeline()
-		for _, entry := range c.entries {
-			if entry.ctx.Err() == nil && slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
-				attempts[entry] = c.prepareRedisPoolWait(entry, pipe, context.Background())
+		claimCtx, claimCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
+		if err := ensureChannelCapacityNodeClaimed(claimCtx, c.client); err != nil {
+			// A superseded boot fence fails the whole pass closed. Any other
+			// coordinator error (for example a transient script failure) still
+			// sends the pipeline: the acquire script's own capacityAllowed check
+			// rejects a superseded member and every other outcome is a normal
+			// admission result.
+			if errors.Is(err, errChannelCapacityBootSuperseded) {
+				claimErr = err
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
-		_, _ = pipe.Exec(ctx)
-		cancel()
+		claimCancel()
+		if claimErr == nil {
+			pipe := c.client.Pipeline()
+			for _, entry := range c.entries {
+				if entry.ctx.Err() == nil && slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
+					attempts[entry] = c.prepareRedisPoolWait(entry, pipe, context.Background())
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
+			_, _ = pipe.Exec(ctx)
+			cancel()
+		}
 	}
 	for _, entry := range c.entries {
-		if !slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
+		if entry.ctx.Err() == nil && len(entry.candidates) == 0 {
+			if c.client != nil {
+				c.removeRedis(entry)
+			}
+			entry.result <- channelWaitResult{err: types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())}
+			continue
+		}
+		if attempts[entry] == nil && !slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
 			legacy = append(legacy, entry)
 			continue
+		}
+		if claimErr != nil && entry.ctx.Err() == nil {
+			attempts[entry] = &channelPoolWaitAttempt{claimErr: claimErr}
 		}
 		if entry.ctx.Err() != nil {
 			if attempt := attempts[entry]; attempt != nil {
@@ -230,13 +251,23 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 		var grant *ChannelWaitGrant
 		var apiErr *types.NewAPIError
 		if c.client != nil {
+			// Candidate revisions were refreshed before the atomic acquisition.
+			// A Redis ownership mismatch must fail this attempt, even after draining.
 			grant, apiErr = c.finishRedisPoolWait(entry, attempts[entry])
 		} else {
+			if len(entry.candidates) == 0 {
+				pending = append(pending, entry)
+				continue
+			}
 			start := entry.candidateOffset
 			end := min(start+channelWaitCandidateBatch, len(entry.candidates))
 			entry.candidateOffset = end % len(entry.candidates)
+			deleted := make(map[int]bool)
 			for index := start; index < end; index++ {
 				candidate := entry.candidates[index]
+				if candidate.Allocation.EntryID <= 0 {
+					continue
+				}
 				policy, release, policyErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
 				if policyErr != nil {
 					continue
@@ -244,6 +275,11 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				target, apiErr := policy.resolveTarget(entry.ctx, candidate.Allocation, true)
 				release()
 				if apiErr != nil {
+					// resolveTarget confirms the Key's identity and its current state, so
+					// a failed resolution reports a removed Key instead of a storage error.
+					if errors.Is(apiErr, model.ErrChannelKeyEntryRevisionStale) {
+						deleted[index] = true
+					}
 					continue
 				}
 				candidate.Allocation = target.allocation
@@ -262,10 +298,32 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				}
 				lease, err := acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
 				if err != nil {
-					if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
-						apiErr = err
+					if errors.Is(err, model.ErrChannelKeyEntryRevisionStale) {
+						// This Key can be removed between the snapshot read above and
+						// its guarded re-read. Only a confirmed removal drops the
+						// candidate; a revision change keeps it with the fresh identity.
+						fresh, releaseFresh, freshErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
+						if freshErr != nil {
+							apiErr = freshErr
+							break
+						}
+						current, exists := fresh.allocation(candidate.Allocation.EntryID)
+						releaseFresh()
+						if !exists {
+							deleted[index] = true
+							continue
+						}
+						candidate.Allocation = current
+						entry.candidates[index] = candidate
+						lease, err = acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
 					}
-					continue
+					if err != nil {
+						if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
+							apiErr = err
+							break
+						}
+						continue
+					}
 				}
 				lease.waitCoordinator = c
 				if gate != nil {
@@ -275,6 +333,25 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				grant = &ChannelWaitGrant{ChannelID: candidate.ChannelID, Lease: lease, Allocation: candidate.Allocation}
 				break
 			}
+			if len(deleted) > 0 {
+				kept := make([]ChannelWaitCandidate, 0, len(entry.candidates)-len(deleted))
+				for index, candidate := range entry.candidates {
+					if !deleted[index] {
+						kept = append(kept, candidate)
+					}
+				}
+				// A removed Key must not keep blocking its shared pool for the
+				// surviving siblings, and every survivor shifted position.
+				entry.candidates = kept
+				entry.candidateOffset = 0
+			}
+		}
+		if entry.ctx.Err() == nil && len(entry.candidates) == 0 {
+			if c.client != nil {
+				c.removeRedis(entry)
+			}
+			entry.result <- channelWaitResult{err: types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())}
+			continue
 		}
 		if grant != nil || apiErr != nil {
 			if c.client != nil {
@@ -295,6 +372,9 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, pipe redis.Pipeliner, ctx context.Context) *channelPoolWaitAttempt {
 	// Every pool retains this ticket's FIFO membership. Only admission probes
 	// rotate, so a large candidate set cannot starve its tail or lose its place.
+	if len(entry.candidates) == 0 {
+		return nil
+	}
 	start := entry.candidateOffset
 	end := min(start+channelWaitCandidateBatch, len(entry.candidates))
 	entry.candidateOffset = end % len(entry.candidates)
@@ -302,10 +382,18 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 	entry.queueMu.Lock()
 	queuesByCandidate := slices.Clone(entry.candidateQueues)
 	entry.queueMu.Unlock()
+	oldQueueSet := make(map[string]bool, len(entry.candidates))
+	for _, candidate := range entry.candidates {
+		oldQueueSet[candidate.queueKey()] = true
+	}
+	deleted := make(map[int]bool)
 	seen := make(map[channelCapacityPool]bool)
 	for index := start; index < end; index++ {
 		candidate := entry.candidates[index]
 		queuesByCandidate[index] = ""
+		if candidate.Allocation.EntryID <= 0 {
+			continue
+		}
 		policy, release, apiErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
 		if apiErr != nil {
 			queuesByCandidate[index] = candidate.queueKey()
@@ -317,6 +405,9 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 			// A storage error is not evidence that this candidate disappeared.
 			if !errors.Is(apiErr, model.ErrChannelKeyEntryRevisionStale) && !errors.Is(apiErr, gorm.ErrRecordNotFound) {
 				queuesByCandidate[index] = candidate.queueKey()
+			}
+			if errors.Is(apiErr, model.ErrChannelKeyEntryRevisionStale) || errors.Is(apiErr, gorm.ErrRecordNotFound) {
+				deleted[index] = true
 			}
 			continue
 		}
@@ -334,24 +425,58 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 		resolved := ChannelWaitCandidate{ChannelID: target.allocation.ChannelID, Allocation: target.allocation}
 		reservations = append(reservations, channelPoolWaitReservation{allocation: target.allocation, pool: resolved.poolIdentity(), limit: target.limit, policy: policy, release: release})
 	}
+	if len(deleted) > 0 {
+		kept := make([]ChannelWaitCandidate, 0, len(entry.candidates)-len(deleted))
+		keptQueues := make([]string, 0, len(entry.candidates)-len(deleted))
+		for index, candidate := range entry.candidates {
+			if deleted[index] {
+				continue
+			}
+			kept = append(kept, candidate)
+			keptQueues = append(keptQueues, queuesByCandidate[index])
+		}
+		// A removed Key must not keep blocking its shared pool for the surviving
+		// siblings, and every survivor shifted position.
+		entry.candidates = kept
+		entry.candidateOffset = 0
+		queuesByCandidate = keptQueues
+	}
 	newQueues := make([]string, 0, len(queuesByCandidate))
 	for _, key := range queuesByCandidate {
 		if key != "" && !slices.Contains(newQueues, key) {
 			newQueues = append(newQueues, key)
 		}
 	}
+	retainedQueueSet := make(map[string]bool, len(entry.candidates))
+	for _, candidate := range entry.candidates {
+		retainedQueueSet[candidate.queueKey()] = true
+	}
+	removeQueues := make([]string, 0, len(oldQueueSet))
+	for queue := range oldQueueSet {
+		if !retainedQueueSet[queue] {
+			removeQueues = append(removeQueues, queue)
+		}
+	}
 	attempt := &channelPoolWaitAttempt{reservations: reservations, queues: newQueues}
 	entry.queueMu.Lock()
 	entry.candidateQueues = queuesByCandidate
 	entry.queueMu.Unlock()
-	attempt.move = entry.prepareRedisQueueMove(ctx, pipe, newQueues)
+	if len(removeQueues) > 0 {
+		// Queues that only held removed Keys are dropped by the same acknowledged
+		// move that keeps the surviving FIFO membership in place.
+		keys := append([]string{channelWaitGlobalKey}, removeQueues...)
+		keys = append(keys, newQueues...)
+		attempt.move = pipe.Eval(ctx, channelPoolWaitMoveLua, keys, entry.id, entry.sequence, len(removeQueues))
+	} else {
+		attempt.move = entry.prepareRedisQueueMove(ctx, pipe, newQueues)
+	}
 	if len(reservations) == 0 && len(newQueues) == 0 {
 		attempt.apiErr = types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
 	}
 	if attempt.move != nil || len(reservations) == 0 {
 		return attempt
 	}
-	owner := uuid.NewString()
+	owner := channelCapacityOwner(0)
 	keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitGrantKey(owner)}
 	args := []any{entry.id, owner, channelCapacityLeaseTTL.Milliseconds(), channelWaitNotifications, channelPoolPolicies.bootID}
 	cleanup := poolWaitOwnerCleanup{owner: owner, receiptKeys: []string{channelWaitGrantKey(owner)}}
@@ -399,6 +524,9 @@ func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, at
 func (c *channelWaitCoordinator) finishRedisPoolWaitReschedule(entry *channelWaitEntry, attempt *channelPoolWaitAttempt, reschedule bool) (*ChannelWaitGrant, *types.NewAPIError) {
 	if attempt == nil {
 		return nil, nil
+	}
+	if attempt.claimErr != nil {
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
 	if attempt.move != nil {
 		for _, reserved := range attempt.reservations {
@@ -535,9 +663,10 @@ return 1
 // limit and entryID. The live ZSETs are authoritative: no generation or
 // recorded count is consulted, and a stale gate or dead boot never blocks the
 // head ticket.
-const channelPoolWaitAcquireLua = `
+const channelPoolWaitAcquireLua = channelCapacityOwnerLua + `
 local clock=redis.call('TIME')
 local now=clock[1]*1000+math.floor(clock[2]/1000)
+if not capacityAllowed(ARGV[2]) then return {-2,0} end
 local receipt=redis.call('HMGET',KEYS[3],'owner','index','probe')
 if receipt[1] then
   local index=tonumber(receipt[2])
@@ -563,8 +692,8 @@ for i=4,#KEYS,4 do
   local a=6+(index-1)*2
   local limit=tonumber(ARGV[a])
   local member=ARGV[2]..'|'..ARGV[a+1]
-  redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now)
-  redis.call('ZREMRANGEBYSCORE',KEYS[i+2],'-inf',now)
+  capacityReap(KEYS[i+1],now)
+  capacityReap(KEYS[i+2],now)
   local head=redis.call('ZRANGE',KEYS[i],0,0)[1]
   while head do
     local alive=redis.call('ZSCORE',KEYS[1],head)
@@ -574,14 +703,12 @@ for i=4,#KEYS,4 do
   end
   if head==ARGV[1] then
     local gate=redis.call('HMGET',KEYS[i+3],'until','probe_until')
-    local count=redis.call('ZCARD',KEYS[i+1])
+    local count=redis.call('ZCOUNT',KEYS[i+1],'('..now,'+inf')
     if now>=(tonumber(gate[1]) or 0) and now>=(tonumber(gate[2]) or 0) and (limit<=0 or count<limit) then
       if limit>0 then
-        redis.call('ZADD',KEYS[i+1],now+tonumber(ARGV[3]),member)
-        redis.call('PEXPIRE',KEYS[i+1],ARGV[3])
+        capacityAdd(KEYS[i+1],member,now+tonumber(ARGV[3]),ARGV[3])
       end
-      redis.call('ZADD',KEYS[i+2],now+tonumber(ARGV[3]),member)
-      redis.call('PEXPIRE',KEYS[i+2],ARGV[3])
+      capacityAdd(KEYS[i+2],member,now+tonumber(ARGV[3]),ARGV[3])
       local probe=0
       if gate[1] then
         redis.call('HSET',KEYS[i+3],'probe',member,'probe_until',now+tonumber(ARGV[3]))

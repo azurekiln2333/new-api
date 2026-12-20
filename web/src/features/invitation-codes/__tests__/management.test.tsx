@@ -47,6 +47,11 @@ import { useAuthStore } from '@/stores/auth-store'
 import type { Invitation } from '../api'
 import { InvitationEditor } from '../components/invitation-editor'
 import { InvitationCodes } from '../index'
+import {
+  buildInvitationLink,
+  getInvitedCodeFromLocation,
+  MAX_INVITATION_CODE_LENGTH,
+} from '../lib/invitation-link'
 
 const clients: QueryClient[] = []
 const actor = { id: 1, username: 'admin', role: 100 }
@@ -81,6 +86,7 @@ afterEach(() => {
   localStorage.clear()
   window.getSelection()?.removeAllRanges()
   useAuthStore.getState().auth.setUser(null)
+  window.history.replaceState({}, '', '/invitation-codes')
 })
 
 function queryClient() {
@@ -1151,6 +1157,123 @@ it.each([false, true])(
     )
   }
 )
+
+it.each([false, true])(
+  'copies the registration link beside the code copy action (mobile=%s)',
+  async (mobile) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await renderManager([item], false, mobile)
+    const row = await screen.findByRole(mobile ? 'group' : 'row', {
+      name: `Details #7: ${item.name}`,
+    })
+
+    // The link copy is a separate control; the original code copy is unchanged.
+    await user.click(
+      within(row).getByRole('button', { name: 'Copy invitation link' })
+    )
+    expect(copy).toHaveBeenLastCalledWith(
+      `${window.location.origin}/sign-up?invite=${encodeURIComponent(item.key)}`
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Invitation code details' })
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(row).getByRole('button', { name: 'Copy invitation code' })
+    )
+    expect(copy).toHaveBeenLastCalledWith(item.key)
+  }
+)
+
+it.each([false, true])(
+  'copies the registration link from the details dialog and keeps code copy intact (mobile=%s)',
+  async (mobile) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await renderManager([item], false, mobile)
+    await user.click(
+      await screen.findByRole(mobile ? 'group' : 'row', {
+        name: `Details #7: ${item.name}`,
+      })
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Invitation code details',
+    })
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Copy invitation link' })
+    )
+    expect(copy).toHaveBeenLastCalledWith(
+      `${window.location.origin}/sign-up?invite=${encodeURIComponent(item.key)}`
+    )
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Copy invitation code' })
+    )
+    expect(copy).toHaveBeenLastCalledWith(item.key)
+  }
+)
+
+it('builds a sign-up link with the code encoded as a query value', () => {
+  expect(buildInvitationLink('abc-123')).toBe(
+    `${window.location.origin}/sign-up?invite=abc-123`
+  )
+  expect(buildInvitationLink('a b&c=d')).toBe(
+    `${window.location.origin}/sign-up?invite=${encodeURIComponent('a b&c=d')}`
+  )
+})
+
+it('reads a trimmed link code and caps it at the server bound', () => {
+  window.history.replaceState({}, '', '/sign-up?invite=%20invite-42%20')
+  expect(getInvitedCodeFromLocation()).toBe('invite-42')
+  window.history.replaceState(
+    {},
+    '',
+    `/sign-up?invite=${'x'.repeat(MAX_INVITATION_CODE_LENGTH + 10)}`
+  )
+  expect(getInvitedCodeFromLocation()).toHaveLength(MAX_INVITATION_CODE_LENGTH)
+  window.history.replaceState({}, '', '/sign-up?invite=%20%20')
+  expect(getInvitedCodeFromLocation()).toBe('')
+})
+
+it.each([
+  { status: 1, name: 'usable' },
+  { status: 2, name: 'disabled' },
+  { status: 3, name: 'used' },
+])(
+  'keeps the registration link copyable for a $name invitation code',
+  async ({ status }) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await renderManager([{ ...item, status }])
+    const row = await screen.findByRole('row', {
+      name: `Details #7: ${item.name}`,
+    })
+    await user.click(
+      within(row).getByRole('button', { name: 'Copy invitation link' })
+    )
+    expect(copy).toHaveBeenCalledWith(
+      `${window.location.origin}/sign-up?invite=${encodeURIComponent(item.key)}`
+    )
+  }
+)
+
+it('encodes an invitation code that contains URL-significant characters', async () => {
+  const user = userEvent.setup()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const key = 'code with spaces&symbols=1'
+  await renderManager([{ ...item, key }])
+  await user.click(
+    within(
+      await screen.findByRole('row', { name: `Details #7: ${item.name}` })
+    ).getByRole('button', { name: 'Copy invitation link' })
+  )
+  expect(copy).toHaveBeenCalledWith(
+    `${window.location.origin}/sign-up?invite=${encodeURIComponent(key)}`
+  )
+  expect(copy.mock.calls[0]?.[0]).toContain(
+    'invite=code%20with%20spaces%26symbols%3D1'
+  )
+})
 
 it.each([false, true])(
   'expired invitation codes retain status-only toggling and expiry renewal (mobile=%s)',

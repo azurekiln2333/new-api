@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
@@ -674,6 +676,155 @@ func GetChannel(c *gin.Context) {
 	return
 }
 
+func channelCheckinError(c *gin.Context, status int, message string) {
+	common.ApiErrorStatus(c, status, common.NewMessage(message))
+}
+
+// GetChannelCheckin returns the safe stored check-in summary for one channel.
+// Only administrators with the channel read permission can call it.
+func GetChannelCheckin(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		channelCheckinError(c, http.StatusBadRequest, "Invalid channel id")
+		return
+	}
+	channel, err := model.GetChannelById(id, false)
+	if err != nil || channel == nil {
+		channelCheckinError(c, http.StatusNotFound, "Channel not found")
+		return
+	}
+	var state model.ChannelCheckinState
+	if err := model.DB.WithContext(c.Request.Context()).Where("channel_id = ?", id).Take(&state).Error; err != nil {
+		channelCheckinError(c, http.StatusConflict, "Channel check-in is not configured")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": service.ChannelCheckinSummaryOf(state)})
+}
+
+// RequestChannelCheckinStatus queues a read-only site status check for the
+// channel's bound account. The action is durable before any upstream call.
+func RequestChannelCheckinStatus(c *gin.Context) {
+	requestChannelCheckin(c, string(service.ChannelCheckinActionCheck))
+}
+
+// RequestChannelCheckin queues a check-in for the channel's bound account.
+func RequestChannelCheckin(c *gin.Context) {
+	requestChannelCheckin(c, string(service.ChannelCheckinActionSubmit))
+}
+
+func requestChannelCheckin(c *gin.Context, action string) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		channelCheckinError(c, http.StatusBadRequest, "Invalid channel id")
+		return
+	}
+	channel, err := model.GetChannelById(id, false)
+	if err != nil || channel == nil {
+		channelCheckinError(c, http.StatusNotFound, "Channel not found")
+		return
+	}
+	siteType := channel.SiteTypeValue()
+	siteURL := service.ChannelSiteURL(channel)
+	if (siteType != "newapi" && siteType != "sub2api") || siteURL == "" {
+		channelCheckinError(c, http.StatusConflict, "Channel check-in is not configured")
+		return
+	}
+	var input struct {
+		AccountID int `json:"account_id"`
+	}
+	if c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+		body, readErr := io.ReadAll(c.Request.Body)
+		if readErr != nil {
+			channelCheckinError(c, http.StatusBadRequest, "Invalid request body")
+			return
+		}
+		trimmed := bytes.TrimSpace(body)
+		if len(trimmed) > 0 {
+			if decodeErr := common.Unmarshal(trimmed, &input); decodeErr != nil {
+				channelCheckinError(c, http.StatusBadRequest, "Invalid request body")
+				return
+			}
+		}
+	}
+	// The console submits the bound account as a query parameter; API callers
+	// may send it in the JSON body. The body wins when both are present.
+	if input.AccountID <= 0 {
+		if raw := c.Query("account_id"); raw != "" {
+			accountID, parseErr := strconv.Atoi(raw)
+			if parseErr != nil || accountID < 0 {
+				channelCheckinError(c, http.StatusBadRequest, "Invalid account id")
+				return
+			}
+			input.AccountID = accountID
+		}
+	}
+	// Ordinary channel operators may only queue actions for the binding an
+	// authorized administrator already saved; they never choose the account.
+	// Creating or changing the binding is a sensitive channel change together
+	// with an account selection: the caller needs ChannelSensitiveWrite (and a
+	// token scope carrying it), a live root dashboard session, and a fresh
+	// proof for the exact account being bound, matching the account management
+	// boundary. Rejections write a response and persist nothing.
+	actorID, actorRole := c.GetInt("id"), c.GetInt("role")
+	meta := model.CheckinAuditMeta{ActorUserId: actorID, ActorRole: actorRole, AuthMethod: "session"}
+	now := time.Now()
+	bindCtx := c.Request.Context()
+	state, created, err := service.QueueExistingOrBindChannelCheckin(bindCtx, channel, action, input.AccountID, actorID, now, meta, func(accountID int) bool {
+		if !authz.Can(actorID, actorRole, authz.ChannelSensitiveWrite) {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+			return false
+		}
+		if !middleware.RequireAccessTokenScope(c, authz.ChannelSensitiveWrite) {
+			return false
+		}
+		identity, ok := middleware.GetSessionAuthIdentity(c)
+		if !ok {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+			return false
+		}
+		_, user, verifyErr := service.ValidateLoginSession(identity)
+		if verifyErr != nil || user.Role != common.RoleRootUser {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+			return false
+		}
+		context, marshalErr := common.Marshal(service.AccountManageContext{Action: "update", IDs: []int{accountID}})
+		if marshalErr != nil {
+			common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Channel check-in binding is invalid"))
+			return false
+		}
+		return middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) != nil
+	})
+	if err != nil {
+		if c.Writer.Written() {
+			return
+		}
+		switch {
+		case errors.Is(err, service.ErrChannelCheckinForbidden):
+			channelCheckinError(c, http.StatusForbidden, "Unauthorized, insufficient privileges")
+		case errors.Is(err, service.ErrChannelCheckinNotConfigured):
+			channelCheckinError(c, http.StatusConflict, "Channel check-in is not configured")
+		default:
+			channelCheckinError(c, http.StatusInternalServerError, "Channel check-in queue is unavailable")
+		}
+		return
+	}
+	if created && state.PendingAction != "" {
+		_, _, _ = service.EnqueueSystemTask(channelCheckinTaskType, nil)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data": gin.H{
+			"request_id": state.RequestID,
+			"pending":    state.PendingAction != "",
+			"summary":    service.ChannelCheckinSummaryOf(state),
+		},
+	})
+}
+
+const channelCheckinTaskType = "channel_checkin"
+
 // GetChannelKey 获取渠道密钥（需要通过安全验证中间件）
 // 此函数依赖 SecureVerificationRequired 中间件，确保用户已通过安全验证
 func GetChannelKey(c *gin.Context) {
@@ -734,6 +885,10 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")
+	}
+
+	if channel.SiteType != nil && !slices.Contains([]string{"none", "sub2api", "newapi"}, *channel.SiteType) {
+		return common.NewMessage("Invalid parameters")
 	}
 
 	// 校验 channel settings
@@ -1466,6 +1621,9 @@ func UpdateChannel(c *gin.Context) {
 	}
 	// Unchanged sensitive values carry no edit intent: preserve a concurrent
 	// writer's locked values instead of restoring the pre-lock snapshot.
+	if equalStringPtr(channel.SiteType, originChannel.SiteType) {
+		channel.SiteType = nil
+	}
 	if equalStringPtr(channel.ParamOverride, originChannel.ParamOverride) {
 		channel.ParamOverride = nil
 	}
@@ -1747,6 +1905,9 @@ func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel, models
 	if candidate.Type != 0 {
 		stored.Type = candidate.Type
 	}
+	if candidate.SiteType != nil {
+		stored.SiteType = candidate.SiteType
+	}
 	if candidate.BaseURL != nil {
 		stored.BaseURL = candidate.BaseURL
 	}
@@ -1802,6 +1963,9 @@ func updateAuditParams(stored, baseline *model.Channel) map[string]any {
 	}
 	if stored.Type != baseline.Type {
 		changedFields = append(changedFields, "type")
+	}
+	if !equalStringPtr(stored.SiteType, baseline.SiteType) {
+		changedFields = append(changedFields, "site_type")
 	}
 	if !equalStringPtr(stored.BaseURL, baseline.BaseURL) {
 		changedFields = append(changedFields, "base_url")
@@ -2313,6 +2477,7 @@ func CopyChannel(c *gin.Context) {
 	clone.Id = 0     // let DB auto-generate
 	clone.CreatedTime = common.GetTimestamp()
 	clone.Name = origin.Name + suffix
+	clone.SiteType = nil
 	clone.Hidden = false
 	clone.TestTime = 0
 	clone.ResponseTime = 0
@@ -2392,31 +2557,48 @@ type MultiKeyManageRequest struct {
 	Remark           *string            `json:"remark,omitempty"`
 	Secret           *string            `json:"secret,omitempty"` // set_key_configuration: empty preserves the saved credential.
 	// set_key_remark/set_key_configuration: omitted preserves, empty clears; nonempty requires a disabled Key.
-	Reason                     *string                  `json:"reason,omitempty"`
-	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
-	Priority                   json.RawMessage          `json:"priority,omitempty"`
-	Weight                     json.RawMessage          `json:"weight,omitempty"`
-	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
-	ExpectedCapacityGeneration *int64                   `json:"expected_capacity_generation,omitempty"`
-	ConfirmBootStopped         bool                     `json:"confirm_boot_stopped,omitempty"`
-	UserId                     *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
-	Apply                      bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
-	Page                       int                      `json:"page,omitempty"`      // for get_key_status pagination
-	PageSize                   int                      `json:"page_size,omitempty"` // for get_key_status pagination
-	Status                     *int                     `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
-	KeyEntryID                 string                   `json:"key_entry_id,omitempty"`
-	ExpectedRev                *int64                   `json:"expected_rev,omitempty"`
-	ExpectedRevision           *int64                   `json:"expected_revision,omitempty"`
-	KeyEntryIDs                []string                 `json:"key_entry_ids,omitempty"`
-	ScopeMode                  *string                  `json:"scope_mode,omitempty"`
-	UpstreamProtocol           *string                  `json:"upstream_protocol,omitempty"`
-	ExpectedConfigVersion      *int64                   `json:"expected_config_version,omitempty"`
-	Enabled                    *bool                    `json:"enabled,omitempty"`
-	LimitQuota                 *int64                   `json:"limit_quota,omitempty"`
-	OperationID                string                   `json:"operation_id,omitempty"`
-	PreviewToken               string                   `json:"preview_token,omitempty"`
-	AddModels                  bool                     `json:"add_models,omitempty"`
-	ModelSelections            []MultiKeyModelSelection `json:"model_selections,omitempty"`
+	Reason                     *string         `json:"reason,omitempty"`
+	MaxConcurrentRequests      json.RawMessage `json:"max_concurrent_requests,omitempty"`
+	Priority                   json.RawMessage `json:"priority,omitempty"`
+	Weight                     json.RawMessage `json:"weight,omitempty"`
+	CapacityBootID             string          `json:"capacity_boot_id,omitempty"`
+	ExpectedCapacityGeneration *int64          `json:"expected_capacity_generation,omitempty"`
+	ConfirmBootStopped         bool            `json:"confirm_boot_stopped,omitempty"`
+	UserId                     *int            `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
+	Apply                      bool            `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
+	Page                       int             `json:"page,omitempty"`      // for get_key_status pagination
+	PageSize                   int             `json:"page_size,omitempty"` // for get_key_status pagination
+	Status                     *int            `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
+	KeyEntryID                 string          `json:"key_entry_id,omitempty"`
+	ExpectedRev                *int64          `json:"expected_rev,omitempty"`
+	ExpectedRevision           *int64          `json:"expected_revision,omitempty"`
+	// KeyEntryIDs is an explicit set. On create/update_concurrency_group and each
+	// batch item a nil value leaves membership untouched while an explicit empty
+	// list clears the group, so omitting the field never silently drops members.
+	KeyEntryIDs           *[]string                         `json:"key_entry_ids,omitempty"`
+	ConcurrencyGroups     []BatchCreateConcurrencyGroupItem `json:"concurrency_groups,omitempty"`
+	GroupID               string                            `json:"group_id,omitempty"`
+	ConcurrencyGroupID    *string                           `json:"concurrency_group_id,omitempty"`
+	ConfirmAssigned       bool                              `json:"confirm_assigned,omitempty"`
+	ScopeMode             *string                           `json:"scope_mode,omitempty"`
+	UpstreamProtocol      *string                           `json:"upstream_protocol,omitempty"`
+	ExpectedConfigVersion *int64                            `json:"expected_config_version,omitempty"`
+	Enabled               *bool                             `json:"enabled,omitempty"`
+	LimitQuota            *int64                            `json:"limit_quota,omitempty"`
+	OperationID           string                            `json:"operation_id,omitempty"`
+	PreviewToken          string                            `json:"preview_token,omitempty"`
+	AddModels             bool                              `json:"add_models,omitempty"`
+	ModelSelections       []MultiKeyModelSelection          `json:"model_selections,omitempty"`
+}
+
+// BatchCreateConcurrencyGroupItem is one named pool in a batch create. Its
+// membership list and appended credentials are optional; an explicit empty
+// membership list is the same empty set.
+type BatchCreateConcurrencyGroupItem struct {
+	Name                  string             `json:"name"`
+	MaxConcurrentRequests int                `json:"max_concurrent_requests"`
+	KeyEntryIDs           *[]string          `json:"key_entry_ids,omitempty"`
+	AppendKeys            []ChannelKeyAppend `json:"append_keys,omitempty"`
 }
 
 // MultiKeyModelsResult reports the upstream models discovered with one key of a
@@ -2452,6 +2634,9 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 	singleKeyChannel.ChannelInfo.MultiKeyUsers = nil
 	singleKeyChannel.ChannelInfo.MultiKeyScopeModes = nil
 	singleKeyChannel.ChannelInfo.MultiKeyModelMappingModes = nil
+	singleKeyChannel.ChannelInfo.ConcurrencyGroups = nil
+	singleKeyChannel.ChannelInfo.KeyConcurrencyGroups = nil
+	singleKeyChannel.ChannelInfo.ConcurrencyGroupSequence = 0
 	singleKeyChannel.KeyEntryNames = nil
 	singleKeyChannel.KeyEntryRemarks = nil
 	singleKeyChannel.KeyEntryConcurrentRequests = nil
@@ -2468,6 +2653,16 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 			if limit := channel.KeyEntryConcurrentRequests[entryID]; limit != nil {
 				value := *limit
 				singleKeyChannel.KeyEntryConcurrentRequests = map[int64]*int{entryID: &value}
+			}
+			// A single-Key discovery or probe keeps the shared group the Key
+			// belongs to so its capacity identity is preserved without leaking
+			// unrelated groups or members of the source channel.
+			if groupID := channel.ChannelInfo.KeyConcurrencyGroups[strconv.FormatInt(entryID, 10)]; groupID > 0 {
+				if group, exists := channel.ConcurrencyGroup(groupID); exists {
+					singleKeyChannel.ChannelInfo.ConcurrencyGroups = []model.ChannelConcurrencyGroup{group}
+					singleKeyChannel.ChannelInfo.KeyConcurrencyGroups = map[string]int64{strconv.FormatInt(entryID, 10): groupID}
+					singleKeyChannel.ChannelInfo.ConcurrencyGroupSequence = channel.ChannelInfo.ConcurrencyGroupSequence
+				}
 			}
 			if mapping := channel.ChannelInfo.MultiKeyModelMappings[index]; mapping != "" {
 				singleKeyChannel.ChannelInfo.MultiKeyModelMappings = map[int]string{0: mapping}
@@ -2523,6 +2718,7 @@ type KeyStatus struct {
 	EffectiveModelMapping string                   `json:"effective_model_mapping"`
 	Remark                string                   `json:"remark"`
 	MaxConcurrentRequests *int                     `json:"max_concurrent_requests"`
+	ConcurrencyGroupID    string                   `json:"concurrency_group_id,omitempty"`
 	Priority              *int64                   `json:"priority"`
 	Weight                *uint                    `json:"weight"`
 	Quota                 *model.ChannelBudgetView `json:"quota,omitempty"`
@@ -2619,7 +2815,8 @@ func ManageMultiKeys(c *gin.Context) {
 	// Mutations retain the polling lock. Status reads use a fresh database
 	// snapshot and must not hold this mutex through budget/name enrichment.
 	lock := model.GetChannelPollingLock(request.ChannelId)
-	locked := request.Action != "get_key_status"
+	readOnly := request.Action == "get_key_status" || request.Action == "get_concurrency_groups"
+	locked := !readOnly
 	if locked {
 		lock.Lock()
 	}
@@ -2630,17 +2827,22 @@ func ManageMultiKeys(c *gin.Context) {
 	}()
 
 	var channel *model.Channel
-	if request.Action == "get_key_status" {
+	if readOnly {
 		channel, err = model.ReadChannelKeyEntriesSnapshot(c.Request.Context(), request.ChannelId)
 	} else {
 		channel, err = model.GetChannelById(request.ChannelId, true)
 	}
 	if err != nil {
-		if request.Action == "get_key_status" && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, model.ErrChannelKeyEntryNotFound) {
+		if readOnly && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, model.ErrChannelKeyEntryNotFound) {
 			channelKeyManageError(c, err)
 		} else {
 			common.ApiErrorT(c, "Channel does not exist")
 		}
+		return
+	}
+	if request.Action == "get_concurrency_groups" {
+		markAuditLogged(c)
+		common.ApiSuccess(c, gin.H{"revision": channel.ChannelInfo.KeyEntryRevision, "concurrency_groups": channelConcurrencyGroupViews(c, channel)})
 		return
 	}
 
@@ -2649,11 +2851,21 @@ func ManageMultiKeys(c *gin.Context) {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
-	if request.Action != "get_key_status" && request.Action != "set_key_configuration" {
+	if request.Action != "get_key_status" && request.Action != "set_key_configuration" && !isChannelConcurrencyGroupAction(request.Action) {
 		if err := model.EnsureChannelKeyEntries(channel); err != nil {
 			channelKeyManageError(c, err)
 			return
 		}
+	}
+	if isChannelConcurrencyGroupAction(request.Action) {
+		// Group writes own their CAS transaction and audit event; the management
+		// lock is not needed because the transaction re-reads the locked row.
+		if locked {
+			lock.Unlock()
+			locked = false
+		}
+		handleChannelConcurrencyGroupAction(c, request)
+		return
 	}
 	if isChannelKeyAllocationAction(request.Action) {
 		// Authoritative admin mutations take publication before polling locks,
@@ -2745,6 +2957,7 @@ func ManageMultiKeys(c *gin.Context) {
 				Name:                  channel.KeyEntryNames[channel.ChannelKeyEntryID(i)],
 				Remark:                channel.KeyEntryRemarks[channel.ChannelKeyEntryID(i)],
 				MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[channel.ChannelKeyEntryID(i)],
+				ConcurrencyGroupID:    channelConcurrencyGroupID(channel, channel.ChannelKeyEntryID(i)),
 				Priority:              channel.KeyEntryPriorities[channel.ChannelKeyEntryID(i)],
 				Weight:                channel.KeyEntryWeights[channel.ChannelKeyEntryID(i)],
 				Index:                 i,
@@ -3298,7 +3511,7 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 		return true
 	case "set_key_configuration", "set_key_routing":
 		return true
-	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys", "create_concurrency_group", "update_concurrency_group", "delete_concurrency_group", "set_key_concurrency_group", "batch_create_concurrency_groups":
 		return true
 	default:
 		return false

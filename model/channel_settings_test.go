@@ -147,9 +147,14 @@ func TestChannelValidateSettingsRequestLimits(t *testing.T) {
 		{`{"upstream_first_byte_timeout_seconds":-1}`, false},
 		{`{"upstream_first_byte_timeout_seconds":86401}`, false},
 		{`{"upstream_first_byte_timeout_seconds":1.5}`, false},
+		{`{"supported_endpoints":["gemini"]}`, true},
+		{`{"supported_endpoints":["gemini"],"gemini_upstream_auth":"bearer","model_endpoints":{"gemini-3-pro":"gemini"}}`, true},
+		{`{"supported_endpoints":["gemini"],"gemini_upstream_auth":"query"}`, false},
+		{`{"model_endpoints":{"gemini-3-pro":"realtime"}}`, false},
+		{`{"model_endpoints":{"":"gemini"}}`, false},
 	} {
 		t.Run(tc.setting, func(t *testing.T) {
-			channel := Channel{Setting: &tc.setting}
+			channel := Channel{Type: constant.ChannelTypeOpenAI, Setting: &tc.setting}
 			if tc.valid {
 				require.NoError(t, channel.ValidateSettings())
 			} else {

@@ -1,6 +1,7 @@
 import type { ColumnDef } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 
+import { TruncatedCell } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -72,20 +73,19 @@ export function useAccountsColumns(props: {
           )
         }
         const credential = row.original.credential
-        const metaText = [
-          credential.email || credential.account,
-          credential.plan_type,
-        ]
-          .filter(Boolean)
-          .join(' · ')
         return (
-          <div className='max-w-64 space-y-0.5'>
-            <span className='block font-medium break-words'>
+          <div className='max-w-64 min-w-0 space-y-0.5'>
+            <TruncatedCell className='font-medium'>
               {row.original.name}
-            </span>
-            {metaText && (
+            </TruncatedCell>
+            {credential.name && credential.name !== row.original.name && (
+              <TruncatedCell className='text-muted-foreground text-xs'>
+                {credential.name}
+              </TruncatedCell>
+            )}
+            {credential.plan_type && (
               <span className='text-muted-foreground block truncate text-xs'>
-                {metaText}
+                {credential.plan_type}
               </span>
             )}
           </div>
@@ -187,6 +187,7 @@ export function useAccountsColumns(props: {
         const sourceId = row.original.sourceId
         return (
           <CpaRowUsageCell
+            displayName={row.original.name}
             credential={row.original.credential}
             sourceId={sourceId}
             sourceRevision={props.sourceRevisionMap.get(sourceId) ?? ''}
