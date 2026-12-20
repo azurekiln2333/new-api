@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils'
 
 import {
   ChannelConcurrencyContext,
+  useChannelConcurrencyKeyReadings,
   useChannelConcurrencyReading,
 } from '../channel-concurrency-context'
 
@@ -54,6 +55,16 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
       data-concurrency-stale={reading?.stale || undefined}
     />
   )
+
+  const keys = useChannelConcurrencyKeyReadings(props.channelId)
+  let sharedValue: React.ReactNode
+  if (!reading) {
+    sharedValue = context.isPending ? '…' : unavailable
+  } else if (keys.shared === null || keys.shared === undefined) {
+    sharedValue = unavailable
+  } else {
+    sharedValue = formatNumber(keys.shared, locale)
+  }
 
   let currentValue: React.ReactNode
   if (!reading) {
@@ -96,7 +107,7 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
     )
   }
 
-  let limitValue = '-'
+  let limitValue: React.ReactNode = '-'
   if (reading) {
     limitValue =
       reading.limit === null
@@ -133,6 +144,18 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
             {reading
               ? formatTimestampToDate(reading.sampleTime, 'milliseconds')
               : '-'}
+          </dd>
+        </div>
+        <div className='flex items-center justify-between gap-3 px-3 py-2'>
+          <dt className='text-muted-foreground'>{t('Shared pool')}</dt>
+          <dd
+            className={cn(
+              'font-mono text-sm tabular-nums',
+              reading?.stale && 'text-warning'
+            )}
+            data-concurrency-shared
+          >
+            {sharedValue}
           </dd>
         </div>
         {reading?.stale && reading.refreshFailed ? (

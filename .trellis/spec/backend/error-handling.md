@@ -802,6 +802,39 @@ Wrong: collapse the channel to a single-key copy, clear its ID, then overwrite a
 full saved row with the result. Correct: retain source/index and admission
 identity, reload current policy, then merge narrowly under the source guard.
 
+## Safe request-content fallback diagnostics
+
+### Scope / Trigger
+
+Use this contract when `WithLogRequestDetail` falls back to the ordinary log after protected request-content persistence fails.
+
+### Signatures and contracts
+
+- `writeProtectedRequestContent` returns `(attempted, stage, err)`, where `stage` is a closed server-owned operation label.
+- `requestContentWriteErrorKind(err)` maps only to `deadline_exceeded`, `context_canceled`, `operation_pending`, `storage_error`, or `sql_error`.
+- `requestContentDBTimeTx` retains the fixed `errRequestContentBinding` message. For deadline/cancellation causes only, its wrapper preserves `errors.Is` identity without exposing the underlying database error through `Error()`.
+- A protection-row read error propagates for classification. `operation_pending` means the row was read successfully but its holder/generation/phase does not match.
+- One fallback diagnostic contains only the validated opaque ref (or `invalid`), `same_store`, fixed stage, and closed error category. It never formats the error or request context. GORM logging remains `logger.Discard`.
+
+### Validation and error matrix
+
+| Condition | Classification |
+| --- | --- |
+| Protection-row query hits a deadline | `deadline_exceeded`; do not claim the holder was checked |
+| Protection row is read and ownership mismatches | `operation_pending`; retain the protection fence |
+| Raw pending DB-clock query hits a deadline | `deadline_exceeded`, while the public/internal binding message remains fixed |
+| Other request-content DB-clock errors | `sql_error` at the protected-write boundary; binding error message stays fixed |
+
+### Tests required
+
+Extend the existing `model/log_format_test.go` diagnostic test using SQLite callback fault injection. Assert a second independent-store protection-read timeout is not classified as `operation_pending` and leaves the committed write-pending protection intact; assert a Raw-path DB-clock timeout classifies as `deadline_exceeded`. In both cases assert one diagnostic, exactly one ordinary-log fallback, discarded SQL logging, and absence of SQL, bound-parameter, request ID and body markers.
+
+### Wrong versus correct
+
+Wrong: combine `err != nil || holder mismatch` and return `errRequestContentPending`, or replace a DB timeout with an opaque binding error before preserving its class.
+
+Correct: branch on query failure before comparing the successfully loaded holder, and preserve only timeout/cancellation identity behind the existing fixed binding-error text.
+
 ## Error Types
 
 <!-- Custom error classes/types -->

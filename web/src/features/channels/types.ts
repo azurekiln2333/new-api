@@ -152,7 +152,24 @@ export type Channel = z.infer<typeof channelSchema>
 // Channel Settings Types
 // ============================================================================
 
+export interface AccountPoolBinding {
+  account_id: number
+  priority?: number
+  weight?: number
+  enabled?: boolean
+  models?: string[]
+}
+
+export interface AccountPoolConfig {
+  platform: 'anthropic' | 'openai'
+  account_ids?: number[]
+  bindings?: AccountPoolBinding[]
+  group_names?: string[]
+  sticky_seconds?: number
+}
+
 export interface ChannelSettings {
+  account_pool?: AccountPoolConfig | null
   base_urls?: string[]
   homepage_url?: string
   model_id_case_insensitive?: boolean | null
@@ -168,6 +185,9 @@ export interface ChannelSettings {
   force_format?: boolean
   thinking_to_content?: boolean
   proxy?: string
+  /** Egress node policy (design-proxy-mihomo-egress.md §4). */
+  egress_node_mode?: 'direct' | 'include' | 'exclude'
+  egress_node_refs?: string[]
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
   /** Skips automatic/all-channel health tests; normal traffic is unchanged. */

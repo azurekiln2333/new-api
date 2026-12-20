@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { markServerErrorHandled } from '@/lib/handle-server-error'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { getMihomoSettings, setProxyNodeEnabled } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
@@ -26,6 +29,7 @@ export function ProxyNodeEnableButton(props: { node: ProxyNode }) {
       }
     },
   })
+  const [mutationError, setMutationError] = useState<string | null>(null)
   const mutation = useMutation({
     mutationFn: async () => {
       const authorized = await session.authorize('node_enable', [props.node.id])
@@ -48,6 +52,17 @@ export function ProxyNodeEnableButton(props: { node: ProxyNode }) {
         void client.invalidateQueries({ queryKey: session.queryKey })
       }
     },
+    meta: { errorToast: false },
+    onError: (failure) => {
+      if (!session.isCurrent()) return
+      // Unexpected server failures keep their neutral console message; the
+      // shared error helper maps the old engine-disabled key to its neutral
+      // translation.
+      const message = getServerErrorMessage(failure, '')
+      if (!message) return
+      markServerErrorHandled(failure)
+      setMutationError(message)
+    },
   })
   const enabled =
     settings.isSuccess && settings.data.controller_url.trim() !== ''
@@ -63,13 +78,16 @@ export function ProxyNodeEnableButton(props: { node: ProxyNode }) {
           props.node.enabled ? 'Disable {{name}}' : 'Enable {{name}}',
           { name: props.node.name }
         )}
-        onClick={() => mutation.mutate()}
+        onClick={() => {
+          setMutationError(null)
+          mutation.mutate()
+        }}
       >
         {t(props.node.enabled ? 'Disable' : 'Enable')}
       </Button>
       {mutation.isError && (
         <p role='alert' className='text-destructive text-xs'>
-          {t('Failed to update node')}
+          {mutationError || t('Failed to update node')}
         </p>
       )}
     </div>

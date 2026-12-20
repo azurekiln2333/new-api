@@ -41,6 +41,8 @@ import {
   ChannelConcurrencyContext,
   ChannelConcurrencyCell,
 } from '../../components/channel-concurrency-context'
+import { ChannelConcurrencySummary } from '../../components/drawers/channel-concurrency-summary'
+import { ChannelKeyConcurrencyList } from '../../components/drawers/channel-key-concurrency-list'
 import type { ChannelConcurrencyEntry } from '../../types'
 import {
   CHANNEL_CONCURRENCY_BATCH_SIZE,
@@ -567,3 +569,179 @@ test.each([
     })
   }
 )
+
+test('details list each Key against the pool that admits it', () => {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <ChannelConcurrencyContext.Provider
+        value={{
+          ...settled,
+          entriesById: {
+            1: entry({
+              current: 3,
+              limit: 10,
+              shared: 1,
+              keys: [
+                { id: '11', current: 1, limit: 10, pool: 'shared' },
+                { id: '12', current: 1, limit: null, pool: 'unlimited' },
+                { id: '13', current: 1, limit: 4, pool: 'key' },
+              ],
+            }),
+          },
+        }}
+      >
+        <ChannelConcurrencySummary channelId={1} />
+        <ChannelKeyConcurrencyList channelId={1} />
+      </ChannelConcurrencyContext.Provider>
+    </I18nextProvider>
+  )
+
+  const summary = screen.getByRole('region', { name: 'Concurrency' })
+  expect(summary.querySelector('[data-concurrency-shared]')?.textContent).toBe(
+    '1'
+  )
+  const rows = document.querySelectorAll('[data-key-concurrency-row]')
+  expect(rows).toHaveLength(3)
+  expect(rows[0].textContent).toContain('Shared pool')
+  expect(
+    rows[0].querySelector('[data-key-concurrency-value]')?.textContent
+  ).toBe('1 / 10')
+  expect(rows[1].textContent).not.toContain('Shared pool')
+  expect(
+    rows[1].querySelector('[data-key-concurrency-value]')?.textContent
+  ).toBe('1 / ∞')
+  expect(
+    rows[2].querySelector('[data-key-concurrency-value]')?.textContent
+  ).toBe('1 / 4')
+})
+
+test('details keep an unavailable Key sample unknown while its configured limit stays known', () => {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <ChannelConcurrencyContext.Provider
+        value={{
+          ...settled,
+          entriesById: {
+            1: entry({
+              current: null,
+              limit: 10,
+              shared: null,
+              keys: [
+                { id: '11', current: null, limit: 10, pool: 'shared' },
+                { id: '12', current: null, limit: 4, pool: 'key' },
+              ],
+            }),
+          },
+        }}
+      >
+        <ChannelConcurrencySummary channelId={1} />
+        <ChannelKeyConcurrencyList channelId={1} />
+      </ChannelConcurrencyContext.Provider>
+    </I18nextProvider>
+  )
+
+  const rows = document.querySelectorAll('[data-key-concurrency-row]')
+  expect(
+    rows[0].querySelector('[data-key-concurrency-value]')?.textContent
+  ).toBe('Unknown / 10')
+  expect(
+    rows[1].querySelector('[data-key-concurrency-value]')?.textContent
+  ).toBe('Unknown / 4')
+  expect(
+    document.querySelector('[data-concurrency-shared]')?.textContent
+  ).not.toBe('0')
+})
+
+test('details show a real shared zero separately from an unknown sample', () => {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <ChannelConcurrencyContext.Provider
+        value={{
+          ...settled,
+          entriesById: {
+            1: entry({
+              current: 0,
+              limit: 10,
+              shared: 0,
+              keys: [{ id: '11', current: 0, limit: 10, pool: 'shared' }],
+            }),
+          },
+        }}
+      >
+        <ChannelConcurrencySummary channelId={1} />
+        <ChannelKeyConcurrencyList channelId={1} />
+      </ChannelConcurrencyContext.Provider>
+    </I18nextProvider>
+  )
+
+  expect(document.querySelector('[data-concurrency-shared]')?.textContent).toBe(
+    '0'
+  )
+  expect(
+    document.querySelector('[data-key-concurrency-value]')?.textContent
+  ).toBe('0 / 10')
+})
+
+test('details show an uncapped Key as unlimited in both a known and an unknown sample', () => {
+  const cases = [
+    {
+      name: 'unavailable sample',
+      current: null as number | null,
+      shared: null as number | null,
+      expectedSharedKey: 'Unknown / ∞',
+      expectedUnlimitedKey: 'Unknown / ∞',
+    },
+    {
+      name: 'available sample',
+      current: 1,
+      shared: 0,
+      expectedSharedKey: '1 / ∞',
+      expectedUnlimitedKey: '1 / ∞',
+    },
+  ]
+  for (const scenario of cases) {
+    cleanup()
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ChannelConcurrencyContext.Provider
+          value={{
+            ...settled,
+            entriesById: {
+              1: entry({
+                current: scenario.current,
+                limit: null,
+                shared: scenario.shared,
+                keys: [
+                  {
+                    id: '11',
+                    current: scenario.current,
+                    limit: null,
+                    pool: 'shared',
+                  },
+                  {
+                    id: '12',
+                    current: scenario.current,
+                    limit: null,
+                    pool: 'unlimited',
+                  },
+                ],
+              }),
+            },
+          }}
+        >
+          <ChannelKeyConcurrencyList channelId={1} />
+        </ChannelConcurrencyContext.Provider>
+      </I18nextProvider>
+    )
+
+    const rows = document.querySelectorAll('[data-key-concurrency-row]')
+    expect(
+      rows[0].querySelector('[data-key-concurrency-value]')?.textContent,
+      `${scenario.name}: an inherited Key on an unlimited channel is uncapped`
+    ).toBe(scenario.expectedSharedKey)
+    expect(
+      rows[1].querySelector('[data-key-concurrency-value]')?.textContent,
+      `${scenario.name}: an explicit-zero Key is uncapped`
+    ).toBe(scenario.expectedUnlimitedKey)
+  }
+})

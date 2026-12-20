@@ -324,6 +324,34 @@ describe('channel management error translation', () => {
   let originalLanguage: string
   let originalResources: Record<string, string> | undefined
 
+  test('presents the proxy engine disabled failure with its neutral console label', () => {
+    const neutral = i18next.t('Proxy engine is not enabled')
+    expect(neutral).not.toMatch(/mihomo/i)
+    for (const failure of [
+      { message: 'mihomo is not enabled' },
+      {
+        message: 'mihomo is not enabled',
+        message_key: 'mihomo is not enabled',
+      },
+      {
+        isAxiosError: true,
+        response: {
+          status: 409,
+          data: {
+            success: false,
+            message: 'mihomo is not enabled',
+            message_key: 'mihomo is not enabled',
+          },
+        },
+      },
+    ]) {
+      expect(getServerErrorMessage(failure)).toBe(neutral)
+    }
+    expect(getServerMessage({ message_key: 'mihomo is not enabled' })).toBe(
+      neutral
+    )
+  })
+
   beforeEach(async () => {
     originalLanguage = i18next.language
     originalResources = i18next.hasResourceBundle('zhCN', 'translation')

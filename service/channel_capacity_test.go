@@ -1872,7 +1872,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 				// Leave diagnostics unwritten until the independent cleanup has
 				// progressed, just as a blocked writer must not delay cleanup.
 				coordinator.mu.Lock()
-				diagnostics := coordinator.dispatchLocked(time.Now())
+				diagnostics := coordinator.dispatchLocked(time.Now(), false)
 				coordinator.mu.Unlock()
 				var result channelWaitResult
 				select {
@@ -2943,6 +2943,440 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, unlimReplay, "unlimited grant receipt replay must confirm live totalKey member")
+}
+
+// newConcurrencySnapshotFixture creates a three-Key channel (inherited,
+// explicit-zero and independent limit 1) on a positive shared limit and returns
+// the channel with its allocations in position order.
+func newConcurrencySnapshotFixture(t *testing.T, channelID int) (*model.Channel, []model.ChannelAllocation) {
+	t.Helper()
+	previousDB := model.DB
+	t.Cleanup(func() { model.DB = previousDB })
+	database, err := gorm.Open(sqlite.Open(t.TempDir()+"/observability.db"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+	model.DB = database
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Ability{}, &model.Option{}))
+
+	channel := model.Channel{Id: channelID, Key: "inherited\nzero\nindependent", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}
+	channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(10)})
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { _ = database.Delete(&model.Channel{}, channelID).Error })
+	require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[1]).Update("max_concurrent_requests", 0).Error)
+	require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[2]).Update("max_concurrent_requests", 1).Error)
+	require.NoError(t, database.First(&channel, channelID).Error)
+	allocations := make([]model.ChannelAllocation, 3)
+	for i := range allocations {
+		allocated, ok := channel.ChannelAllocationByPosition(i)
+		require.True(t, ok)
+		allocations[i] = allocated
+	}
+	return &channel, allocations
+}
+
+// TestChannelCapacitySnapshotIsConsistent pins that the channel total, shared
+// pool and per-Key counts come from one observation over one allocation list:
+// independent and shared-inherited holders keep their own counts, an
+// inconsistent local snapshot is wholly unknown instead of zero-filled, a Key
+// that never took a lease reads a real zero, and a Redis read error is unknown.
+func TestChannelCapacitySnapshotIsConsistent(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousRedis, previousClient := common.RedisEnabled, common.RDB
+	t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+	const channelID = 91002
+	_, allocations := newConcurrencySnapshotFixture(t, channelID)
+	listed := make([]ChannelConcurrencyKeyAllocation, 0, len(allocations))
+	for _, allocation := range allocations {
+		listed = append(listed, ChannelConcurrencyKeyAllocation{EntryID: allocation.EntryID, MaxConcurrentRequests: allocation.MaxConcurrentRequests})
+	}
+	observations := func() map[int]ChannelConcurrencySnapshotEntry {
+		return ReadChannelConcurrencySnapshot(t.Context(), []int{channelID}, map[int][]ChannelConcurrencyKeyAllocation{channelID: listed})
+	}
+
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			var client *redis.Client
+			if backend == "redis" {
+				server := miniredis.RunT(t)
+				server.SetTime(time.Now().UTC())
+				client = redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+				t.Cleanup(func() { _ = client.Close() })
+				common.RedisEnabled, common.RDB = true, client
+				t.Cleanup(func() { common.RedisEnabled, common.RDB = false, nil })
+			} else {
+				common.RedisEnabled, common.RDB = false, nil
+			}
+			leases := make([]*ChannelCapacityLease, 0, 3)
+			for _, allocation := range allocations {
+				lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+				require.Nil(t, apiErr)
+				leases = append(leases, lease)
+			}
+			t.Cleanup(func() {
+				for _, lease := range leases {
+					lease.Release()
+				}
+			})
+
+			observation := observations()[channelID]
+			require.NotNil(t, observation.Total)
+			assert.Equal(t, 3, *observation.Total, "one attempt per Key in the channel set")
+			require.NotNil(t, observation.Shared)
+			assert.Equal(t, 1, *observation.Shared, "only the inherited Key holds the shared pool")
+			require.Len(t, observation.Keys, 3)
+			for index, key := range observation.Keys {
+				assert.Equal(t, allocations[index].EntryID, key.EntryID)
+				require.NotNil(t, key.Current)
+				assert.Equal(t, 1, *key.Current, "each Key reads its own admitting pool")
+			}
+			assert.NotZero(t, observation.SampleTime.UnixMilli())
+
+			leases[0].Release()
+			observation = observations()[channelID]
+			require.NotNil(t, observation.Total)
+			assert.Equal(t, 2, *observation.Total)
+			require.NotNil(t, observation.Shared)
+			assert.Equal(t, 0, *observation.Shared, "a released shared holder reads a real zero")
+			assert.Equal(t, 0, *observation.Keys[0].Current, "a released Key reads a real zero")
+			assert.Equal(t, 1, *observation.Keys[1].Current)
+			assert.Equal(t, 1, *observation.Keys[2].Current)
+
+			for _, lease := range leases {
+				lease.Release()
+			}
+			idle := observations()[channelID]
+			require.NotNil(t, idle.Total)
+			assert.Equal(t, 0, *idle.Total)
+			require.NotNil(t, idle.Shared)
+			assert.Equal(t, 0, *idle.Shared)
+			for index, key := range idle.Keys {
+				require.NotNil(t, key.Current, "every active Key reads a real zero when idle")
+				assert.Equal(t, 0, *key.Current, "Key %d", index)
+			}
+
+			if backend == "redis" {
+				// An incomplete marker makes the whole reading unknown.
+				grace := time.Now().Add(time.Minute)
+				require.NoError(t, client.ZAdd(t.Context(), channelCapacityMarkerKey(channelID), &redis.Z{Score: float64(grace.UnixMilli()), Member: "lost|1"}).Err())
+				unknown := observations()[channelID]
+				assert.Nil(t, unknown.Total)
+				assert.Nil(t, unknown.Shared)
+				for _, key := range unknown.Keys {
+					assert.Nil(t, key.Current, "an incomplete reading has no partial Key counts")
+				}
+				require.NoError(t, client.ZRem(t.Context(), channelCapacityMarkerKey(channelID), "lost|1").Err())
+
+				// A coordinator read error is unknown, never a zero.
+				common.RDB = nil
+				failed := observations()[channelID]
+				assert.Nil(t, failed.Total)
+				assert.Nil(t, failed.Shared)
+				for _, key := range failed.Keys {
+					assert.Nil(t, key.Current)
+				}
+				common.RDB = client
+			}
+		})
+	}
+
+	t.Run("memory inconsistency is wholly unknown", func(t *testing.T) {
+		common.RedisEnabled, common.RDB = false, nil
+		independent, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[2])
+		require.Nil(t, apiErr)
+		inherited, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[0])
+		require.Nil(t, apiErr)
+		t.Cleanup(func() {
+			independent.Release()
+			inherited.Release()
+		})
+
+		// Simulate a writer seen between its total update and its pool update:
+		// the independent holder is still inside its release. Each injection is
+		// restored before the real leases release, so cleanup returns the maps
+		// to zero instead of propagating an injected imbalance.
+		localChannelCapacity.Lock()
+		localChannelCapacity.active[channelID]--
+		localChannelCapacity.Unlock()
+		inconsistent := observations()[channelID]
+		assert.Nil(t, inconsistent.Total)
+		assert.Nil(t, inconsistent.Shared)
+		assert.Nil(t, inconsistent.Keys[0].Current, "an unavailable reading keeps every Key unknown, never zero-filled")
+		require.Len(t, inconsistent.Keys, 3)
+		localChannelCapacity.Lock()
+		localChannelCapacity.active[channelID]++
+		localChannelCapacity.Unlock()
+
+		// The Key could not be attributed to its channel total while the total
+		// matches the pool and attributed counts: one holder sits in the total
+		// without a stable Key.
+		localChannelCapacity.Lock()
+		saved := localChannelCapacity.activeEntries[channelID][allocations[0].EntryID]
+		delete(localChannelCapacity.activeEntries[channelID], allocations[0].EntryID)
+		localChannelCapacity.Unlock()
+		unattributed := observations()[channelID]
+		assert.Nil(t, unattributed.Total)
+		for _, key := range unattributed.Keys {
+			assert.Nil(t, key.Current, "an unattributed holder makes every Key row unknown")
+		}
+		localChannelCapacity.Lock()
+		localChannelCapacity.activeEntries[channelID][allocations[0].EntryID] = saved
+		localChannelCapacity.Unlock()
+
+		// The Key was counted but the channel total was not yet incremented.
+		localChannelCapacity.Lock()
+		localChannelCapacity.activeEntries[channelID][allocations[1].EntryID] = 1
+		localChannelCapacity.Unlock()
+		unattributed = observations()[channelID]
+		assert.Nil(t, unattributed.Total)
+		assert.Nil(t, unattributed.Shared)
+		for _, key := range unattributed.Keys {
+			assert.Nil(t, key.Current)
+		}
+		localChannelCapacity.Lock()
+		delete(localChannelCapacity.activeEntries[channelID], allocations[1].EntryID)
+		localChannelCapacity.Unlock()
+	})
+}
+
+// TestChannelCapacitySnapshotListsUnusedKeyAsZero pins that a Key that is
+// active but has never held a lease in the process reads a real zero, the
+// same count the channel total shows when only other Keys hold it.
+func TestChannelCapacitySnapshotListsUnusedKeyAsZero(t *testing.T) {
+	previousRedis, previousClient := common.RedisEnabled, common.RDB
+	common.RedisEnabled, common.RDB = false, nil
+	t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+	const channelID = 91003
+	_, allocations := newConcurrencySnapshotFixture(t, channelID)
+	listed := make([]ChannelConcurrencyKeyAllocation, 0, len(allocations))
+	for _, allocation := range allocations {
+		listed = append(listed, ChannelConcurrencyKeyAllocation{EntryID: allocation.EntryID, MaxConcurrentRequests: allocation.MaxConcurrentRequests})
+	}
+	independent, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[2])
+	require.Nil(t, apiErr)
+	t.Cleanup(independent.Release)
+
+	snapshot := ReadChannelConcurrencySnapshot(t.Context(), []int{channelID}, map[int][]ChannelConcurrencyKeyAllocation{channelID: listed})[channelID]
+	require.NotNil(t, snapshot.Total)
+	assert.Equal(t, 1, *snapshot.Total)
+	require.Len(t, snapshot.Keys, 3)
+	assert.Equal(t, 0, *snapshot.Keys[0].Current, "an idle inherited Key reads a real zero")
+	assert.Equal(t, 0, *snapshot.Keys[1].Current, "an idle unlimited Key reads a real zero")
+	assert.Equal(t, 1, *snapshot.Keys[2].Current)
+}
+
+// TestChannelCapacitySnapshotSinglePools pins the pool shapes a single Key
+// allocation can produce: an independent-only Key=1 channel reads total 1 and
+// shared 0 (never unknown), an inherited-only and an explicit-zero-only channel
+// read their counted attempts, and a legacy channel-path attempt without a Key
+// is counted in the shared pool. A partially published local pool or
+// attribution is reported wholly unknown.
+func TestChannelCapacitySnapshotSinglePools(t *testing.T) {
+	previousRedis, previousClient := common.RedisEnabled, common.RDB
+	common.RedisEnabled, common.RDB = false, nil
+	t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+	const channelID = 91004
+	_, allocations := newConcurrencySnapshotFixture(t, channelID)
+	independentOnly := []ChannelConcurrencyKeyAllocation{{EntryID: allocations[2].EntryID, MaxConcurrentRequests: allocations[2].MaxConcurrentRequests}}
+	inheritedOnly := []ChannelConcurrencyKeyAllocation{{EntryID: allocations[0].EntryID, MaxConcurrentRequests: allocations[0].MaxConcurrentRequests}}
+	zeroOnly := []ChannelConcurrencyKeyAllocation{{EntryID: allocations[1].EntryID, MaxConcurrentRequests: allocations[1].MaxConcurrentRequests}}
+	read := func(listed []ChannelConcurrencyKeyAllocation) ChannelConcurrencySnapshotEntry {
+		return ReadChannelConcurrencySnapshot(t.Context(), []int{channelID}, map[int][]ChannelConcurrencyKeyAllocation{channelID: listed})[channelID]
+	}
+
+	t.Run("independent key only", func(t *testing.T) {
+		lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[2])
+		require.Nil(t, apiErr)
+		t.Cleanup(lease.Release)
+		snapshot := read(independentOnly)
+		require.NotNil(t, snapshot.Total, "total 1 with shared 0 is a complete reading")
+		assert.Equal(t, 1, *snapshot.Total)
+		require.NotNil(t, snapshot.Shared)
+		assert.Equal(t, 0, *snapshot.Shared)
+		require.Len(t, snapshot.Keys, 1)
+		require.NotNil(t, snapshot.Keys[0].Current)
+		assert.Equal(t, 1, *snapshot.Keys[0].Current)
+
+		// A pool decrement without its attribution is a partially published
+		// release: the whole reading is unknown.
+		localChannelPools.Lock()
+		localChannelPools.active[channelCapacityPool{channelID: channelID, entryID: allocations[2].EntryID}]--
+		localChannelPools.Unlock()
+		inconsistent := read(independentOnly)
+		assert.Nil(t, inconsistent.Total)
+		assert.Nil(t, inconsistent.Shared)
+		for _, key := range inconsistent.Keys {
+			assert.Nil(t, key.Current)
+		}
+		localChannelPools.Lock()
+		localChannelPools.active[channelCapacityPool{channelID: channelID, entryID: allocations[2].EntryID}]++
+		localChannelPools.Unlock()
+	})
+
+	t.Run("inherited key only", func(t *testing.T) {
+		lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[0])
+		require.Nil(t, apiErr)
+		t.Cleanup(lease.Release)
+		snapshot := read(inheritedOnly)
+		require.NotNil(t, snapshot.Total)
+		assert.Equal(t, 1, *snapshot.Total)
+		require.NotNil(t, snapshot.Shared)
+		assert.Equal(t, 1, *snapshot.Shared)
+		require.Len(t, snapshot.Keys, 1)
+		require.NotNil(t, snapshot.Keys[0].Current)
+		assert.Equal(t, 1, *snapshot.Keys[0].Current)
+
+		// An attribution dropped while the total still counts it is unknown.
+		localChannelCapacity.Lock()
+		localChannelCapacity.activeEntries[channelID][allocations[0].EntryID]--
+		localChannelCapacity.Unlock()
+		inconsistent := read(inheritedOnly)
+		assert.Nil(t, inconsistent.Total)
+		localChannelCapacity.Lock()
+		localChannelCapacity.activeEntries[channelID][allocations[0].EntryID]++
+		localChannelCapacity.Unlock()
+	})
+
+	t.Run("explicit zero key only", func(t *testing.T) {
+		lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[1])
+		require.Nil(t, apiErr)
+		t.Cleanup(lease.Release)
+		snapshot := read(zeroOnly)
+		require.NotNil(t, snapshot.Total)
+		assert.Equal(t, 1, *snapshot.Total)
+		require.NotNil(t, snapshot.Shared)
+		assert.Equal(t, 0, *snapshot.Shared)
+		require.Len(t, snapshot.Keys, 1)
+		require.NotNil(t, snapshot.Keys[0].Current)
+		assert.Equal(t, 1, *snapshot.Keys[0].Current)
+	})
+
+	t.Run("channel path without key", func(t *testing.T) {
+		lease, apiErr := AcquireChannelCapacity(t.Context(), channelID, dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(4)})
+		require.Nil(t, apiErr)
+		t.Cleanup(lease.Release)
+		for _, listed := range [][]ChannelConcurrencyKeyAllocation{nil, independentOnly, inheritedOnly} {
+			snapshot := read(listed)
+			require.NotNil(t, snapshot.Total, "a channel-path attempt without a Key is a complete reading")
+			assert.Equal(t, 1, *snapshot.Total)
+			require.NotNil(t, snapshot.Shared)
+			assert.Equal(t, 1, *snapshot.Shared)
+			for _, key := range snapshot.Keys {
+				require.NotNil(t, key.Current)
+				assert.Equal(t, 0, *key.Current)
+			}
+		}
+	})
+}
+
+// TestChannelKeyCapacityReleaseSymmetry pins that every lease returns exactly
+// the slots it registered: two holders of one Key release one at a time and
+// the Key reads 1 then 0, for direct and queued admission on both the local
+// maps and the Redis coordinator. A Key's pool is never left negative and a
+// released holder never drains its successor.
+func TestChannelCapacityReleaseSymmetry(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousRedis, previousClient := common.RedisEnabled, common.RDB
+	t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
+
+	for backendIndex, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			channelID := 91006 + backendIndex
+			if backend == "redis" {
+				server := miniredis.RunT(t)
+				server.SetTime(time.Now().UTC())
+				client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+				t.Cleanup(func() { _ = client.Close() })
+				common.RedisEnabled, common.RDB = true, client
+			} else {
+				common.RedisEnabled, common.RDB = false, nil
+			}
+
+			_, allocations := newConcurrencySnapshotFixture(t, channelID)
+			// Two holders must fit in the independent Key's own pool.
+			require.NoError(t, model.DB.Model(&model.ChannelKeyEntry{}).Where("id = ?", allocations[2].EntryID).Update("max_concurrent_requests", 2).Error)
+			var channel model.Channel
+			require.NoError(t, model.DB.First(&channel, channelID).Error)
+			updated, ok := channel.ChannelAllocationByPosition(2)
+			require.True(t, ok)
+			allocations[2] = updated
+
+			listed := make([]ChannelConcurrencyKeyAllocation, 0, len(allocations))
+			for _, allocation := range allocations {
+				listed = append(listed, ChannelConcurrencyKeyAllocation{EntryID: allocation.EntryID, MaxConcurrentRequests: allocation.MaxConcurrentRequests})
+			}
+			readKey := func(entryID int64) *int {
+				snapshot := ReadChannelConcurrencySnapshot(t.Context(), []int{channelID}, map[int][]ChannelConcurrencyKeyAllocation{channelID: listed})[channelID]
+				for _, key := range snapshot.Keys {
+					if key.EntryID == entryID {
+						return key.Current
+					}
+				}
+				return nil
+			}
+
+			for index, shape := range []string{"inherited", "explicit-zero", "independent"} {
+				t.Run("direct/"+shape, func(t *testing.T) {
+					allocation := allocations[index]
+					first, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+					require.Nil(t, apiErr)
+					second, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+					require.Nil(t, apiErr)
+					current := readKey(allocation.EntryID)
+					require.NotNil(t, current)
+					assert.Equal(t, 2, *current, "two holders of one Key read 2")
+					first.Release()
+					current = readKey(allocation.EntryID)
+					require.NotNil(t, current)
+					assert.Equal(t, 1, *current, "releasing one of two holders leaves 1")
+					second.Release()
+					current = readKey(allocation.EntryID)
+					require.NotNil(t, current)
+					assert.Equal(t, 0, *current, "releasing the second holder returns 0, never a negative count")
+				})
+			}
+
+			t.Run("queued", func(t *testing.T) {
+				allocation := allocations[2]
+				first, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+				require.Nil(t, apiErr)
+				second, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+				require.Nil(t, apiErr)
+				coordinator := newChannelWaitCoordinator(common.RDB)
+				coordinator.running = true
+				entry := channelWaitTestEntry(1, ChannelWaitCandidate{ChannelID: channelID, Allocation: allocation})
+				require.Nil(t, coordinator.register(entry, 100, 100))
+				t.Cleanup(func() { coordinator.remove(entry) })
+				dispatchChannelWaitTest(coordinator)
+				assert.Empty(t, entry.result, "a full Key pool queues its waiter")
+				first.Release()
+				dispatchChannelWaitTest(coordinator)
+				var result channelWaitResult
+				select {
+				case result = <-entry.result:
+				default:
+					require.FailNow(t, "the queued waiter did not acquire the freed Key slot")
+				}
+				require.Nil(t, result.err)
+				require.NotNil(t, result.grant)
+				grant := result.grant.Lease
+				current := readKey(allocation.EntryID)
+				require.NotNil(t, current)
+				assert.Equal(t, 2, *current, "the surviving holder plus the queued grant read 2")
+				second.Release()
+				current = readKey(allocation.EntryID)
+				require.NotNil(t, current)
+				assert.Equal(t, 1, *current, "the queued grant keeps its own slot after the earlier holder releases")
+				grant.Release()
+				current = readKey(allocation.EntryID)
+				require.NotNil(t, current)
+				assert.Equal(t, 0, *current, "the queued grant's release returns its slot exactly once")
+			})
+		})
+	}
 }
 
 // TestChannelCapacityRedisLeaseRenewsAcrossOldTTL proves that a healthy peer
