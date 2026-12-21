@@ -212,6 +212,20 @@ export async function deleteEgressGroup(
   }
 }
 
+export async function updateEgressEndpointDomain(
+  id: string,
+  domain: string,
+  proof: string,
+  signal: AbortSignal
+): Promise<void> {
+  const response = await api.put<Envelope<unknown>>(
+    `/api/proxy/egress/endpoints/${encodeURIComponent(id)}/domain`,
+    { domain },
+    proofOptions(proof, signal)
+  )
+  requireSuccess(response.data)
+}
+
 export async function testEgressEndpoint(
   id: string,
   proof: string,
@@ -230,4 +244,5 @@ export const EGRESS_PROOF_ACTIONS = {
   updateGroup: 'egress_group_update',
   deleteGroup: 'egress_group_delete',
   testEndpoint: 'egress_endpoint_test',
+  updateDomain: 'egress_endpoint_domain',
 } as const

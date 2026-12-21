@@ -34,6 +34,7 @@ type SystemInstanceInfo struct {
 	Host                 SystemInstanceHostInfo    `json:"host"`
 	Resources            SystemInstanceResources   `json:"resources"`
 	Egress               *SystemInstanceEgressInfo `json:"egress,omitempty"`
+	Mihomo               *SystemInstanceMihomoInfo `json:"mihomo,omitempty"`
 	SecretBoxFingerprint string                    `json:"secret_box_fingerprint,omitempty"`
 	// Sync is what this node has applied of each sync topic.
 	Sync  map[string]NodeSyncTopicState `json:"sync,omitempty"`
@@ -208,6 +209,7 @@ func ReportCurrentSystemInstance() error {
 			Monitoring: monitoring,
 		},
 		Egress: configuredNodeEgress(),
+		Mihomo: currentSystemInstanceMihomoInfo(),
 		Sync:   NodeSyncStates(),
 	}
 	if keys, err := common.SecretBoxKeyFingerprints(); err == nil {

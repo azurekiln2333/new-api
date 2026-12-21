@@ -160,7 +160,7 @@ func proxyWriteError(c *gin.Context, err error) {
 		proxyRequestFailure(c, http.StatusRequestTimeout, "Proxy operation was cancelled")
 	case errors.Is(err, context.DeadlineExceeded):
 		proxyRequestFailure(c, http.StatusGatewayTimeout, "Proxy operation timed out")
-	case errors.Is(err, service.ErrManagedProxyUnavailable):
+	case errors.Is(err, service.ErrManagedProxyUnavailable), errors.Is(err, service.ErrManagedMihomoUnavailable):
 		proxyRequestFailure(c, http.StatusBadGateway, "Proxy is unavailable")
 	default:
 		proxyRequestFailure(c, http.StatusInternalServerError, "Please try again later.")
@@ -870,6 +870,27 @@ func managedProxyNodeView(node *model.ProxyNode) gin.H {
 
 func SyncManagedMihomo(c *gin.Context) {
 	if _, ok := requireProxyProof(c, "mihomo_sync", []int{}); !ok {
+		return
+	}
+	settings, err := model.GetProxyMihomoSettings(c.Request.Context())
+	if err != nil {
+		proxyWriteError(c, err)
+		return
+	}
+	if settings.IsLocalController() {
+		// Local mode uses this instance's live managed kernel secret and bumps
+		// SyncTopicEgress so every other instance refreshes its own kernel.
+		applied, err := service.SyncLocalMihomoClusterNow(c.Request.Context())
+		if err != nil {
+			proxyWriteError(c, err)
+			return
+		}
+		if err := recordProxyActionAudit(c, "mihomo_sync", map[string]any{"enabled": true, "applied": applied, "mode": "local"}); err != nil {
+			proxyWriteError(c, err)
+			return
+		}
+		markAuditLogged(c)
+		common.ApiSuccess(c, gin.H{"enabled": true, "applied": applied, "mode": "local"})
 		return
 	}
 	result, err := (service.MihomoClient{}).Sync(c.Request.Context())
