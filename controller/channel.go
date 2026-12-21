@@ -1200,6 +1200,12 @@ func AddChannel(c *gin.Context) {
 		addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin &&
 		(addChannelRequest.Channel.BaseURL == nil || strings.TrimSpace(*addChannelRequest.Channel.BaseURL) == "")
 	// 使用统一的校验函数
+	if addChannelRequest.Channel != nil {
+		if err := validateChannelAccountPoolSettings(addChannelRequest.Channel.Setting); err != nil {
+			writeInvalidChannelAccountPool(c)
+			return
+		}
+	}
 	if err := validateChannel(addChannelRequest.Channel, true); err != nil {
 		common.ApiError(c, err)
 		return
@@ -1207,6 +1213,17 @@ func AddChannel(c *gin.Context) {
 	if err := checkPluginChannelKeys(c, addChannelRequest.Channel, addChannelRequest.Channel.Key, ""); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	poolConfigured, err := accountPoolConfigured(addChannelRequest.Channel.Setting)
+	if err != nil {
+		writeInvalidChannelAccountPool(c)
+		return
+	}
+	if poolConfigured {
+		if err := validateRootAccountPoolSession(c, nil); err != nil {
+			rejectAccountPoolWrite(c)
+			return
+		}
 	}
 
 	// A channel of a plugin that logs in may start without a key and wait for
@@ -1300,7 +1317,11 @@ func AddChannel(c *gin.Context) {
 		EgressIdentity: egressIdentity,
 	})
 	if err != nil {
-		common.ApiError(c, err)
+		if errors.Is(err, model.ErrChannelAccountPoolInvalid) {
+			writeInvalidChannelAccountPool(c)
+		} else {
+			common.ApiError(c, err)
+		}
 		return
 	}
 	// The audit event is durable now, so the middleware fallback must not add a
@@ -1559,6 +1580,39 @@ type PatchChannel struct {
 	ToMultiKey       *bool   `json:"to_multi_key"` // 单key渠道转多key渠道
 }
 
+func writeInvalidChannelAccountPool(c *gin.Context) {
+	common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(
+		"Invalid channel settings format: {{error}}",
+		map[string]any{"error": "Invalid channel account pool"},
+	))
+}
+
+func settingContainsAccountPool(setting *string) bool {
+	if setting == nil || strings.TrimSpace(*setting) == "" {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if common.UnmarshalJsonStr(*setting, &fields) != nil {
+		return false
+	}
+	_, exists := fields["account_pool"]
+	return exists
+}
+
+func validateChannelAccountPoolSettings(setting *string) error {
+	if !settingContainsAccountPool(setting) {
+		return nil
+	}
+	var channelSettings dto.ChannelSettings
+	if err := common.UnmarshalJsonStr(*setting, &channelSettings); err != nil {
+		return model.ErrChannelAccountPoolInvalid
+	}
+	if channelSettings.AccountPool != nil && channelSettings.AccountPool.Validate() != nil {
+		return model.ErrChannelAccountPoolInvalid
+	}
+	return nil
+}
+
 type ChannelStatusRequest struct {
 	Status int `json:"status"`
 }
@@ -1616,6 +1670,10 @@ func UpdateChannel(c *gin.Context) {
 			channelToValidate = &checked
 		}
 	}
+	if err := validateChannelAccountPoolSettings(channel.Setting); err != nil {
+		writeInvalidChannelAccountPool(c)
+		return
+	}
 	if err := validateChannel(channelToValidate, false); err != nil {
 		common.ApiError(c, err)
 		return
@@ -1626,6 +1684,7 @@ func UpdateChannel(c *gin.Context) {
 	originProxy := originChannel.GetSetting().Proxy
 	proxyChanged := false
 	_, settingProvided := requestData["setting"]
+	poolSettingProvided := settingProvided && settingContainsAccountPool(channel.Setting)
 	if settingProvided {
 		newProxy, _ := service.NormalizeProxyURL(channel.GetSetting().Proxy)
 		normalizedOriginProxy, originProxyErr := service.NormalizeProxyURL(originProxy)
@@ -1809,6 +1868,7 @@ func UpdateChannel(c *gin.Context) {
 	// The configuration edit and the key edit commit together with the ability
 	// rows and the audit obligation, so a full update is one transaction.
 	var keyBefore, keyAfter string
+	var editTx *gorm.DB
 	// auditBaseline is the locked row as committed before this edit; Apply fills it
 	// from the transaction so the audit never diffs against a pre-transaction read.
 	var auditBaseline *model.Channel
@@ -1825,6 +1885,7 @@ func UpdateChannel(c *gin.Context) {
 		PreLock:        egressPolicyPreLock,
 		EgressIdentity: egressIdentity,
 		EditKeys: func(tx *gorm.DB, stored *model.Channel) error {
+			editTx = tx
 			if channel.ExpectedRevision != nil && *channel.ExpectedRevision != stored.ChannelInfo.KeyEntryRevision {
 				return model.ErrChannelKeyEntryRevisionStale
 			}
@@ -1876,6 +1937,22 @@ func UpdateChannel(c *gin.Context) {
 			mergedSetting := stored.Setting
 			applyChannelConfigEdit(&channel, stored, requestData["models"] != nil)
 			stored.Setting = mergedSetting
+			if stored.Setting != nil && len(*stored.Setting) > model.MaxChannelSettingBytes {
+				return fmt.Errorf("channel setting exceeds %d bytes", model.MaxChannelSettingBytes)
+			}
+			poolChanged, err := accountPoolSettingsChanged(baseline.Setting, stored.Setting)
+			if err != nil {
+				return model.ErrChannelAccountPoolInvalid
+			}
+			if poolChanged {
+				if err := validateRootAccountPoolSession(c, editTx); err != nil {
+					return err
+				}
+				stored.RequireAccountPoolValidation()
+				if err := model.ValidateChannelAccountPool(editTx, stored); err != nil {
+					return err
+				}
+			}
 			// The audit baseline is the locked row before this edit, so a field
 			// another writer changed in the meantime is not misreported as ours.
 			auditBaseline = baseline
@@ -1889,11 +1966,19 @@ func UpdateChannel(c *gin.Context) {
 			return auditActor.draft("channel.update", updateAuditParams(stored, auditBaseline), true), nil
 		},
 	}
-	if !keyChanged && !modeChanged && !toMultiKey {
+	if !keyChanged && !modeChanged && !toMultiKey && !poolSettingProvided {
 		edit.EditKeys = nil
 	}
 	updated, err := model.UpdateChannelConfigAtomic(channel.Id, edit)
 	if err != nil {
+		if errors.Is(err, model.ErrChannelAccountPoolInvalid) {
+			writeInvalidChannelAccountPool(c)
+			return
+		}
+		if errors.Is(err, errAccountPoolRootRequired) {
+			rejectAccountPoolWrite(c)
+			return
+		}
 		if keyChanged || modeChanged || toMultiKey {
 			channelKeyManageError(c, err)
 			return
@@ -2606,9 +2691,14 @@ type MultiKeyManageRequest struct {
 	Page                       int             `json:"page,omitempty"`      // for get_key_status pagination
 	PageSize                   int             `json:"page_size,omitempty"` // for get_key_status pagination
 	Status                     *int            `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
-	KeyEntryID                 string          `json:"key_entry_id,omitempty"`
-	ExpectedRev                *int64          `json:"expected_rev,omitempty"`
-	ExpectedRevision           *int64          `json:"expected_revision,omitempty"`
+	// ConcurrencyGroupFilter narrows get_key_status to one concurrency group:
+	// empty or omitted reads every Key, "none" reads Keys that belong to no
+	// group, and any other value is the decimal id of an existing group. It
+	// intersects with Status and never changes the channel-wide statistics.
+	ConcurrencyGroupFilter string `json:"concurrency_group_filter,omitempty"`
+	KeyEntryID             string `json:"key_entry_id,omitempty"`
+	ExpectedRev            *int64 `json:"expected_rev,omitempty"`
+	ExpectedRevision       *int64 `json:"expected_revision,omitempty"`
 	// KeyEntryIDs is an explicit set. On create/update_concurrency_group and each
 	// batch item a nil value leaves membership untouched while an explicit empty
 	// list clears the group, so omitting the field never silently drops members.
@@ -2774,6 +2864,44 @@ type KeyStatus struct {
 	// leaves it absent for other projections of KeyStatus.
 	// Disabled Keys stay manually testable. Known empty scopes serialize [].
 	TestableModels *[]string `json:"testable_models,omitempty"`
+}
+
+// filterKeyStatusByConcurrencyGroup narrows a Key status list to one group.
+// An empty filter never reaches this helper. "none" keeps Keys assigned to no
+// group at all, and a decimal group id keeps the Keys assigned to that group.
+// Membership comes from the same snapshot the caller already holds, through
+// the same projection the row itself shows, so the filter can never disagree
+// with the visible concurrency_group_id. An id that names no existing group
+// keeps nothing instead of silently widening back to every Key.
+func filterKeyStatusByConcurrencyGroup(channel *model.Channel, keyStatuses []KeyStatus, groupFilter string) []KeyStatus {
+	if groupFilter == "none" {
+		filtered := make([]KeyStatus, 0, len(keyStatuses))
+		for _, keyStatus := range keyStatuses {
+			if keyStatus.ConcurrencyGroupID == "" {
+				filtered = append(filtered, keyStatus)
+			}
+		}
+		return filtered
+	}
+	// Only an existing group can match; an unknown or malformed value keeps
+	// nothing so a stale UI filter never shows every Key as if it matched.
+	exists := false
+	for _, group := range channel.ChannelInfo.ConcurrencyGroups {
+		if strconv.FormatInt(group.ID, 10) == groupFilter {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		return []KeyStatus{}
+	}
+	filtered := make([]KeyStatus, 0, len(keyStatuses))
+	for _, keyStatus := range keyStatuses {
+		if keyStatus.ConcurrencyGroupID == groupFilter {
+			filtered = append(filtered, keyStatus)
+		}
+	}
+	return filtered
 }
 
 // maskKeyPreview renders just enough of a key to tell it apart from the other
@@ -3016,6 +3144,15 @@ func ManageMultiKeys(c *gin.Context) {
 			}
 		} else {
 			filteredKeyStatusList = allKeyStatusList
+		}
+
+		// Apply the concurrency-group filter on top of the status filter. An
+		// empty value keeps every Key, "none" keeps Keys that belong to no
+		// group, and any other value names an existing group by its decimal
+		// id; the two filters intersect. This narrows the pageable list only,
+		// so the channel-wide statistics above stay unchanged.
+		if groupFilter := strings.TrimSpace(request.ConcurrencyGroupFilter); groupFilter != "" {
+			filteredKeyStatusList = filterKeyStatusByConcurrencyGroup(channel, filteredKeyStatusList, groupFilter)
 		}
 
 		// Calculate pagination based on filtered results

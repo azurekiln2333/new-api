@@ -20,6 +20,8 @@ import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
+  ModelKeyRouteApplyGlobal,
+  ModelKeyRouteGlobalPreview,
   ModelKeyRouteOrder,
   ModelKeyRouteReset,
   ModelKeyRouteSave,
@@ -27,10 +29,10 @@ import type {
   ModelKeyRouteSettingsBatch,
 } from './types'
 
-type ModelKeyRouteResponse = {
+type ModelKeyRouteResponse<T = ModelKeyRouteOrder> = {
   success: boolean
   message?: string
-  data: ModelKeyRouteOrder
+  data: T
 }
 
 export async function getModelKeyRouteOrder(
@@ -41,6 +43,33 @@ export async function getModelKeyRouteOrder(
   const response = await api.get<ModelKeyRouteResponse>(
     '/api/channel/model_key_route/order',
     { params: { model, group }, signal, disableDuplicate: true }
+  )
+  return requireServerSuccess(response.data).data
+}
+
+export async function getModelKeyRouteGlobalPreview(
+  model: string,
+  group: string,
+  signal?: AbortSignal
+): Promise<ModelKeyRouteGlobalPreview> {
+  const response = await api.get<
+    ModelKeyRouteResponse<ModelKeyRouteGlobalPreview>
+  >('/api/channel/model_key_route/order', {
+    params: { model, group, global_preview: 'true' },
+    signal,
+    disableDuplicate: true,
+  })
+  return requireServerSuccess(response.data).data
+}
+
+export async function applyModelKeyRouteGlobal(
+  request: ModelKeyRouteApplyGlobal,
+  signal?: AbortSignal
+): Promise<ModelKeyRouteOrder> {
+  const response = await api.post<ModelKeyRouteResponse>(
+    '/api/channel/model_key_route/apply_global',
+    request,
+    { signal }
   )
   return requireServerSuccess(response.data).data
 }

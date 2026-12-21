@@ -6200,6 +6200,349 @@ for (const [locale, translations] of Object.entries(
   Object.assign(newKeys[locale], translations)
 }
 
+const modelKeyGlobalApplyTranslations = {
+  en: {
+    'Apply to global': 'Apply to global',
+    'Apply to global?': 'Apply to global?',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.',
+    'Failed to load the global Key routing':
+      'Failed to load the global Key routing',
+  },
+  zh: {
+    'Apply to global': '应用到全局',
+    'Apply to global?': '应用到全局？',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      '将覆盖 {{model}} 所有分组的 Key 顺序、优先级和权重。各分组仍按自己的访问权限过滤；当前分组没有的 Key 保留原全局设置。',
+    'Failed to load the global Key routing': '全局 Key 路由加载失败',
+  },
+  'zh-TW': {
+    'Apply to global': '套用到全域',
+    'Apply to global?': '套用到全域？',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      '將覆寫 {{model}} 所有群組的 Key 順序、優先級和權重。各群組仍依自己的存取權限篩選；目前群組沒有的 Key 保留原全域設定。',
+    'Failed to load the global Key routing': '全域 Key 路由載入失敗',
+  },
+  fr: {
+    'Apply to global': 'Appliquer au global',
+    'Apply to global?': 'Appliquer au global ?',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      'Écrase l’ordre, la priorité et le poids des Keys pour tous les groupes de {{model}}. Chaque groupe conserve ses propres permissions d’accès ; les Keys absentes de ce groupe gardent leurs paramètres globaux d’origine.',
+    'Failed to load the global Key routing':
+      'Échec du chargement du routage global des Keys',
+  },
+  ja: {
+    'Apply to global': 'グローバルに適用',
+    'Apply to global?': 'グローバルに適用しますか？',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      '{{model}} の全グループの Key 順序、優先度、重みを上書きします。各グループは独自のアクセス権限を保持し、このグループにない Key は元のグローバル設定を維持します。',
+    'Failed to load the global Key routing':
+      'グローバル Key ルーティングの読み込みに失敗しました',
+  },
+  ru: {
+    'Apply to global': 'Применить глобально',
+    'Apply to global?': 'Применить глобально?',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      'Перезаписывает порядок, приоритет и вес Keys для всех групп модели {{model}}. Каждая группа сохраняет собственные права доступа; Keys, отсутствующие в этой группе, сохраняют исходные глобальные настройки.',
+    'Failed to load the global Key routing':
+      'Не удалось загрузить глобальную маршрутизацию Keys',
+  },
+  vi: {
+    'Apply to global': 'Áp dụng cho toàn cục',
+    'Apply to global?': 'Áp dụng cho toàn cục?',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      'Ghi đè thứ tự, độ ưu tiên và trọng số của Key cho mọi nhóm của {{model}}. Mỗi nhóm vẫn giữ quyền truy cập riêng; các Key không có trong nhóm này giữ nguyên thiết lập toàn cục ban đầu.',
+    'Failed to load the global Key routing':
+      'Tải routing Key toàn cục thất bại',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  modelKeyGlobalApplyTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
+const cnbCreateTranslations = {
+  en: {
+    'CNB API key': 'CNB API key',
+    'CNB token': 'CNB token',
+    'Generate registration token': 'Generate registration token',
+    'Invalid organization name': 'Invalid organization name',
+    'Invalid repository': 'Invalid repository',
+    'Leave the CNB API key empty to keep the saved value':
+      'Leave the CNB API key empty to keep the saved value',
+    Organization: 'Organization',
+    'Organization name is required': 'Organization name is required',
+    'CNB organizations always connect with an API Key':
+      'CNB organizations always connect with an API Key',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.',
+  },
+  zh: {
+    'CNB API key': 'CNB API 密钥',
+    'CNB token': 'CNB 令牌',
+    'Generate registration token': '生成注册令牌',
+    'Invalid organization name': '组织名称无效',
+    'Invalid repository': '仓库名称无效',
+    'Leave the CNB API key empty to keep the saved value':
+      '留空则保留已保存的 CNB API 密钥',
+    Organization: '组织',
+    'Organization name is required': '请填写组织名称',
+    'CNB organizations always connect with an API Key':
+      'CNB 组织固定使用 API 密钥连接',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      '选填：工作区将携带 X-Reg-Token 请求头调用 POST /api/account/cnb/register 完成自注册。',
+  },
+  'zh-TW': {
+    'CNB API key': 'CNB API 金鑰',
+    'CNB token': 'CNB 權杖',
+    'Generate registration token': '產生註冊權杖',
+    'Invalid organization name': '組織名稱無效',
+    'Invalid repository': '存放庫名稱無效',
+    'Leave the CNB API key empty to keep the saved value':
+      '留空則保留已儲存的 CNB API 金鑰',
+    Organization: '組織',
+    'Organization name is required': '請填寫組織名稱',
+    'CNB organizations always connect with an API Key':
+      'CNB 組織固定使用 API 金鑰連線',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      '選填：工作區將攜帶 X-Reg-Token 標頭呼叫 POST /api/account/cnb/register 完成自動註冊。',
+  },
+  fr: {
+    'CNB API key': 'Clé API CNB',
+    'CNB token': 'Jeton CNB',
+    'Generate registration token': 'Générer un jeton d’inscription',
+    'Invalid organization name': 'Nom d’organisation invalide',
+    'Invalid repository': 'Dépôt invalide',
+    'Leave the CNB API key empty to keep the saved value':
+      'Laissez la clé API CNB vide pour conserver la valeur enregistrée',
+    Organization: 'Organisation',
+    'Organization name is required': 'Le nom de l’organisation est obligatoire',
+    'CNB organizations always connect with an API Key':
+      'Les organisations CNB se connectent toujours avec une clé API',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      'Facultatif : l’espace de travail s’enregistre via POST /api/account/cnb/register avec l’en-tête X-Reg-Token.',
+  },
+  ja: {
+    'CNB API key': 'CNB API キー',
+    'CNB token': 'CNB トークン',
+    'Generate registration token': '登録トークンを生成',
+    'Invalid organization name': '組織名が無効です',
+    'Invalid repository': 'リポジトリが無効です',
+    'Leave the CNB API key empty to keep the saved value':
+      '保存済みの値を維持するには CNB API キーを空のままにしてください',
+    Organization: '組織',
+    'Organization name is required': '組織名は必須です',
+    'CNB organizations always connect with an API Key':
+      'CNB 組織は常に API キーで接続します',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      '任意：ワークスペースは X-Reg-Token ヘッダーを付けて POST /api/account/cnb/register に自動登録します。',
+  },
+  ru: {
+    'CNB API key': 'API-ключ CNB',
+    'CNB token': 'Токен CNB',
+    'Generate registration token': 'Сгенерировать токен регистрации',
+    'Invalid organization name': 'Некорректное имя организации',
+    'Invalid repository': 'Некорректный репозиторий',
+    'Leave the CNB API key empty to keep the saved value':
+      'Оставьте API-ключ CNB пустым, чтобы сохранить текущее значение',
+    Organization: 'Организация',
+    'Organization name is required': 'Укажите название организации',
+    'CNB organizations always connect with an API Key':
+      'Организации CNB всегда подключаются по API-ключу',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      'Необязательно: рабочая среда сама регистрируется через POST /api/account/cnb/register с заголовком X-Reg-Token.',
+  },
+  vi: {
+    'CNB API key': 'Khóa API CNB',
+    'CNB token': 'Token CNB',
+    'Generate registration token': 'Tạo token đăng ký',
+    'Invalid organization name': 'Tên tổ chức không hợp lệ',
+    'Invalid repository': 'Kho lưu trữ không hợp lệ',
+    'Leave the CNB API key empty to keep the saved value':
+      'Để trống khóa API CNB để giữ nguyên giá trị đã lưu',
+    Organization: 'Tổ chức',
+    'Organization name is required': 'Tên tổ chức là bắt buộc',
+    'CNB organizations always connect with an API Key':
+      'Tổ chức CNB luôn kết nối bằng API Key',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      'Tùy chọn: workspace tự đăng ký tại POST /api/account/cnb/register với header X-Reg-Token.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(cnbCreateTranslations)) {
+  Object.assign(newKeys[locale], translations)
+}
+
+const clusterProxyTranslations = {
+  en: {
+    'Cluster engine': 'Cluster engine',
+    'Deploy the managed engine to every instance.':
+      'Deploy the managed engine to every instance.',
+    'Run the managed engine on this instance':
+      'Run the managed engine on this instance',
+    'Engine is not deployed on the cluster':
+      'Engine is not deployed on the cluster',
+    'Disable cluster engine': 'Disable cluster engine',
+    'Enable cluster engine': 'Enable cluster engine',
+    'Failed to load cluster': 'Failed to load cluster',
+    'Failed to deploy the engine': 'Failed to deploy the engine',
+    'No instances reported yet.': 'No instances reported yet.',
+    Applied: 'Applied',
+    'Domain is required': 'Domain is required',
+    'Invalid domain': 'Invalid domain',
+    'Enter a domain without a protocol or path':
+      'Enter a domain without a protocol or path',
+    'Edit domain {{name}}': 'Edit domain {{name}}',
+    'Save domain': 'Save domain',
+    'Domain saved': 'Domain saved',
+    'Failed to save the domain': 'Failed to save the domain',
+    'Test failed: {{reason}}': 'Test failed: {{reason}}',
+  },
+  zh: {
+    'Cluster engine': '集群引擎',
+    'Deploy the managed engine to every instance.':
+      '将托管引擎部署到所有实例。',
+    'Run the managed engine on this instance': '在本实例运行托管引擎',
+    'Engine is not deployed on the cluster': '集群尚未部署托管引擎',
+    'Disable cluster engine': '停用集群引擎',
+    'Enable cluster engine': '启用集群引擎',
+    'Failed to load cluster': '集群加载失败',
+    'Failed to deploy the engine': '引擎部署失败',
+    'No instances reported yet.': '暂无实例上报。',
+    Applied: '已应用',
+    'Domain is required': '请填写域名',
+    'Invalid domain': '域名无效',
+    'Enter a domain without a protocol or path': '请输入域名，不要带协议或路径',
+    'Edit domain {{name}}': '编辑域名 {{name}}',
+    'Save domain': '保存域名',
+    'Domain saved': '域名已保存',
+    'Failed to save the domain': '保存域名失败',
+    'Test failed: {{reason}}': '测试失败：{{reason}}',
+  },
+  'zh-TW': {
+    'Cluster engine': '叢集引擎',
+    'Deploy the managed engine to every instance.':
+      '將託管引擎部署到所有執行個體。',
+    'Run the managed engine on this instance': '在本執行個體執行託管引擎',
+    'Engine is not deployed on the cluster': '叢集尚未部署託管引擎',
+    'Disable cluster engine': '停用叢集引擎',
+    'Enable cluster engine': '啟用叢集引擎',
+    'Failed to load cluster': '叢集載入失敗',
+    'Failed to deploy the engine': '引擎部署失敗',
+    'No instances reported yet.': '尚無執行個體回報。',
+    Applied: '已套用',
+    'Domain is required': '請填寫網域',
+    'Invalid domain': '網域無效',
+    'Enter a domain without a protocol or path': '請輸入網域，不要帶協定或路徑',
+    'Edit domain {{name}}': '編輯網域 {{name}}',
+    'Save domain': '儲存網域',
+    'Domain saved': '網域已儲存',
+    'Failed to save the domain': '儲存網域失敗',
+    'Test failed: {{reason}}': '測試失敗：{{reason}}',
+  },
+  fr: {
+    'Cluster engine': 'Moteur du cluster',
+    'Deploy the managed engine to every instance.':
+      'Déployez le moteur géré sur chaque instance.',
+    'Run the managed engine on this instance':
+      'Exécuter le moteur géré sur cette instance',
+    'Engine is not deployed on the cluster':
+      'Le moteur n’est pas déployé sur le cluster',
+    'Disable cluster engine': 'Désactiver le moteur du cluster',
+    'Enable cluster engine': 'Activer le moteur du cluster',
+    'Failed to load cluster': 'Échec du chargement du cluster',
+    'Failed to deploy the engine': 'Échec du déploiement du moteur',
+    'No instances reported yet.': 'Aucune instance ne s’est encore signalée.',
+    Applied: 'Appliqué',
+    'Domain is required': 'Le domaine est obligatoire',
+    'Invalid domain': 'Domaine invalide',
+    'Enter a domain without a protocol or path':
+      'Saisissez un domaine sans protocole ni chemin',
+    'Edit domain {{name}}': 'Modifier le domaine de {{name}}',
+    'Save domain': 'Enregistrer le domaine',
+    'Domain saved': 'Domaine enregistré',
+    'Failed to save the domain': 'Échec de l’enregistrement du domaine',
+    'Test failed: {{reason}}': 'Échec du test : {{reason}}',
+  },
+  ja: {
+    'Cluster engine': 'クラスターエンジン',
+    'Deploy the managed engine to every instance.':
+      '管理対象エンジンをすべてのインスタンスにデプロイします。',
+    'Run the managed engine on this instance':
+      'このインスタンスで管理対象エンジンを実行する',
+    'Engine is not deployed on the cluster':
+      'クラスターにエンジンがデプロイされていません',
+    'Disable cluster engine': 'クラスターエンジンを無効化',
+    'Enable cluster engine': 'クラスターエンジンを有効化',
+    'Failed to load cluster': 'クラスターの読み込みに失敗しました',
+    'Failed to deploy the engine': 'エンジンのデプロイに失敗しました',
+    'No instances reported yet.': '報告されたインスタンスはまだありません。',
+    Applied: '適用済み',
+    'Domain is required': 'ドメインは必須です',
+    'Invalid domain': 'ドメインが無効です',
+    'Enter a domain without a protocol or path':
+      'プロトコルやパスを除いたドメインを入力してください',
+    'Edit domain {{name}}': '{{name}} のドメインを編集',
+    'Save domain': 'ドメインを保存',
+    'Domain saved': 'ドメインを保存しました',
+    'Failed to save the domain': 'ドメインの保存に失敗しました',
+    'Test failed: {{reason}}': 'テスト失敗：{{reason}}',
+  },
+  ru: {
+    'Cluster engine': 'Движок кластера',
+    'Deploy the managed engine to every instance.':
+      'Развернуть управляемый движок на всех экземплярах.',
+    'Run the managed engine on this instance':
+      'Запустить управляемый движок на этом экземпляре',
+    'Engine is not deployed on the cluster': 'Движок не развёрнут в кластере',
+    'Disable cluster engine': 'Отключить движок кластера',
+    'Enable cluster engine': 'Включить движок кластера',
+    'Failed to load cluster': 'Не удалось загрузить кластер',
+    'Failed to deploy the engine': 'Не удалось развернуть движок',
+    'No instances reported yet.': 'Пока нет экземпляров с отчётом.',
+    Applied: 'Применено',
+    'Domain is required': 'Укажите домен',
+    'Invalid domain': 'Недопустимый домен',
+    'Enter a domain without a protocol or path':
+      'Введите домен без протокола и пути',
+    'Edit domain {{name}}': 'Изменить домен {{name}}',
+    'Save domain': 'Сохранить домен',
+    'Domain saved': 'Домен сохранён',
+    'Failed to save the domain': 'Не удалось сохранить домен',
+    'Test failed: {{reason}}': 'Проверка не пройдена: {{reason}}',
+  },
+  vi: {
+    'Cluster engine': 'Động cơ cụm',
+    'Deploy the managed engine to every instance.':
+      'Triển khai động cơ được quản lý tới mọi phiên bản.',
+    'Run the managed engine on this instance':
+      'Chạy động cơ được quản lý trên phiên bản này',
+    'Engine is not deployed on the cluster':
+      'Động cơ chưa được triển khai trên cụm',
+    'Disable cluster engine': 'Tắt động cơ cụm',
+    'Enable cluster engine': 'Bật động cơ cụm',
+    'Failed to load cluster': 'Không thể tải cụm',
+    'Failed to deploy the engine': 'Không thể triển khai động cơ',
+    'No instances reported yet.': 'Chưa có phiên bản nào báo cáo.',
+    Applied: 'Đã áp dụng',
+    'Domain is required': 'Bắt buộc nhập tên miền',
+    'Invalid domain': 'Tên miền không hợp lệ',
+    'Enter a domain without a protocol or path':
+      'Nhập tên miền không kèm giao thức hoặc đường dẫn',
+    'Edit domain {{name}}': 'Sửa tên miền {{name}}',
+    'Save domain': 'Lưu tên miền',
+    'Domain saved': 'Đã lưu tên miền',
+    'Failed to save the domain': 'Không thể lưu tên miền',
+    'Test failed: {{reason}}': 'Kiểm tra thất bại: {{reason}}',
+  },
+}
+
+for (const [locale, translations] of Object.entries(clusterProxyTranslations)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys
@@ -6211,8 +6554,17 @@ async function main() {
   if (process.env.CHANNEL_429_AVOID_ONLY === '1') {
     translationsToApply = channel429AvoidTranslations
   }
+  if (process.env.MODEL_KEY_GLOBAL_ONLY === '1') {
+    translationsToApply = modelKeyGlobalApplyTranslations
+  }
   if (process.env.OVERVIEW_SUMMARY_ONLY === '1') {
     translationsToApply = overviewSummaryTranslations
+  }
+  if (process.env.CLUSTER_PROXY_ONLY === '1') {
+    translationsToApply = clusterProxyTranslations
+  }
+  if (process.env.CNB_CREATE_ONLY === '1') {
+    translationsToApply = cnbCreateTranslations
   }
 
   for (const [locale, trans] of Object.entries(translationsToApply)) {
@@ -6224,6 +6576,9 @@ async function main() {
     process.env.CHANNEL_HIDDEN_ONLY === '1' ||
     process.env.CHANNEL_429_AVOID_ONLY === '1' ||
     process.env.OVERVIEW_SUMMARY_ONLY === '1' ||
+    process.env.CLUSTER_PROXY_ONLY === '1' ||
+    process.env.MODEL_KEY_GLOBAL_ONLY === '1' ||
+    process.env.CNB_CREATE_ONLY === '1' ||
     keyManagerR35Only
       ? []
       : retiredWordingKeys) {

@@ -76,7 +76,7 @@ export function PerformanceHealthPanel() {
         <div className='text-muted-foreground border-b px-3 py-1.5 text-[11px] font-medium'>
           {t('Top models by traffic')}
         </div>
-        <ScrollArea className='max-h-48 flex-1'>
+        <ScrollArea className='min-h-0 flex-1'>
           <div className='divide-border/60 divide-y'>
             {topModels.map((model) => (
               <div
@@ -131,17 +131,24 @@ export function PerformanceHealthPanel() {
       aria-label={t('Performance health')}
       className='bg-card flex h-full flex-col overflow-hidden rounded-2xl border shadow-none'
     >
-      <div className='flex shrink-0 items-center gap-2 border-b px-4 py-3 sm:px-5'>
-        <IconBadge tone='success' size='sm'>
-          <HeartPulse />
-        </IconBadge>
-        <h3 className='text-sm font-semibold'>{t('Performance health')}</h3>
-        <span className='text-muted-foreground ml-auto text-xs'>
-          {t('Performance metrics for the last 24 hours')}
-        </span>
+      <div className='border-b px-4 py-3 sm:px-5'>
+        <div className='flex flex-col gap-1'>
+          <div className='flex items-center gap-2 text-sm font-semibold'>
+            <IconBadge tone='success' size='sm'>
+              <HeartPulse />
+            </IconBadge>
+            <h3>{t('Performance health')}</h3>
+          </div>
+          <div className='text-muted-foreground text-xs'>
+            {t('Performance metrics for the last 24 hours')}
+          </div>
+        </div>
       </div>
 
-      <div className='flex min-h-0 flex-1 flex-col gap-3 p-3.5 sm:p-4'>
+      {/* The body keeps the same 18rem height as the API Info body next to it.
+          `grow` keeps that height as the flex base while still absorbing extra
+          space from a stretched row, so neither card leaves a bottom gap. */}
+      <div className='flex h-72 min-h-0 grow flex-col gap-3 p-3.5 sm:p-4'>
         <div className='grid shrink-0 grid-cols-3 gap-2'>
           <MetricCell
             icon={HeartPulse}

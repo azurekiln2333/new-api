@@ -2,15 +2,23 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
+import { cnbStatusPresentation } from '../cnb-presentation'
+import type { CNBOrganization } from '../cnb-types'
 import type { Account } from '../types'
 import { AccountUsageCell } from './account-usage-cell'
+import { CNBOrganizationDetails } from './cnb-organization-details'
 
 export function AccountsDetailsDialog(props: {
   account: Account
+  /** CNB organization projection; present only for platform='cnb' accounts. */
+  cnb?: CNBOrganization
+  onEditCnb?: (organization: CNBOrganization) => void
+  onDeleteCnb?: (organization: CNBOrganization) => void
   onClose: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -23,6 +31,13 @@ export function AccountsDetailsDialog(props: {
   if (account.proxy_pending) proxy = t('Pending')
   else if (account.proxy_id !== null) {
     proxy = formatNumber(account.proxy_id, locale)
+  }
+  const cnb = props.cnb
+  const cnbStatus = cnb
+    ? cnbStatusPresentation(cnb.status, cnb.enabled, cnb.conflict === true)
+    : undefined
+  if (cnbStatus) {
+    status = t(cnbStatus.label)
   }
   const fields = [
     { label: t('Name'), value: account.name },
@@ -144,6 +159,29 @@ export function AccountsDetailsDialog(props: {
         <h3 className='mb-2 font-medium'>{t('Plan usage')}</h3>
         <AccountUsageCell account={account} />
       </section>
+      {cnb && cnbStatus ? (
+        <section className='mt-4 space-y-2' aria-label={t('CNB organization')}>
+          <div className='flex flex-wrap items-center gap-2'>
+            <h3 className='font-medium'>{t('CNB organization')}</h3>
+            <StatusBadge
+              label={t(cnbStatus.label)}
+              variant={cnbStatus.variant}
+              copyable={false}
+            />
+          </div>
+          {cnb.repo ? (
+            <p className='text-muted-foreground text-sm break-all'>
+              {t('Repository')}: {cnb.repo}
+            </p>
+          ) : null}
+          <CNBOrganizationDetails
+            organization={cnb}
+            callbackURL={`${window.location.origin}/api/account/cnb/register`}
+            onEdit={props.onEditCnb}
+            onDelete={props.onDeleteCnb}
+          />
+        </section>
+      ) : null}
       {account.temp_unschedulable_reason && (
         <p className='text-muted-foreground mt-3 break-words'>
           {account.temp_unschedulable_reason}

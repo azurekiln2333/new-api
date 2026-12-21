@@ -12,6 +12,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { deleteProxy, getMihomoSettings } from './api'
 import { ClashImportDialog } from './components/clash-import-dialog'
+import { EgressManagement } from './components/egress-panels'
 import { MihomoSettingsDialog } from './components/mihomo-settings-dialog'
 import { ProxyBatchCreateDialog } from './components/proxy-batch-create-dialog'
 import { ProxyCheckDialog } from './components/proxy-check-dialog'
@@ -84,8 +85,6 @@ function ProxyManagementBody() {
   })
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: session.queryKey })
-  const mihomoDisabled =
-    mihomo.isSuccess && mihomo.data.controller_url.trim() === ''
 
   return (
     <>
@@ -93,11 +92,11 @@ function ProxyManagementBody() {
         <SectionPageLayout.Title>{t('Proxies')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <Button variant='outline' onClick={() => setMihomoOpen(true)}>
-            {t('mihomo settings')}
+            {t('Proxy engine settings')}
           </Button>
           {tab === 'subscriptions' && (
             <Button onClick={() => setImportOpen(true)}>
-              {t('Import Clash subscription')}
+              {t('Import node subscription')}
             </Button>
           )}
           {tab === 'proxies' && (
@@ -122,17 +121,9 @@ function ProxyManagementBody() {
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <div className='flex h-full min-h-0 flex-col gap-3'>
-            {mihomoDisabled && (
-              <p
-                role='status'
-                className='text-muted-foreground shrink-0 text-sm'
-              >
-                {t('mihomo is not enabled')}
-              </p>
-            )}
             {mihomo.isError && (
               <p role='alert' className='text-destructive text-sm'>
-                {t('Failed to load mihomo settings')}
+                {t('Failed to load engine settings')}
               </p>
             )}
             <Tabs value={tab} onValueChange={setTab} className='min-h-0 flex-1'>
@@ -141,6 +132,7 @@ function ProxyManagementBody() {
                 <TabsTrigger value='subscriptions'>
                   {t('Subscriptions')}
                 </TabsTrigger>
+                <TabsTrigger value='egress'>{t('IP / Egress')}</TabsTrigger>
               </TabsList>
               <TabsContent value='proxies' className='min-h-0'>
                 <ProxyTable
@@ -158,6 +150,12 @@ function ProxyManagementBody() {
                 className='min-h-0 overflow-y-auto'
               >
                 <ProxySubscriptions />
+              </TabsContent>
+              <TabsContent
+                value='egress'
+                className='flex min-h-0 flex-col overflow-hidden'
+              >
+                <EgressManagement />
               </TabsContent>
             </Tabs>
           </div>
@@ -229,6 +227,7 @@ function ProxyManagementBody() {
             setMihomoOpen(false)
             void refresh()
           }}
+          onChanged={() => void refresh()}
         />
       )}
       <ConfirmDialog

@@ -127,7 +127,6 @@ import type {
   MultiKeyModelSyncResult,
 } from '../../types'
 import { ChannelBalanceDetails } from '../channel-balance-details'
-import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { useChannels } from '../channels-provider'
 import type { ModelMappingDraftRequest } from '../model-mapping-editor'
 import { KeyRoutingPolicyEditor } from './key-routing-policy-editor'
@@ -135,6 +134,10 @@ import {
   MultiKeyAppendFields,
   type KeyAppendDraft,
 } from './multi-key-append-fields'
+import {
+  MultiKeyBatchEditor,
+  type BatchKeyEdit,
+} from './multi-key-batch-editor'
 import {
   MultiKeyConcurrencyGroups,
   type ConcurrencyGroupChange,
@@ -172,7 +175,12 @@ export function MultiKeyManageDialog({
   const {
     currentRow,
     setCurrentRow,
-    refreshChannelConcurrency: { registerProjection },
+    refreshChannelConcurrency: {
+      refresh: refreshConcurrency,
+      isRefreshing: isRefreshingConcurrency,
+      canOperate: canRefreshConcurrency,
+      registerProjection,
+    },
   } = useChannels()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // A plugin channel queries the balance of each key.
@@ -222,6 +230,7 @@ export function MultiKeyManageDialog({
 
   // UI state
   const statusFilter = useKeyManagerPreferencesStore((s) => s.statusFilter)
+  const [groupFilter, setGroupFilter] = useState('')
   const setStatusFilter = useKeyManagerPreferencesStore(
     (s) => s.setStatusFilter
   )
@@ -280,6 +289,9 @@ export function MultiKeyManageDialog({
     mappingModelAdditions?: { revision: number; models: string[] }
   } | null>(null)
   const [isSavingConfiguration, setIsSavingConfiguration] = useState(false)
+  const [batchEditorOpen, setBatchEditorOpen] = useState(false)
+  const [batchEditorKeys, setBatchEditorKeys] = useState<KeyStatus[]>([])
+  const [isLoadingBatchEditor, setIsLoadingBatchEditor] = useState(false)
   const configurationWrite = useRef(false)
   // A group sample is accepted only for the revision it was read with: a
   // slower response can never describe a newer Key table; the previous copy
@@ -391,6 +403,7 @@ export function MultiKeyManageDialog({
         appendMetadataValid(appendRemark)) &&
     !isAppending
   const mutationInProgress =
+    isLoadingBatchEditor ||
     isPerformingAction ||
     isSavingMapping ||
     isSavingConfiguration ||
@@ -421,6 +434,9 @@ export function MultiKeyManageDialog({
 
   // Reset and load data when dialog opens
   useEffect(() => {
+    setBatchEditorOpen(false)
+    setBatchEditorKeys([])
+    setIsLoadingBatchEditor(false)
     setAppendKey('')
     setAppendName('')
     setAppendRemark('')
@@ -471,6 +487,7 @@ export function MultiKeyManageDialog({
       setSyncOpen(false)
       setAppendOpen(false)
       setCurrentPage(1)
+      setGroupFilter('')
       setKeyEditor(null)
       setIsSavingConfiguration(false)
       configurationWrite.current = false
@@ -482,7 +499,9 @@ export function MultiKeyManageDialog({
       groupsReceivedAt.current = undefined
       pickerKeysReceivedAt.current = undefined
       concurrencyGroupsOpenRef.current = false
-      void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter)
+      void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter, {
+        groupFilter: '',
+      })
     } else {
       setIsLoading(false)
     }
@@ -520,9 +539,13 @@ export function MultiKeyManageDialog({
         if (
           requestId !== groupsRequest.current ||
           !stillCurrent() ||
-          tableRevision == null ||
-          data.revision !== tableRevision
+          tableRevision == null
         ) {
+          return
+        }
+        if (data.revision !== tableRevision) {
+          groupsReceivedAt.current = undefined
+          setGroupsStale(true)
           return
         }
         groupsReceivedAt.current = tableRevision
@@ -530,6 +553,7 @@ export function MultiKeyManageDialog({
         setGroupsStale(false)
       } catch {
         if (requestId === groupsRequest.current && stillCurrent()) {
+          groupsReceivedAt.current = undefined
           setGroupsStale(true)
         }
       }
@@ -553,6 +577,57 @@ export function MultiKeyManageDialog({
     [loadConcurrencyGroups]
   )
 
+  const readKeyPages = useCallback(
+    async (
+      channelId: number,
+      tableRevision: number,
+      session: number,
+      status?: number,
+      filter?: string
+    ) => {
+      const collected: KeyStatus[] = []
+      let pageCount = 1
+      for (let page = 1; page <= pageCount; page++) {
+        const { data } = requireServerSuccess(
+          await getMultiKeyStatus(
+            channelId,
+            page,
+            100,
+            status,
+            undefined,
+            filter
+          )
+        )
+        if (
+          session !== editorSession.current ||
+          !data ||
+          data.revision !== tableRevision ||
+          data.page !== page
+        ) {
+          throw new Error(
+            t('Channel key configuration changed, reload and retry')
+          )
+        }
+        const rows = data.keys ?? []
+        if (
+          !Number.isSafeInteger(data.total_pages) ||
+          data.total_pages < 1 ||
+          !Number.isSafeInteger(data.total) ||
+          data.total < 0 ||
+          data.total_pages > Math.max(1, data.total) ||
+          (page > 1 && data.total_pages !== pageCount) ||
+          (!rows.length && data.total_pages > 1)
+        ) {
+          throw new Error(t('Failed to load key status'))
+        }
+        pageCount = data.total_pages
+        collected.push(...rows)
+      }
+      return collected
+    },
+    [t]
+  )
+
   // The manager picker lists every Key of the channel, not just the visible
   // page, so it pages through get_key_status once per revision while the
   // manager is open.
@@ -564,38 +639,52 @@ export function MultiKeyManageDialog({
       ) {
         return
       }
+      const session = editorSession.current
+      const isCurrent = () =>
+        session === editorSession.current &&
+        pickerKeysReceivedAt.current === tableRevision
       pickerKeysReceivedAt.current = tableRevision
       setGroupPickerLoading(true)
       setGroupPickerError(null)
       try {
-        const collected: KeyStatus[] = []
-        let page = 1
-        for (let guard = 0; guard < 50; guard++) {
-          const response = requireServerSuccess(
-            await getMultiKeyStatus(channelId, page, 100)
-          )
-          const rows = response.data?.keys ?? []
-          collected.push(...rows)
-          const totalPages = response.data?.total_pages ?? 1
-          if (page >= totalPages || rows.length === 0) break
-          page += 1
-        }
-        if (concurrencyGroupsOpenRef.current) {
+        const collected = await readKeyPages(channelId, tableRevision, session)
+        if (isCurrent()) {
           setGroupPickerKeys(collected)
         }
       } catch (error: unknown) {
-        pickerKeysReceivedAt.current = undefined
-        if (concurrencyGroupsOpenRef.current) {
+        if (isCurrent()) {
+          pickerKeysReceivedAt.current = undefined
+          setGroupPickerLoading(false)
           setGroupPickerError(
             getServerErrorMessage(error, t('Failed to load key status'))
           )
         }
       } finally {
-        if (concurrencyGroupsOpenRef.current) setGroupPickerLoading(false)
+        if (isCurrent()) setGroupPickerLoading(false)
       }
     },
-    [t]
+    [t, readKeyPages]
   )
+
+  // A single toolbar control serves both audiences. A viewer who may run the
+  // site-wide concurrency reconciliation gets it on click, and its registered
+  // projections re-read this dialog's Key status list. Everyone else, including
+  // a channel operator whose role the concurrency action does not accept, keeps
+  // the same control and reloads the Key list they can already read.
+  const refreshToolbar = () => {
+    if (canRefreshConcurrency) {
+      void refreshConcurrency()
+      return
+    }
+    void loadKeyStatus(currentPage, pageSize, singleKey ? null : statusFilter)
+  }
+  const isRefreshingToolbar = canRefreshConcurrency
+    ? isRefreshingConcurrency
+    : isLoading
+  const toolbarRefreshDisabled =
+    isLoading ||
+    (canRefreshConcurrency && isRefreshingConcurrency) ||
+    mutationInProgress
 
   const openConcurrencyGroups = useCallback(
     (channelId: number, tableRevision: number | undefined) => {
@@ -617,7 +706,11 @@ export function MultiKeyManageDialog({
       page: number = currentPage,
       size: number = pageSize,
       status: number | null = singleKey ? null : statusFilter,
-      options?: { signal?: AbortSignal; propagate?: boolean }
+      options?: {
+        signal?: AbortSignal
+        propagate?: boolean
+        groupFilter?: string
+      }
     ) => {
       if (!currentRow) {
         setIsLoading(false)
@@ -662,7 +755,8 @@ export function MultiKeyManageDialog({
             page,
             size,
             status === null ? undefined : status,
-            requestController.signal
+            requestController.signal,
+            (options?.groupFilter ?? groupFilter) || undefined
           )
         )
 
@@ -673,6 +767,12 @@ export function MultiKeyManageDialog({
         }
         if (response.data) {
           const rows = response.data.keys ?? []
+          if (concurrencyGroupsOpenRef.current) {
+            void loadConcurrencyGroupPickerKeys(
+              channelId,
+              response.data.revision
+            )
+          }
           setRevision(response.data.revision)
           setQuotaSupported(
             response.data.quota_supported ??
@@ -692,6 +792,7 @@ export function MultiKeyManageDialog({
           // manager stale after create and after deleting the last group.
           if (
             concurrencyGroupsOpenRef.current ||
+            groupFilter ||
             rows.some((key) => key.concurrency_group_id)
           ) {
             ensureConcurrencyGroups(channelId, response.data.revision)
@@ -722,11 +823,13 @@ export function MultiKeyManageDialog({
       pageSize,
       singleKey,
       statusFilter,
+      groupFilter,
       currentUser?.id,
       currentUser?.role,
       sessionId,
       t,
       ensureConcurrencyGroups,
+      loadConcurrencyGroupPickerKeys,
     ]
   )
   useEffect(() => {
@@ -822,7 +925,13 @@ export function MultiKeyManageDialog({
       // manager opens on authoritative member_key_ids without an extra round trip.
       groupsReceivedAt.current = undefined
       pickerKeysReceivedAt.current = undefined
-      await loadKeyStatus()
+      if (
+        change.action === 'delete_concurrency_group' &&
+        change.group_id === groupFilter
+      ) {
+        setGroupFilter('')
+        await loadKeyStatus(1, pageSize, statusFilter, { groupFilter: '' })
+      } else await loadKeyStatus()
       return true
     } catch (error: unknown) {
       if (session !== editorSession.current) return false
@@ -856,6 +965,23 @@ export function MultiKeyManageDialog({
   const handlePageChange = (newPage: number) => {
     setCurrentPage(newPage)
     loadKeyStatus(newPage, pageSize)
+  }
+
+  const handleGroupFilterChange = (value: string | null) => {
+    if (
+      value === null ||
+      (value !== 'all' &&
+        value !== 'none' &&
+        !savedGroups.some((group) => group.id === value))
+    ) {
+      return
+    }
+    const nextFilter = value === 'all' ? '' : value
+    setGroupFilter(nextFilter)
+    setCurrentPage(1)
+    void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter, {
+      groupFilter: nextFilter,
+    })
   }
 
   const handlePageSizeChange = (value: string | null) => {
@@ -1011,6 +1137,115 @@ export function MultiKeyManageDialog({
       }
     } finally {
       if (session === editorSession.current) setIsSavingAssignment(false)
+    }
+  }
+
+  const openBatchEditor = async () => {
+    if (
+      !currentRow ||
+      !canEditSensitive ||
+      revision == null ||
+      isLoading ||
+      statusError ||
+      mutationInProgress
+    ) {
+      return
+    }
+    const session = editorSession.current
+    setIsLoadingBatchEditor(true)
+    ensureConcurrencyGroups(currentRow.id, revision)
+    try {
+      const collected = await readKeyPages(
+        currentRow.id,
+        revision,
+        session,
+        statusFilter ?? undefined,
+        groupFilter || undefined
+      )
+      if (session !== editorSession.current) return
+      setBatchEditorKeys(collected)
+      setBatchEditorOpen(true)
+    } catch (error: unknown) {
+      if (session === editorSession.current) {
+        handleServerError(error, t('Failed to load key status'))
+      }
+    } finally {
+      if (session === editorSession.current) setIsLoadingBatchEditor(false)
+    }
+  }
+
+  const saveBatchKeyConfiguration = async (
+    changes: BatchKeyEdit[]
+  ): Promise<boolean> => {
+    if (
+      !open ||
+      !currentRow ||
+      !canEditSensitive ||
+      !batchEditorOpen ||
+      revision == null ||
+      configurationWrite.current ||
+      isLoading ||
+      statusError
+    ) {
+      return false
+    }
+    const session = editorSession.current
+    let expectedRevision = revision
+    let completed = 0
+    configurationWrite.current = true
+    setIsSavingConfiguration(true)
+    try {
+      for (const { id, rev, ...change } of changes) {
+        const result = await setMultiKeyConfiguration({
+          channelId: currentRow.id,
+          keyEntryId: id,
+          expectedRev: rev,
+          expectedRevision,
+          ...change,
+        })
+        if (session !== editorSession.current) return false
+        if (!result.success) throw result
+        const saved = result.data
+        if (
+          !saved ||
+          saved.key_entry_id !== id ||
+          !Number.isSafeInteger(saved.rev) ||
+          saved.rev < 1 ||
+          !Number.isSafeInteger(saved.revision) ||
+          saved.revision < 1
+        ) {
+          throw new Error(
+            t('Channel key configuration changed, reload and retry')
+          )
+        }
+        completed++
+        expectedRevision = saved.revision
+      }
+      setRevision(expectedRevision)
+      toast.success(t('Operation successful'))
+      return true
+    } catch (error: unknown) {
+      if (session !== editorSession.current) return false
+      if (completed > 0 || isQuotaConflict(error)) {
+        setBatchEditorOpen(false)
+        setBatchEditorKeys([])
+      }
+      toast.error(
+        t(
+          'Saved {{saved}} of {{total}} Keys. Check the list before retrying.',
+          { saved: completed, total: changes.length }
+        )
+      )
+      return false
+    } finally {
+      if (session === editorSession.current) {
+        invalidateChannelRoutingQueries(queryClient)
+        await loadKeyStatus()
+        if (session === editorSession.current) {
+          configurationWrite.current = false
+          setIsSavingConfiguration(false)
+        }
+      }
     }
   }
 
@@ -2128,7 +2363,21 @@ export function MultiKeyManageDialog({
     const singleKeyContent = (
       <div ref={bodyRef} tabIndex={-1} className='grid gap-4 outline-none'>
         <div className='flex flex-wrap justify-end'>
-          <ChannelConcurrencyRefreshButton />
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={refreshToolbar}
+            disabled={toolbarRefreshDisabled}
+            aria-label={t('Refresh')}
+            aria-busy={isRefreshingToolbar}
+          >
+            <RefreshCw
+              className={isRefreshingToolbar ? 'animate-spin' : undefined}
+              aria-hidden
+            />
+            {t('Refresh')}
+          </Button>
         </div>
         <div className='grid gap-1'>
           <Label>{t('Key ID')}</Label>
@@ -2438,8 +2687,61 @@ export function MultiKeyManageDialog({
               </SelectContent>
             </Select>
 
+            {!singleKey && (
+              <Select
+                items={[
+                  { value: 'all', label: t('All groups') },
+                  { value: 'none', label: t('No concurrency group') },
+                  ...savedGroups.map((group) => ({
+                    value: group.id,
+                    label: group.name,
+                  })),
+                ]}
+                value={groupFilter === '' ? 'all' : groupFilter}
+                disabled={mutationInProgress || isLoading}
+                onOpenChange={(next) => {
+                  if (next) ensureConcurrencyGroups(currentRow.id, revision)
+                }}
+                onValueChange={handleGroupFilterChange}
+              >
+                <SelectTrigger
+                  className='w-48'
+                  aria-label={t('Filter by concurrency group')}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    <SelectItem value='all'>{t('All groups')}</SelectItem>
+                    <SelectItem value='none'>
+                      {t('No concurrency group')}
+                    </SelectItem>
+                    {savedGroups.map((group) => (
+                      <SelectItem key={group.id} value={group.id}>
+                        {group.name}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            )}
+
             <div className='flex flex-wrap items-center gap-2'>
-              <ChannelConcurrencyRefreshButton />
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={refreshToolbar}
+                disabled={toolbarRefreshDisabled}
+                aria-label={t('Refresh')}
+                aria-busy={isRefreshingToolbar}
+              >
+                <RefreshCw
+                  className={isRefreshingToolbar ? 'animate-spin' : undefined}
+                  aria-hidden
+                />
+                {t('Refresh')}
+              </Button>
               {canAppend && (
                 <Button
                   variant='outline'
@@ -2474,6 +2776,22 @@ export function MultiKeyManageDialog({
                   {t('Batch Add')}
                 </Button>
               )}
+              {canEditSensitive && (
+                <Button
+                  variant='outline'
+                  size='sm'
+                  onClick={() => void openBatchEditor()}
+                  disabled={
+                    isLoading ||
+                    !!statusError ||
+                    revision == null ||
+                    mutationInProgress ||
+                    keys.length === 0
+                  }
+                >
+                  {t('Batch Edit')}
+                </Button>
+              )}
               <Button
                 variant='outline'
                 size='sm'
@@ -2498,16 +2816,6 @@ export function MultiKeyManageDialog({
               >
                 <Layers className='mr-2 h-4 w-4' />
                 {t('Concurrency groups')}
-              </Button>
-
-              <Button
-                variant='outline'
-                size='sm'
-                onClick={() => loadKeyStatus()}
-                disabled={isLoading || mutationInProgress}
-                aria-label={t('Refresh')}
-              >
-                <RefreshCw className='h-4 w-4' />
               </Button>
 
               <Button
@@ -3318,6 +3626,25 @@ export function MultiKeyManageDialog({
         {appendInput}
       </ConfirmDialog>
 
+      {batchEditorOpen && open && canEditSensitive && (
+        <MultiKeyBatchEditor
+          key={currentRow.id}
+          open={batchEditorOpen}
+          keys={batchEditorKeys}
+          channelType={currentRow.type}
+          vertexKeyType={
+            parseChannelOtherSettings(currentRow.settings).vertex_key_type
+          }
+          groups={savedGroups}
+          busy={isSavingConfiguration}
+          canReplaceSecret={canEditSensitive}
+          onOpenChange={(next) => {
+            if (!next) setBatchEditorKeys([])
+            setBatchEditorOpen(next)
+          }}
+          onSave={saveBatchKeyConfiguration}
+        />
+      )}
       {/* Confirmation Dialog */}
       <ConfirmDialog
         open={confirmAction !== null}

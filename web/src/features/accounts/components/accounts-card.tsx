@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import { ProviderBadge } from '@/components/provider-badge'
 import { StatusBadge } from '@/components/status-badge'
+import { cn } from '@/lib/utils'
 
 import type { UnifiedAccountRow } from '../types'
 import { formatPlatformLabel, platformIconKey } from './account-platform'
@@ -40,7 +41,10 @@ export function AccountsCard(props: {
       data-state={props.isSelected ? 'selected' : undefined}
       data-account-card={original.rowId}
       tabIndex={props.interactive ? 0 : undefined}
-      className='focus-visible:ring-ring flex min-w-0 flex-col gap-2 rounded-sm focus-visible:ring-2 focus-visible:outline-none'
+      className={cn(
+        'focus-visible:ring-ring flex min-w-0 flex-col gap-2 focus-visible:ring-2 focus-visible:outline-none',
+        props.rowProps?.className
+      )}
     >
       <div className='flex min-w-0 items-start justify-between gap-2'>
         <div className='flex min-w-0 flex-1 items-start gap-1.5'>

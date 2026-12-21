@@ -67,7 +67,7 @@ func PrepareSiteReviewBody(c *gin.Context, info *relaycommon.RelayInfo, body io.
 		if renderErr != nil {
 			return nil, invalid
 		}
-		fields["max_tokens"], fields["stream"] = common.RawMessage(`32`), common.RawMessage(`false`)
+		fields["max_tokens"], fields["stream"] = common.RawMessage(`32`), common.RawMessage(`true`)
 		delete(fields, "output_config")
 		if reasoning.IsKnownClaudeModel(model) && rendered.Thinking != nil {
 			fields["thinking"], err = common.Marshal(rendered.Thinking)
@@ -80,7 +80,7 @@ func PrepareSiteReviewBody(c *gin.Context, info *relaycommon.RelayInfo, body io.
 		}
 		delete(fields, "response_format")
 	case fields["input"] != nil && format == types.RelayFormatOpenAIResponses:
-		fields["max_output_tokens"], fields["stream"], fields["background"] = common.RawMessage(`32`), common.RawMessage(`false`), common.RawMessage(`false`)
+		fields["max_output_tokens"], fields["stream"], fields["background"] = common.RawMessage(`32`), common.RawMessage(`true`), common.RawMessage(`false`)
 		delete(fields, "response_format")
 		if dto.GetOpenAIChatCapabilities(model, "none").SupportsTemperature {
 			fields["temperature"] = common.RawMessage(`0`)
@@ -91,7 +91,7 @@ func PrepareSiteReviewBody(c *gin.Context, info *relaycommon.RelayInfo, body io.
 		}
 	case fields["messages"] != nil && info.ChannelType == constant.ChannelTypeOllama && !info.ChannelOtherSettings.OllamaOpenAIChat:
 		fields["options"] = common.RawMessage(`{"num_predict":32,"temperature":0}`)
-		fields["stream"], fields["think"], fields["format"] = common.RawMessage(`false`), common.RawMessage(`false`), common.RawMessage(`"json"`)
+		fields["stream"], fields["think"], fields["format"] = common.RawMessage(`true`), common.RawMessage(`false`), common.RawMessage(`"json"`)
 		delete(fields, "response_format")
 	case fields["messages"] != nil && (format == "" || format == types.RelayFormatOpenAI):
 		capabilities := dto.GetOpenAIChatCapabilities(model, "none")
@@ -99,7 +99,10 @@ func PrepareSiteReviewBody(c *gin.Context, info *relaycommon.RelayInfo, body io.
 		if capabilities.UseMaxCompletionTokens {
 			capField = "max_completion_tokens"
 		}
-		fields[capField], fields["stream"] = common.RawMessage(`32`), common.RawMessage(`false`)
+		fields[capField], fields["stream"] = common.RawMessage(`32`), common.RawMessage(`true`)
+		if info.SupportStreamOptions {
+			fields["stream_options"] = common.RawMessage(`{"include_usage":true}`)
+		}
 		if capabilities.SupportsTemperature {
 			fields["temperature"] = common.RawMessage(`0`)
 		}
@@ -131,6 +134,6 @@ func PrepareSiteReviewBody(c *gin.Context, info *relaycommon.RelayInfo, body io.
 	if err != nil || len(data) > 1<<20 {
 		return nil, invalid
 	}
-	info.IsStream = false
+	info.IsStream = true
 	return bytes.NewReader(data), nil
 }

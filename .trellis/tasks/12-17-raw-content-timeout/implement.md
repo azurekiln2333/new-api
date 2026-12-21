@@ -1,0 +1,9 @@
+# Implementation plan
+
+1. [x] Add regression cases to `model/log_format_test.go` for fallback on a canceled deadline and injected SQL failure. Capture only the application error logger; assert the record contains the expected fixed fields/category and omits error markers, SQL parameters, request body and request ID. Also assert the normal fallback callback runs and retains `logger.Discard` behavior. Added independent-store second protection-read timeout and Raw DB-clock timeout cases; verified the second-read regression fails against the prior implementation.
+2. [x] Add the UI regression in `web/src/features/usage-logs/components/__tests__/request-content-viewer.test.tsx` for failed storage with positive byte metadata, and cover recorded/truncated statuses with positive sizes. The prior v1 handoff records the focused frontend verification.
+3. [x] Implement stage/error categorization and one safe error log in `model/log_request_detail.go`; change the requested timeout constants; keep GORM logger discard unchanged. Preserve deadline/cancellation classification through the fixed binding-error message in `model/log_request_session.go`, and distinguish failed lock reads from confirmed operation-holder mismatches.
+4. [x] Change the size badge condition in `request-content-panel.tsx`.
+5. [x] Run only the authorized focused Go selector through `E:\MyNewProjects\Temp\local-ci-tools\verify.ps1`: `TestWithLogRequestDetailFallbackDiagnosticRedactsErrors` passed. Existing first-version handoff records focused frontend typecheck, unit tests, and Oxlint as passed; no full suite/build or local Playwright was run. Hosted browser E2E remains a CI gate.
+6. [x] Check `git diff --check`, scoped diff/status, and the no-`add-missing-keys.mjs`/no-other-worktree boundary. Browser E2E remains pending hosted CI in the handoff.
+7. [ ] Commit the isolated worktree, rebase onto `origin/main` at `2e94870d1`, and verify `git status --porcelain` is empty without pushing.

@@ -2,11 +2,12 @@
   "id": "12-12-sub2api-pool-platforms-and-antiban",
   "name": "sub2api-pool-platforms-and-antiban",
   "title": "Sub2API Parity Part 1: Additional Account-Pool Platforms & Anti-Ban Hardening",
-  "description": "Extend account-pool channels beyond Claude/Codex (Gemini OAuth/CLI, Antigravity, Grok, Coding subscriptions) and port sub2api anti-ban controls (uTLS fingerprint profiles, client version sync, session limits, message serialization queue, 5h/7d window scheduling, temp-unsched, 403/500 breakers, scheduled tests).",
-  "status": "planning",
+  "description": "Team 4 p3Q: complete Sub2API account-pool routing, channel-local weighted bindings, sticky/cooldown/quota-paused scheduling, OAuth refresh integration, and actual-attempt admin log attribution aligned with Team 7 metadata/UI ownership.",
+  "status": "in_progress",
   "priority": "P2",
   "depends_on": [
     "12-10-account-pool-channel"
   ],
-  "createdAt": "2026-12-12"
+  "createdAt": "2026-12-12",
+  "branch": "feat/sub2api-pool-antiban-20261217"
 }

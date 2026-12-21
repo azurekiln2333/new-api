@@ -30,7 +30,9 @@ func registerManagedProxyRoutes(apiRouter *gin.RouterGroup) {
 	egressWrite.PUT("/groups/:id", controller.UpdateEgressGroup)
 	egressWrite.DELETE("/groups/:id", controller.DeleteEgressGroup)
 	egressWrite.POST("/endpoints/:id/test", controller.TestEgressEndpoint)
+	egressWrite.PUT("/endpoints/:id/domain", controller.UpdateEgressEndpointDomain)
 
+	group.GET("/cluster", controller.GetProxyCluster)
 	group.GET("/", controller.GetManagedProxies)
 	group.GET("/subscriptions", controller.GetManagedProxySubscriptions)
 	group.GET("/subscriptions/:id/nodes", controller.GetManagedProxyNodes)
@@ -54,4 +56,5 @@ func registerManagedProxyRoutes(apiRouter *gin.RouterGroup) {
 	write.POST("/nodes/:id/enable", controller.SetManagedProxyNodeEnabled)
 	write.PUT("/mihomo", controller.UpdateManagedMihomoSettings)
 	write.POST("/mihomo/sync", controller.SyncManagedMihomo)
+	write.PUT("/cluster/mihomo", controller.SetProxyClusterMihomo)
 }
