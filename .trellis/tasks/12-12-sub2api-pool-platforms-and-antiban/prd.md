@@ -6,6 +6,12 @@ Category: **Account Pool Parity** (queued after `12-10-account-pool-channel` lan
 
 Close the remaining credential-import, account-pool platform, and anti-ban gaps between `sub2api` / `CLIProxyAPI (CPA)` and `new-api` (beyond `12-10-account-store`, `12-10-cpa-credentials`, and `12-10-account-pool-channel`) so the user can import all existing credentials and retire `sub2api` / migrate off CPA seamlessly.
 
+## Team 4 Assigned Implementation Slice (2026-12-17)
+
+This worktree executes the existing assignment from `E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/team4-lead-guidance.md` for quota pause/resume, scheduling, per-channel account binding controls with one shared dialog reachable from both channel actions and the channel drawer, and actual-attempt account attribution in admin Usage Logs and Error Monitor. Preserve unrelated WIP (none existed at intake); do not expand into CPA import, provider OAuth onboarding, TLS fingerprinting, or client-version sync.
+
+The slice is accepted only when account-pool selection is connected to the real relay attempt path (not only a pure candidate helper), empty/unconfigured pools never fall back to unrelated accounts, and logs identify the account actually attempted. If the existing account-pool relay prerequisite is absent, record it as an explicit integration blocker; do not label candidate-only selection or synthetic log metadata as real traffic evidence.
+
 ## Phase 0 — CPA Credential Import Compatibility (can land immediately after PR #97 & PR #101 merge)
 
 Reference source: `E:/MyNewProjects/OriginalProjects/CLIProxyAPI` (`internal/auth/{claude,codex,antigravity,kimi,xai}/token.go`, `internal/api/handlers/management/auth_files_crud.go:32`).
@@ -84,4 +90,8 @@ Extend the `account_pool` channel architecture (`12-10-account-store` + `12-10-a
 - [ ] Phase 2 TLS fingerprint profiles, client version sync, per-account session limits / message queue / window-aware scheduling / low-quota auto-pause & auto-resume (never overriding manual `disabled`) / temp-unsched / 403-500 breakers / scheduled probes work with full unit + 3-DB + Playwright coverage.
 - [ ] Usage Logs & Error Monitor display the hit bound account (`account_name`) beside the channel in the Channel column for admins only (hidden from regular users, desktop + 375px) with zero credential leakage.
 - [ ] Account-pool channels support per-channel account priority & weight overrides via ONE shared wide dialog accessible both from the Channels row action menu (matching Multi-Key Manage) and from the Channel Edit Drawer summary, with root-only API enforcement and Playwright coverage (desktop + 375px).
+- [ ] Team 4 assigned slice: quota thresholds pause only low-quota accounts, stale/failed/missing samples never imply zero, refreshed/reset quota resumes only quota-paused accounts, and manual disabled/unschedulable accounts stay disabled; selection honors quota-window scheduling.
+- [ ] Team 4 assigned slice: one shared account-binding dialog is reachable from both channel row actions and create/edit drawer, saves per-channel bindings/overrides server-side, and supports search, bind/unbind, enabled, priority, weight and status/quota display.
+- [ ] Team 4 assigned slice: actual account IDs/names from attempted account-pool relay requests appear in admin Usage Logs and Error Monitor (desktop, mobile and details/filter surfaces), with no account metadata exposed to non-admins or exports.
+- [ ] Team 4 assigned slice is wired through actual relay dispatch; a pure candidate list test alone is not acceptance.
 - [ ] Zero regressions on existing channels, billing, and tests in GitHub Actions.

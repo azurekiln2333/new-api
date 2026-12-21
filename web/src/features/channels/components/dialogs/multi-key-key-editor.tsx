@@ -37,7 +37,10 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import { supportsChannelUpstreamPool } from '../../lib'
-import type { KeyConfigurationField } from '../../lib/key-configuration'
+import {
+  validReplacementSecret,
+  type KeyConfigurationField,
+} from '../../lib/key-configuration'
 import type {
   ChannelUpstreamProtocol,
   KeyConcurrencyGroup,
@@ -129,25 +132,11 @@ export function MultiKeyKeyEditor(props: {
   const reasonValid =
     !reasonEditable ||
     (new TextEncoder().encode(reason).length <= 65535 && !reason.includes('\0'))
-  const secretValid = (() => {
-    if (secret === '') return true
-    const value = secret.trim()
-    if (value === '' || value.includes('\0')) return false
-    if (props.channelType === 41) {
-      // Vertex AI accepts either a service-account JSON object or, when the
-      // channel is configured for API Key mode, any single-line key value.
-      if (props.vertexKeyType === 'api_key') {
-        return !/[\r\n]/.test(value) && !value.startsWith('[')
-      }
-      try {
-        const parsed: unknown = JSON.parse(value)
-        return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      } catch {
-        return false
-      }
-    }
-    return !/[\r\n]/.test(value) && !value.startsWith('[')
-  })()
+  const secretValid = validReplacementSecret(
+    secret,
+    props.channelType,
+    props.vertexKeyType
+  )
   const parsedLimit = Number(limitText)
   const groups = props.concurrencyGroups ?? []
   // A group is saved as a shared pool; the selector only offers groups the

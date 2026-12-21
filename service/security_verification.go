@@ -121,8 +121,8 @@ type ProxyManagementContext struct {
 var proxyManagementActions = []string{
 	"create", "update", "delete", "batch_create", "batch_delete",
 	"import", "export", "subscription_import", "node_enable",
-	"mihomo_settings", "mihomo_sync", "test", "quality",
-	"egress_group_create", "egress_group_update", "egress_group_delete", "egress_endpoint_test",
+	"mihomo_settings", "mihomo_sync", "mihomo_deploy", "test", "quality",
+	"egress_group_create", "egress_group_update", "egress_group_delete", "egress_endpoint_test", "egress_endpoint_domain",
 }
 
 // NodeUpdateContext binds a node update proof to the trigger mode and the

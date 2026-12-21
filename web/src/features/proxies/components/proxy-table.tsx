@@ -24,6 +24,7 @@ import { formatNumber } from '@/lib/format'
 import { getProxies } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import { proxyAvailabilityLabel } from '../lib/proxy-availability'
+import { proxyDisplayTitle, proxyEndpointLabel } from '../lib/proxy-display'
 import type { ProxyView } from '../types'
 import { ProxyBulkActions } from './proxy-bulk-actions'
 
@@ -106,7 +107,9 @@ export function ProxyTable(props: {
           <Checkbox
             checked={row.getIsSelected()}
             onCheckedChange={(value) => row.toggleSelected(value === true)}
-            aria-label={t('Select proxy {{name}}', { name: row.original.name })}
+            aria-label={t('Select proxy {{name}}', {
+              name: proxyDisplayTitle(row.original),
+            })}
           />
         ),
         enableSorting: false,
@@ -121,10 +124,12 @@ export function ProxyTable(props: {
           <Button
             variant='link'
             className='h-auto justify-start p-0 text-start break-all whitespace-normal'
-            aria-label={t('Details {{name}}', { name: row.original.name })}
+            aria-label={t('Details {{name}}', {
+              name: proxyDisplayTitle(row.original),
+            })}
             onClick={() => props.onDetails(row.original)}
           >
-            {row.original.name}
+            {proxyDisplayTitle(row.original)}
           </Button>
         ),
       },
@@ -133,7 +138,7 @@ export function ProxyTable(props: {
         header: t('Proxy'),
         cell: ({ row }) => (
           <span className='font-mono text-xs break-all'>
-            {row.original.host}:{row.original.port}
+            {proxyEndpointLabel(row.original)}
           </span>
         ),
       },
@@ -194,7 +199,9 @@ export function ProxyTable(props: {
             <Button
               variant='outline'
               size='sm'
-              aria-label={t('Test {{name}}', { name: row.original.name })}
+              aria-label={t('Test {{name}}', {
+                name: proxyDisplayTitle(row.original),
+              })}
               disabled={!row.original.selectable}
               onClick={() => props.onCheck(row.original, 'test')}
             >
@@ -204,7 +211,7 @@ export function ProxyTable(props: {
               variant='outline'
               size='sm'
               aria-label={t('Check quality {{name}}', {
-                name: row.original.name,
+                name: proxyDisplayTitle(row.original),
               })}
               disabled={!row.original.selectable}
               onClick={() => props.onCheck(row.original, 'quality')}
@@ -212,16 +219,24 @@ export function ProxyTable(props: {
               {t('Quality')}
             </Button>
             <StaticRowActions
-              deleteLabel={t('Delete {{name}}', { name: row.original.name })}
-              editLabel={t('Edit {{name}}', { name: row.original.name })}
-              menuLabel={t('Actions for {{name}}', { name: row.original.name })}
+              deleteLabel={t('Delete {{name}}', {
+                name: proxyDisplayTitle(row.original),
+              })}
+              editLabel={t('Edit {{name}}', {
+                name: proxyDisplayTitle(row.original),
+              })}
+              menuLabel={t('Actions for {{name}}', {
+                name: proxyDisplayTitle(row.original),
+              })}
               onEdit={() => props.onEdit(row.original)}
               editDisabled={row.original.node_id !== null}
             />
             <Button
               variant='ghost'
               size='icon-sm'
-              aria-label={t('Delete {{name}}', { name: row.original.name })}
+              aria-label={t('Delete {{name}}', {
+                name: proxyDisplayTitle(row.original),
+              })}
               disabled={
                 row.original.node_id !== null ||
                 row.original.bound_account_count > 0

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
@@ -306,6 +307,7 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 			channel = candidate
 			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, autoGroup)
 			selectGroup = autoGroup
+			RequestPolicy(param.Ctx).RoutedGroup = autoGroup
 			logger.LogDebug(param.Ctx, "Auto selected group: %s", autoGroup)
 			state.selectedAutoGroupRetry = &autoGroupAdmissionRetry{
 				channelID: channel.Id, groupIndex: i, retry: groupRetry,
@@ -352,6 +354,63 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 		}
 	}
 	return channel, selectGroup, nil
+}
+
+// FixedChannelKeyOrder keeps a channel-only constraint while letting the
+// model's order choose among that channel's eligible Keys. A producer binding
+// already carries an exact allocation and takes precedence at setup.
+//
+// The order runs as saved allocations followed by the model's appended New
+// Keys (ModelKeyRouteRemainderFor), then the ordinary polling fallback, so a
+// pinned or strict channel picks a freshly added Key in console order instead
+// of skipping it through the polling cursor. The result is filtered to the
+// constrained channel and to untried entries; an empty result keeps the
+// ordinary fallback.
+func FixedChannelKeyOrder(c *gin.Context, channel *model.Channel, modelName string) []model.KeyRouteRef {
+	if channel == nil {
+		return nil
+	}
+	state := RequestPolicy(c)
+	pin, pinned, _ := GetChannelConstraints(c).ResolvedPin()
+	if pinned && pin.ChannelId != channel.Id || !pinned && !UserBoundChannelRouted(c) && state.SessionMode != "strict" {
+		return nil
+	}
+	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	if group == "auto" {
+		group = state.RoutedGroup
+		if group == "" {
+			group = common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+		}
+		if group == "" {
+			for _, candidate := range GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup)) {
+				if model.IsChannelEnabledForGroupModel(candidate, modelName, channel.Id) {
+					group = candidate
+					break
+				}
+			}
+		}
+	}
+	if group == "" {
+		return nil
+	}
+	saved := model.ModelKeyRouteFor(group, modelName)
+	if len(saved) == 0 {
+		// Without a saved order the channel's ordinary polling, random or
+		// first-key mode stays in charge, including for new Keys.
+		return nil
+	}
+	refs := make([]model.KeyRouteRef, 0, len(saved))
+	for _, ref := range saved {
+		if ref.ChannelID == channel.Id && !slices.Contains(state.TriedKeyEntryIDs, ref.EntryID) {
+			refs = append(refs, ref)
+		}
+	}
+	for _, ref := range model.ModelKeyRouteRemainderFor(group, modelName) {
+		if ref.ChannelID == channel.Id && !slices.Contains(state.TriedKeyEntryIDs, ref.EntryID) {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }
 
 // selectModelKeyRoute resolves a saved allocation order without redrawing a Key
@@ -509,6 +568,7 @@ func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.
 	}
 	chosen := pickKeyRouteCandidate(candidates)
 	state.KeyRouteEntryID = chosen.ref.EntryID
+	state.RoutedGroup = group
 	state.AddEvent(PolicyEvent{ChannelID: chosen.channel.Id, Group: group, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
 	return chosen.channel
 }
@@ -595,6 +655,31 @@ func modelKeyRouteEffective(channel *model.Channel, ref model.KeyRouteRef, entry
 		weight = *entryWeight
 	}
 	return priority, weight
+}
+
+// ResolvedRoutedGroup returns the concrete group the selected channel was
+// routed from. RoutedGroup is set by pin, strict binding, auto traversal or a
+// saved Key route, so waiting, budget admission and fixed-channel Key order
+// use the real group instead of the literal auto token group.
+func ResolvedRoutedGroup(c *gin.Context) string {
+	state := RequestPolicy(c)
+	if state.RoutedGroup != "" {
+		return state.RoutedGroup
+	}
+	return common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+}
+
+// ApplyRoutedGroup keeps relay pricing, waiting and budget admission on the
+// concrete group the channel was selected from; a literal "auto" token group
+// is replaced by state.RoutedGroup and mirrored into auto_group.
+func ApplyRoutedGroup(c *gin.Context, info *relaycommon.RelayInfo) {
+	if info == nil || c == nil || info.TokenGroup != "auto" {
+		return
+	}
+	if group := ResolvedRoutedGroup(c); group != "" {
+		info.UsingGroup = group
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, group)
+	}
 }
 
 // affinityChannelGroup resolves the routing group the bound channel was
@@ -832,34 +917,42 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 		}
 		selection.event(channel, "channel_429_cooldown_pinned")
-		// A pinned channel stays on its pin, but starts with the allocation the
-		// channel's saved model route ranks first. Without a saved route it keeps
-		// the pin's ordinary Key choice.
-		pinnedGroup := retry.TokenGroup
-		if pinnedGroup == "auto" {
-			pinnedGroup = ""
-			for _, candidateGroup := range GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup)) {
-				if model.IsChannelEnabledForGroupModel(candidateGroup, modelName, channel.Id) {
-					pinnedGroup = candidateGroup
-					common.SetContextKey(c, constant.ContextKeyAutoGroup, candidateGroup)
+		// A pinned channel still belongs to one concrete group when the token
+		// asks for auto. Record the group it actually resolves to so waiting,
+		// budget admission and the fixed-channel Key order do not receive the
+		// literal auto token group.
+		selectGroup := ""
+		if usingGroup := retry.TokenGroup; usingGroup == "auto" {
+			userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+			for _, g := range GetRequestAutoGroups(c, userGroup) {
+				if model.IsChannelEnabledForGroupModel(g, modelName, channel.Id) {
+					selectGroup = g
+					common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
 					break
 				}
 			}
+		} else {
+			selectGroup = usingGroup
 		}
-		if ref, ok := fixedChannelKeyRouteAllocation(c, channel, pinnedGroup, modelName); ok {
+		state.RoutedGroup = selectGroup
+		if ref, ok := fixedChannelKeyRouteAllocation(c, channel, selectGroup, modelName); ok {
 			state.KeyRouteEntryID = ref.EntryID
-			state.AddEvent(PolicyEvent{ChannelID: channel.Id, Group: pinnedGroup, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
+			state.AddEvent(PolicyEvent{ChannelID: channel.Id, Group: selectGroup, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
 		}
-		return channel, pinnedGroup, nil
+		return channel, selectGroup, nil
 	}
+	// A re-selection may keep the previously selected group in the context.
+	// Clear it first so an early return only reports the group it re-resolves.
+	state.RoutedGroup = ""
 
 	usingGroup := retry.TokenGroup
 	var channel *model.Channel
 	var selectGroup string
 	preferredChannelID, affinityFound := 0, false
-	if state := responsesAffinity(c); state != nil && state.encrypted && !state.dropped && !state.unavailable && state.producer != nil {
+	if affinity := responsesAffinity(c); affinity != nil && affinity.encrypted && !affinity.dropped && !affinity.unavailable && affinity.producer != nil {
 		if producer, producerGroup := PreferredResponsesEncryptedProducer(c, modelName, usingGroup); producer != nil {
 			MarkChannelAffinityUsed(c, producerGroup, producer.Id)
+			RequestPolicy(c).RoutedGroup = producerGroup
 			return producer, producerGroup, nil
 		}
 	}
@@ -885,6 +978,11 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 						}
 					}
 				}
+				state.RoutedGroup = boundGroup
+				// The bound channel may sit outside the token's group, but the group
+				// it actually routed from still owns its pricing, waiting and saved
+				// Key route. Its first attempt also starts on the saved model route's
+				// first eligible allocation when the channel has one.
 				if ref, ok := fixedChannelKeyRouteAllocation(c, bound, boundGroup, modelName); ok {
 					state.KeyRouteEntryID = ref.EntryID
 					state.AddEvent(PolicyEvent{ChannelID: bound.Id, Group: boundGroup, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
@@ -965,6 +1063,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 							selectGroup = g
 							common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
 							channel = preferred
+							state.RoutedGroup = g
 							affinityUsable = true
 							MarkChannelAffinityUsed(c, g, preferred.Id)
 							break
@@ -973,6 +1072,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 				} else if model.IsChannelEnabledForGroupModel(usingGroup, modelName, preferred.Id) {
 					channel = preferred
 					selectGroup = usingGroup
+					state.RoutedGroup = usingGroup
 					affinityUsable = true
 					MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
 				}
@@ -1075,6 +1175,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			Params:     map[string]any{"Group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup), "Model": modelName},
 			FilterKind: kind, Channel: channel, NoAvailableChannel: true,
 		}
+	}
+	if selectGroup != "" {
+		state.RoutedGroup = selectGroup
 	}
 	return channel, selectGroup, nil
 }

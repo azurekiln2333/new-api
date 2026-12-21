@@ -6,6 +6,7 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { PasswordInput } from '@/components/password-input'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -14,17 +15,37 @@ import { markServerErrorHandled } from '@/lib/handle-server-error'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
+  deployMihomo,
   getMihomoSettings,
+  getProxyCluster,
   saveMihomoSettings,
   synchronizeMihomo,
 } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
-import type { MihomoSettings } from '../types'
+import { clusterNodeStatusLabel, engineHostLabel } from '../lib/proxy-display'
+import type { MihomoSettings, ProxyCluster } from '../types'
+
+function clusterStatusVariant(
+  status: ProxyCluster['nodes'][number]['status']
+): 'default' | 'secondary' | 'destructive' | 'outline' {
+  switch (status) {
+    case 'ready':
+      return 'default'
+    case 'failed':
+      return 'destructive'
+    case 'disabled':
+      return 'outline'
+    default:
+      return 'secondary'
+  }
+}
 
 export function MihomoSettingsDialog(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSaved: () => void
+  /** A non-closing change (cluster deployment) that refreshes the page. */
+  onChanged?: () => void
 }) {
   const { t } = useTranslation()
   const session = useProxySession()
@@ -50,29 +71,164 @@ export function MihomoSettingsDialog(props: {
       onOpenChange={(open) => {
         if (!busy) props.onOpenChange(open)
       }}
-      title={t('mihomo settings')}
+      title={t('Proxy engine settings')}
       description={t(
-        'Keep mihomo unconfigured to manage ordinary proxies without a sidecar.'
+        'Leave empty to manage ordinary proxies and cluster egress without an external engine.'
       )}
       contentClassName='sm:max-w-lg'
     >
       {settings.isPending && <LoadingState />}
       {settings.isError && (
         <ErrorState
-          title={t('Failed to load mihomo settings')}
+          title={t('Failed to load engine settings')}
           onRetry={() => void settings.refetch()}
         />
       )}
       {settings.data && (
-        <MihomoSettingsForm
-          settings={settings.data}
-          busy={busy}
-          onBusyChange={setBusy}
-          onSaved={props.onSaved}
-          onCancel={() => props.onOpenChange(false)}
-        />
+        <>
+          <MihomoSettingsForm
+            settings={settings.data}
+            busy={busy}
+            onBusyChange={setBusy}
+            onSaved={props.onSaved}
+            onCancel={() => props.onOpenChange(false)}
+          />
+          <ClusterEnginePanel
+            busy={busy}
+            onBusyChange={setBusy}
+            onDeployed={props.onChanged}
+          />
+        </>
       )}
     </Dialog>
+  )
+}
+
+/** One-click managed engine deployment and per-instance state. */
+function ClusterEnginePanel(props: {
+  busy: boolean
+  onBusyChange: (busy: boolean) => void
+  onDeployed?: () => void
+}) {
+  const { t } = useTranslation()
+  const session = useProxySession()
+  const [error, setError] = useState('')
+  const cluster = useQuery({
+    queryKey: [...session.queryKey, 'proxy-cluster'],
+    queryFn: async ({ signal }) => {
+      const request = session.beginRequest(signal)
+      try {
+        const result = await getProxyCluster(request.signal)
+        if (!session.isCurrent()) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        return result
+      } finally {
+        request.finish()
+      }
+    },
+  })
+  const deploy = async (enabled: boolean) => {
+    if (props.busy) return
+    props.onBusyChange(true)
+    setError('')
+    try {
+      const authorized = await session.authorize('mihomo_deploy', [])
+      if (!authorized) return
+      try {
+        if (!session.isCurrent()) return
+        await deployMihomo(enabled, authorized.proof, authorized.request.signal)
+        if (!session.isCurrent()) return
+        // Keep the dialog open so every instance's applied state stays in view.
+        await cluster.refetch()
+        if (session.isCurrent()) props.onDeployed?.()
+      } finally {
+        authorized.request.finish()
+      }
+    } catch (failure) {
+      if (session.isCurrent()) {
+        markServerErrorHandled(failure)
+        setError(
+          getServerErrorMessage(failure, t('Failed to deploy the engine'))
+        )
+      }
+    } finally {
+      if (session.isCurrent()) props.onBusyChange(false)
+    }
+  }
+  const data = cluster.data
+  const enabled = data?.local_enabled ?? false
+  return (
+    <section className='space-y-3 border-t pt-4'>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <div className='min-w-0'>
+          <p className='text-sm font-medium'>{t('Cluster engine')}</p>
+          <p className='text-muted-foreground text-xs'>
+            {t('Deploy the managed engine to every instance.')}
+          </p>
+        </div>
+        <Button
+          type='button'
+          variant={enabled ? 'outline' : 'default'}
+          disabled={props.busy || cluster.isPending}
+          onClick={() => void deploy(!enabled)}
+        >
+          {t(enabled ? 'Disable cluster engine' : 'Enable cluster engine')}
+        </Button>
+      </div>
+      <p className='text-muted-foreground text-xs'>
+        {enabled
+          ? t('Run the managed engine on this instance')
+          : t('Engine is not deployed on the cluster')}
+      </p>
+      {cluster.isPending && <LoadingState />}
+      {cluster.isError && (
+        <ErrorState
+          title={t('Failed to load cluster')}
+          onRetry={() => void cluster.refetch()}
+        />
+      )}
+      {data && data.nodes.length === 0 && (
+        <p className='text-muted-foreground text-xs'>
+          {t('No instances reported yet.')}
+        </p>
+      )}
+      {data && data.nodes.length > 0 && (
+        <div className='overflow-x-auto'>
+          <table className='w-full min-w-[420px] text-left text-xs'>
+            <thead className='text-muted-foreground'>
+              <tr>
+                <th className='p-2 font-medium'>{t('Name')}</th>
+                <th className='p-2 font-medium'>{t('Domain')}</th>
+                <th className='p-2 font-medium'>{t('Status')}</th>
+                <th className='p-2 font-medium'>{t('Applied')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.nodes.map((node) => (
+                <tr key={node.name} className='border-t' data-node={node.name}>
+                  <td className='p-2 break-all'>{node.name}</td>
+                  <td className='p-2 font-mono break-all'>
+                    {node.domain || '-'}
+                  </td>
+                  <td className='p-2'>
+                    <Badge variant={clusterStatusVariant(node.status)}>
+                      {t(clusterNodeStatusLabel(node.status))}
+                    </Badge>
+                  </td>
+                  <td className='p-2'>{node.applied}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {error && (
+        <p role='alert' className='text-destructive text-sm'>
+          {error}
+        </p>
+      )}
+    </section>
   )
 }
 
@@ -89,15 +245,17 @@ function MihomoSettingsForm(props: {
     props.settings.controller_url
   )
   const [secret, setSecret] = useState('')
-  const [listenHost, setListenHost] = useState(props.settings.listen_host)
+  const storedHostLabel = engineHostLabel(props.settings.listen_host)
+  const [listenHost, setListenHost] = useState(storedHostLabel)
   const [portBase, setPortBase] = useState(String(props.settings.port_base))
   const [clearSecret, setClearSecret] = useState(false)
   const busy = props.busy
   const [error, setError] = useState('')
   const [syncApplied, setSyncApplied] = useState<number | null>(null)
+  // Unchanged fields (including the neutral default host) keep save disabled.
   const changed =
     controllerURL !== props.settings.controller_url ||
-    listenHost !== props.settings.listen_host ||
+    listenHost.trim() !== storedHostLabel.trim() ||
     Number(portBase) !== props.settings.port_base ||
     !!secret ||
     clearSecret
@@ -159,8 +317,8 @@ function MihomoSettingsForm(props: {
             failure,
             t(
               sync
-                ? 'Failed to synchronize mihomo'
-                : 'Failed to save mihomo settings'
+                ? 'Failed to synchronize nodes'
+                : 'Failed to save engine settings'
             )
           )
         )
@@ -185,7 +343,7 @@ function MihomoSettingsForm(props: {
             type='url'
             value={controllerURL}
             onChange={(event) => setControllerURL(event.target.value)}
-            placeholder='http://mihomo:9090'
+            placeholder='http://127.0.0.1:9090'
             maxLength={2048}
           />
         </div>
@@ -210,6 +368,7 @@ function MihomoSettingsForm(props: {
               id='mihomo-host'
               value={listenHost}
               onChange={(event) => setListenHost(event.target.value)}
+              placeholder='127.0.0.1'
               required
               maxLength={255}
             />
@@ -263,7 +422,7 @@ function MihomoSettingsForm(props: {
           disabled={busy || changed || !props.settings.controller_url}
           onClick={() => void perform(true)}
         >
-          {t('Synchronize mihomo')}
+          {t('Sync nodes')}
         </Button>
         <Button
           type='button'

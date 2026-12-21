@@ -58,3 +58,27 @@ export function keyConfigurationErrorFieldFrom(
   }
   return null
 }
+
+export function validReplacementSecret(
+  secret: string,
+  channelType: number,
+  vertexKeyType?: 'json' | 'api_key'
+) {
+  if (secret === '') return true
+  const value = secret.trim()
+  if (value === '' || value.includes('\0')) return false
+  if (channelType === 41) {
+    // Vertex AI accepts either a service-account JSON object or, when the
+    // channel is configured for API Key mode, any single-line key value.
+    if (vertexKeyType === 'api_key') {
+      return !/[\r\n]/.test(value) && !value.startsWith('[')
+    }
+    try {
+      const parsed: unknown = JSON.parse(value)
+      return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    } catch {
+      return false
+    }
+  }
+  return !/[\r\n]/.test(value) && !value.startsWith('[')
+}

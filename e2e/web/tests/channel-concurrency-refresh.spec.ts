@@ -111,8 +111,11 @@ test('the toolbar refresh reconciles through the shared service and reloads visi
     await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
     const manager = page.getByRole('dialog', { name: /Multi-Key Management/ })
     await expect(manager).toBeVisible()
-    const managerRefresh = manager.getByRole('button', { name: 'Refresh concurrency', exact: true })
+    const managerRefresh = manager.getByRole('button', { name: 'Refresh', exact: true })
     await expect(managerRefresh).toBeVisible()
+    await expect(
+      manager.getByRole('button', { name: 'Refresh concurrency', exact: true })
+    ).toHaveCount(0)
     const keyStatus = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/channel/multi_key/manage' &&
       response.request().method() === 'POST' &&

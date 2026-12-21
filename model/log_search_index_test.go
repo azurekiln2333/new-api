@@ -176,3 +176,68 @@ func logSearchIndexCountSQL(t *testing.T) string {
 	require.NoError(t, counting.Count(&total).Error)
 	return counting.Statement.SQL.String()
 }
+
+// TestLogListPageLoadsOnlyThePageIDs covers the delayed-join page read: the id
+// query asks for the page window alone and the row query loads those ids in
+// the requested order. The rendered SQL is asserted through a dry run, and the
+// real SQLite fixture proves the page content and its order.
+func TestLogListPageLoadsOnlyThePageIDs(t *testing.T) {
+	db := openLogSearchIndexTestDB(t)
+	rows := make([]Log, 0, 12)
+	for i := range 12 {
+		rows = append(rows, Log{
+			UserId: logSearchIndexTestUser, CreatedAt: int64(1000 + i), Type: LogTypeConsume,
+			ModelName: "joined-model", RequestId: "joined-row-" + string(rune('a'+i)),
+		})
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	t.Cleanup(func() { require.NoError(t, db.Where("user_id = ?", logSearchIndexTestUser).Delete(&Log{}).Error) })
+
+	filter := LogFilter{RequestId: "joined-row", UserScope: LogUserScopeAll}
+	tx, err := filter.apply(db)
+	require.NoError(t, err)
+
+	var ids []int
+	idQuery := tx.Session(&gorm.Session{DryRun: true}).Model(&Log{}).Order("logs.created_at desc, logs.id desc").Limit(5).Offset(2).Pluck("logs.id", &ids)
+	require.NoError(t, idQuery.Error)
+	idSQL := idQuery.Statement.SQL.String()
+	assert.Contains(t, idSQL, "`logs`.`id`", "the id query selects only the primary key, qualified for a filtered JOIN")
+	assert.NotContains(t, idSQL, "other", "the id query never loads the payload")
+	assert.Contains(t, strings.ToUpper(idSQL), "ORDER BY")
+	assert.Contains(t, strings.ToUpper(idSQL), "LIMIT")
+
+	var reloaded []*Log
+	rowQuery := tx.Session(&gorm.Session{NewDB: true, DryRun: true}).Model(&Log{}).Where("id IN ?", []int{1, 2}).Find(&reloaded)
+	require.NoError(t, rowQuery.Error)
+	rowSQL := rowQuery.Statement.SQL.String()
+	assert.NotContains(t, rowSQL, "LIKE", "the row query starts clean and never repeats the expensive filter")
+	assert.NotContains(t, strings.ToUpper(rowSQL), "JOIN", "the row query starts clean and never repeats a joined filter")
+	assert.Contains(t, rowSQL, "id IN", "the row query loads the page's exact primary keys")
+	assert.NotContains(t, strings.ToUpper(rowSQL), "ORDER BY", "order comes from the id list instead of a second sort")
+
+	logs, total, err := GetAllLogs(filter, 2, 5)
+	require.NoError(t, err)
+	assert.EqualValues(t, 12, total)
+	require.Len(t, logs, 5)
+	for i, log := range logs {
+		assert.Equal(t, "joined-row-"+string(rune('j'-i)), log.RequestId, "the page stays in the requested order")
+		assert.Equal(t, "joined-model", log.ModelName, "the row query returns the full row")
+	}
+
+	userLogs, userTotal, err := GetUserLogs(logSearchIndexTestUser, LogFilter{RequestId: "joined-row"}, 2, 5)
+	require.NoError(t, err)
+	assert.EqualValues(t, 12, userTotal)
+	require.Len(t, userLogs, 5)
+	for i, log := range userLogs {
+		assert.Equal(t, logs[i].RequestId, log.RequestId, "the user list keeps the same page and order")
+	}
+
+	pastEnd, pastTotal, err := GetUserLogs(logSearchIndexTestUser, LogFilter{RequestId: "joined-row"}, 20, 5)
+	require.NoError(t, err)
+	assert.Empty(t, pastEnd)
+	assert.EqualValues(t, 12, pastTotal, "a past-the-end user page still reports the real total")
+
+	_, emptyTotal, err := GetUserLogs(logSearchIndexTestUser+1, LogFilter{}, 0, 5)
+	require.NoError(t, err)
+	assert.Zero(t, emptyTotal, "an empty first page reports zero")
+}

@@ -9,6 +9,7 @@ import type {
   ClashImportInput,
   ClashImportResult,
   MihomoSettings,
+  ProxyCluster,
   ProxyDataPayload,
   ProxyImportResult,
   ProxyInput,
@@ -278,6 +279,29 @@ export async function synchronizeMihomo(
   const response = await api.post<
     Envelope<{ enabled: boolean; applied: number }>
   >('/api/proxy/mihomo/sync', {}, proofOptions(proof, signal))
+  return resultData(response.data)
+}
+
+export async function getProxyCluster(
+  signal?: AbortSignal
+): Promise<ProxyCluster> {
+  const response = await api.get<Envelope<ProxyCluster>>('/api/proxy/cluster', {
+    signal,
+    disableDuplicate: true,
+  })
+  return resultData(response.data)
+}
+
+export async function deployMihomo(
+  enabled: boolean,
+  proof: string,
+  signal: AbortSignal
+): Promise<ProxyCluster> {
+  const response = await api.put<Envelope<ProxyCluster>>(
+    '/api/proxy/cluster/mihomo',
+    { enabled },
+    proofOptions(proof, signal)
+  )
   return resultData(response.data)
 }
 

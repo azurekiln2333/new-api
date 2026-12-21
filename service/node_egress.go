@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -430,6 +431,7 @@ func PublishNodeEgressRuntimeSnapshot(ctx context.Context) error {
 		runtime.Endpoints = slices.Clone(base.Endpoints)
 		runtime.Groups = slices.Clone(base.Groups)
 		runtime.Members = slices.Clone(base.Members)
+		runtime.NodeDomains = maps.Clone(base.NodeDomains)
 		runtime.Instances = make([]*model.SystemInstance, len(base.Instances))
 		for index, instance := range base.Instances {
 			if instance != nil {
@@ -521,6 +523,14 @@ func refreshNodeEgressProbes(ctx context.Context) int {
 		if instance == nil || instance.NodeName == common.GetNodeIdentity().Name || !endpoints[instance.NodeName] || instance.LastSeenAt <= 0 || now < instance.LastSeenAt || now-instance.LastSeenAt > model.SystemInstanceStaleAfterSeconds {
 			continue
 		}
+		if domain := NodeRelayDomain(instance.NodeName); domain != "" && len(NodeRelayDomainSecret()) >= 32 {
+			copy := *instance
+			targets = append(targets, nodeEgressProbeTarget{
+				instance: &copy,
+				info:     &SystemInstanceEgressInfo{RelayURL: domain, Ready: true, ProtocolVersion: NodeEgressProtocolVersion},
+			})
+			continue
+		}
 		var info SystemInstanceInfo
 		if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.Egress == nil || !info.Egress.Ready || info.Egress.RelayURL == "" {
 			continue
@@ -594,9 +604,10 @@ func refreshNodeEgressProbeTargetsWithLimits(ctx context.Context, targets []node
 }
 
 func NodeEgressHTTPHandler(next http.Handler) http.Handler {
+	domainHandler := NodeDomainRelayHandler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == NodeEgressInternalPath {
-			http.Error(w, "node egress unavailable", http.StatusNotFound)
+			domainHandler.ServeHTTP(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -673,7 +684,16 @@ func NodeEgressProbeState(instance *model.SystemInstance, info *SystemInstanceEg
 // inherit another instance's successful observation.
 func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *SystemInstanceEgressInfo) NodeEgressProbeObservation {
 	result := NodeEgressProbeObservation{Reason: "unknown"}
-	if instance == nil || info == nil || info.RelayURL == "" {
+	if instance == nil {
+		result.Reason = "missing_relay_url"
+		return result
+	}
+	domainOrigin := NodeRelayDomain(instance.NodeName)
+	domainMode := domainOrigin != ""
+	if domainMode {
+		info = &SystemInstanceEgressInfo{RelayURL: domainOrigin, Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
+	}
+	if info == nil || info.RelayURL == "" {
 		result.Reason = "missing_relay_url"
 		return result
 	}
@@ -684,7 +704,13 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 		return result
 	}
 	origin, err := NodeRelayOrigin(info.RelayURL)
-	if err != nil || !info.Ready || instance.StartedAt <= 0 || info.ProtocolVersion != NodeEgressProtocolVersion || len(nodeEgressSigningKey()) == 0 {
+	secretReady := len(nodeEgressSigningKey()) != 0
+	if domainMode {
+		secret := NodeRelayDomainSecret()
+		secretReady = len(secret) >= 32
+		clear(secret)
+	}
+	if err != nil || !info.Ready || instance.StartedAt <= 0 || info.ProtocolVersion != NodeEgressProtocolVersion || !secretReady {
 		result.Reason = "unhealthy"
 		return result
 	}
@@ -715,10 +741,35 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 		result.Reason = "unknown"
 		return result
 	}
+	// A node never relays to itself across the network; verify local readiness
+	// and Redis availability instead of triggering a self-hop loop.
+	if instance.NodeName == common.GetNodeIdentity().Name {
+		if !common.RedisEnabled || common.RDB == nil {
+			result.Reason = "unhealthy"
+			recordNodeEgressProbe(instance, info, result, checkedAt)
+			return result
+		}
+		pingCtx, cancelPing := context.WithTimeout(ctx, time.Second)
+		pingErr := common.RDB.Ping(pingCtx).Err()
+		cancelPing()
+		if pingErr != nil {
+			result.Reason = "unhealthy"
+		} else {
+			zero := int64(0)
+			result.LatencyMs, result.Eligible, result.Reason = &zero, true, ""
+		}
+		recordNodeEgressProbe(instance, info, result, checkedAt)
+		return result
+	}
 	request := nodeEgressProbeRequest{Version: NodeEgressProtocolVersion, Action: "probe", Source: common.GetNodeIdentity().Name, SourceStartedAt: sourceStartedAt,
 		Target: instance.NodeName, StartedAt: instance.StartedAt, Origin: origin, Timestamp: checkedAt, Nonce: rand.Text()}
-	request.MAC = request.signature()
-	client, err := nodeEgressHTTPClientFactory(instance.NodeName, origin)
+	request.MAC = request.signatureWithMode(domainMode)
+	var client *http.Client
+	if domainMode {
+		client, err = newNodeDomainClient(instance.NodeName, origin)
+	} else {
+		client, err = nodeEgressHTTPClientFactory(instance.NodeName, origin)
+	}
 	if err != nil {
 		result.Reason = "unhealthy"
 		recordNodeEgressProbe(instance, info, result, checkedAt)
@@ -726,7 +777,7 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 	}
 	defer client.CloseIdleConnections()
 	started := time.Now()
-	ready, err := probeNodeEgress(ctx, client, request)
+	ready, err := probeNodeEgressWithMode(ctx, client, request, domainMode)
 	if err == nil {
 		latency := time.Since(started).Milliseconds()
 		result.LatencyMs, result.Eligible = &latency, ready
@@ -757,6 +808,10 @@ func recordNodeEgressProbe(instance *model.SystemInstance, info *SystemInstanceE
 }
 
 func probeNodeEgress(ctx context.Context, client *http.Client, request nodeEgressProbeRequest) (bool, error) {
+	return probeNodeEgressWithMode(ctx, client, request, false)
+}
+
+func probeNodeEgressWithMode(ctx context.Context, client *http.Client, request nodeEgressProbeRequest, domainMode bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeEgressProbeTimeout)
 	defer cancel()
 	data, err := common.Marshal(request)
@@ -779,7 +834,7 @@ func probeNodeEgress(ctx context.Context, client *http.Client, request nodeEgres
 	}
 	var reply nodeEgressProbeResponse
 	if common.Unmarshal(body, &reply) != nil || reply.Version != NodeEgressProtocolVersion || reply.Node != request.Target || reply.StartedAt != request.StartedAt ||
-		!hmac.Equal([]byte(reply.MAC), []byte(nodeEgressProbeResponseMAC(request, reply.Ready))) {
+		!hmac.Equal([]byte(reply.MAC), []byte(nodeEgressProbeResponseMACWithMode(domainMode, request, reply.Ready))) {
 		return false, ErrNodeEgressUnavailable
 	}
 	return reply.Ready, nil
@@ -788,9 +843,17 @@ func probeNodeEgress(ctx context.Context, client *http.Client, request nodeEgres
 // HandleNodeEgressProbe is isolated from public API/session middleware. A relay
 // receiver must not advertise readiness until business transport is installed.
 func HandleNodeEgressProbe(w http.ResponseWriter, r *http.Request) {
+	handleNodeEgressProbeWithMode(w, r, "", false)
+}
+
+func handleNodeEgressProbeWithMode(w http.ResponseWriter, r *http.Request, expectedOrigin string, domainMode bool) {
+	handleNodeEgressProbeWithIdentity(w, r, expectedOrigin, domainMode, common.GetNodeIdentity().Name, common.StartTime)
+}
+
+func handleNodeEgressProbeWithIdentity(w http.ResponseWriter, r *http.Request, expectedOrigin string, domainMode bool, localNodeName string, localStartTime int64) {
 	w.Header().Set("Cache-Control", "no-store")
 	defer r.Body.Close()
-	if !nodeEgressInternalRequest(r) {
+	if !nodeEgressInternalRequestForOrigin(r, expectedOrigin) {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -805,11 +868,27 @@ func HandleNodeEgressProbe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	local := configuredNodeEgress()
 	now := common.GetTimestamp()
-	if local == nil || len(nodeEgressSigningKey()) == 0 || request.Version != NodeEgressProtocolVersion || request.Action != "probe" || request.Target != common.GetNodeIdentity().Name ||
-		request.StartedAt != common.StartTime || request.Origin != local.RelayURL || request.Source == "" || len(request.Source) > 128 || request.SourceStartedAt <= 0 || len(request.Nonce) < 20 || len(request.Nonce) > 64 ||
-		request.Timestamp < now-60 || request.Timestamp > now+60 || !nodeEgressPeerMatches(r, request.Source) || !hmac.Equal([]byte(request.MAC), []byte(request.signature())) || !common.RedisEnabled || common.RDB == nil {
+	localReady := false
+	localOrigin := expectedOrigin
+	secretReady := false
+	if domainMode {
+		localDomain := NodeRelayDomain(localNodeName)
+		secret := NodeRelayDomainSecret()
+		secretReady = len(secret) >= 32
+		clear(secret)
+		localReady = localDomain != "" && localDomain == expectedOrigin && secretReady && common.RedisEnabled && common.RDB != nil
+	} else {
+		local := configuredNodeEgress()
+		secretReady = len(nodeEgressSigningKey()) != 0
+		if local != nil {
+			localOrigin = local.RelayURL
+			localReady = local.Ready
+		}
+	}
+	if localOrigin == "" || !secretReady || request.Version != NodeEgressProtocolVersion || request.Action != "probe" || request.Target != localNodeName ||
+		request.StartedAt != localStartTime || request.Origin != localOrigin || request.Source == "" || len(request.Source) > 128 || request.SourceStartedAt <= 0 || len(request.Nonce) < 20 || len(request.Nonce) > 64 ||
+		request.Timestamp < now-60 || request.Timestamp > now+60 || !nodeEgressPeerMatches(r, request.Source) || !hmac.Equal([]byte(request.MAC), []byte(request.signatureWithMode(domainMode))) || !common.RedisEnabled || common.RDB == nil {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -827,8 +906,8 @@ func HandleNodeEgressProbe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	reply := nodeEgressProbeResponse{Version: NodeEgressProtocolVersion, Node: request.Target, StartedAt: common.StartTime, Ready: local.Ready,
-		MAC: nodeEgressProbeResponseMAC(request, local.Ready)}
+	reply := nodeEgressProbeResponse{Version: NodeEgressProtocolVersion, Node: request.Target, StartedAt: localStartTime, Ready: localReady,
+		MAC: nodeEgressProbeResponseMACWithMode(domainMode, request, localReady)}
 	encoded, err := common.Marshal(reply)
 	if err != nil {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
@@ -1113,15 +1192,33 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		closeBody = false // The original transport owns an asynchronously written body.
 		return next.RoundTrip(req)
 	}
-	if len(nodeEgressSigningKey()) == 0 || !common.RedisEnabled || common.RDB == nil {
+	domainSecret := NodeRelayDomainSecret()
+	domainSecretReady := len(domainSecret) >= 32
+	clear(domainSecret)
+	if (len(nodeEgressSigningKey()) == 0 && !domainSecretReady) || !common.RedisEnabled || common.RDB == nil {
 		return nil, nodeEgressError()
 	}
 	if _, err = nodeEgressUpstreamURL(decision, req.Method, req.URL.String(), req.Host); err != nil {
 		return nil, nodeEgressError()
 	}
-	var candidates []*model.SystemInstance
+	type egressCandidate struct {
+		instance   *model.SystemInstance
+		origin     string
+		domainMode bool
+	}
+	var candidates []egressCandidate
 	for name, instance := range decision.allowed {
 		if name == sourceName || !nodeEgressInstanceApplied(instance, decision.revision, decision.channelRevision) {
+			continue
+		}
+		if domain := NodeRelayDomain(name); domain != "" && domainSecretReady {
+			domainInfo := &SystemInstanceEgressInfo{RelayURL: domain, Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
+			if NodeEgressProbeState(instance, domainInfo, now).Eligible {
+				candidates = append(candidates, egressCandidate{instance: instance, origin: domain, domainMode: true})
+				continue
+			}
+		}
+		if len(nodeEgressSigningKey()) == 0 {
 			continue
 		}
 		var info SystemInstanceInfo
@@ -1130,7 +1227,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		}
 		origin, err := NodeRelayOrigin(info.Egress.RelayURL)
 		if err == nil && origin == info.Egress.RelayURL && NodeEgressProbeState(instance, info.Egress, now).Eligible {
-			candidates = append(candidates, instance)
+			candidates = append(candidates, egressCandidate{instance: instance, origin: info.Egress.RelayURL, domainMode: false})
 		}
 	}
 	if len(candidates) == 0 {
@@ -1166,14 +1263,10 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		}
 		target := candidates[index.Int64()]
 		candidates = slices.Delete(candidates, int(index.Int64()), int(index.Int64())+1)
-		var info SystemInstanceInfo
-		if common.UnmarshalJsonStr(target.Info, &info) != nil || info.Egress == nil {
-			return nil, nodeEgressError()
-		}
-		control.Target, control.StartedAt, control.Origin = target.NodeName, target.StartedAt, info.Egress.RelayURL
+		control.Target, control.StartedAt, control.Origin = target.instance.NodeName, target.instance.StartedAt, target.origin
 		control.Timestamp, control.Nonce = common.GetTimestamp(), rand.Text()
-		control.MAC = control.signature()
-		response, err := sendNodeEgress(req, control, transport.settings)
+		control.MAC = control.signatureWithMode(target.domainMode)
+		response, err := sendNodeEgressWithMode(req, control, transport.settings, target.domainMode)
 		if err == nil {
 			return response, nil
 		}
@@ -1362,6 +1455,10 @@ type nodeEgressWireBody struct {
 }
 
 func sendNodeEgress(original *http.Request, control nodeEgressRelayRequest, settings dto.ChannelSettings) (*http.Response, error) {
+	return sendNodeEgressWithMode(original, control, settings, false)
+}
+
+func sendNodeEgressWithMode(original *http.Request, control nodeEgressRelayRequest, settings dto.ChannelSettings, domainMode bool) (*http.Response, error) {
 	encoded, err := common.Marshal(control)
 	if err != nil || len(encoded) > nodeEgressControlLimit {
 		return nil, ErrNodeEgressUnavailable
@@ -1383,7 +1480,12 @@ func sendNodeEgress(original *http.Request, control nodeEgressRelayRequest, sett
 	}
 	req.ContentLength, req.GetBody = int64(4+len(encoded))+control.BodySize, nil
 	req.Header.Set("Content-Type", nodeEgressContentType)
-	client, err := nodeEgressHTTPClientFactory(control.Target, control.Origin)
+	var client *http.Client
+	if domainMode {
+		client, err = newNodeDomainClient(control.Target, control.Origin)
+	} else {
+		client, err = nodeEgressHTTPClientFactory(control.Target, control.Origin)
+	}
 	if err != nil {
 		_ = wire.Close()
 		return nil, ErrNodeEgressUnavailable
@@ -1417,7 +1519,7 @@ func sendNodeEgress(original *http.Request, control nodeEgressRelayRequest, sett
 	} else {
 		err = ErrNodeEgressUnavailable
 	}
-	if err != nil || response.StatusCode != http.StatusOK || common.Unmarshal(metadata, &reply) != nil || len(reply.MAC) != sha256.Size*2 || !hmac.Equal([]byte(reply.MAC), []byte(reply.signature(control))) {
+	if err != nil || response.StatusCode != http.StatusOK || common.Unmarshal(metadata, &reply) != nil || len(reply.MAC) != sha256.Size*2 || !hmac.Equal([]byte(reply.MAC), []byte(reply.signatureWithMode(domainMode, control))) {
 		_ = response.Body.Close()
 		return nil, ErrNodeEgressUnavailable
 	}
@@ -1443,7 +1545,15 @@ func sendNodeEgress(original *http.Request, control nodeEgressRelayRequest, sett
 }
 
 func nodeEgressInternalRequest(r *http.Request) bool {
-	origin, err := NodeRelayOrigin(os.Getenv("NODE_RELAY_URL"))
+	return nodeEgressInternalRequestForOrigin(r, "")
+}
+
+func nodeEgressInternalRequestForOrigin(r *http.Request, expectedOrigin string) bool {
+	rawOrigin := expectedOrigin
+	if rawOrigin == "" {
+		rawOrigin = os.Getenv("NODE_RELAY_URL")
+	}
+	origin, err := NodeRelayOrigin(rawOrigin)
 	if err != nil {
 		return false
 	}
@@ -1462,17 +1572,25 @@ func nodeEgressPeerMatches(r *http.Request, expected string) bool {
 // HandleNodeEgressRelay is a local sender only: it never enters channel
 // distribution, authorization, concurrency, retry, accounting or usage handlers.
 func HandleNodeEgressRelay(w http.ResponseWriter, r *http.Request) {
-	if !nodeEgressInternalRequest(r) {
+	handleNodeEgressRelayWithMode(w, r, "", false)
+}
+
+func handleNodeEgressRelayWithMode(w http.ResponseWriter, r *http.Request, expectedOrigin string, domainMode bool) {
+	handleNodeEgressRelayWithIdentity(w, r, expectedOrigin, domainMode, common.GetNodeIdentity().Name, common.StartTime)
+}
+
+func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, expectedOrigin string, domainMode bool, localNodeName string, localStartTime int64) {
+	if !nodeEgressInternalRequestForOrigin(r, expectedOrigin) {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	if r.Header.Get("Content-Type") != nodeEgressContentType {
-		HandleNodeEgressProbe(w, r)
+		handleNodeEgressProbeWithIdentity(w, r, expectedOrigin, domainMode, localNodeName, localStartTime)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	defer r.Body.Close()
-	if !nodeEgressInternalRequest(r) {
+	if !nodeEgressInternalRequestForOrigin(r, expectedOrigin) {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -1493,13 +1611,27 @@ func HandleNodeEgressRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	canonical, err := common.Marshal(control)
-	local := configuredNodeEgress()
 	now := common.GetTimestamp()
-	if err != nil || !bytes.Equal(encoded, canonical) || local == nil || !local.Ready || control.Version != NodeEgressProtocolVersion || control.Action != "relay" || control.Hop != 1 ||
+	localOrigin := expectedOrigin
+	localReady := false
+	if domainMode {
+		localDomain := NodeRelayDomain(localNodeName)
+		secret := NodeRelayDomainSecret()
+		secretReady := len(secret) >= 32
+		clear(secret)
+		localReady = localDomain != "" && localDomain == expectedOrigin && secretReady && common.RedisEnabled && common.RDB != nil
+	} else {
+		local := configuredNodeEgress()
+		if local != nil {
+			localOrigin = local.RelayURL
+			localReady = local.Ready
+		}
+	}
+	if err != nil || !bytes.Equal(encoded, canonical) || !localReady || localOrigin == "" || control.Version != NodeEgressProtocolVersion || control.Action != "relay" || control.Hop != 1 ||
 		!nodeEgressPeerMatches(r, control.Source) ||
-		control.Target != common.GetNodeIdentity().Name || control.Source == control.Target || control.StartedAt != common.StartTime || control.SourceStartedAt <= 0 || control.Origin != local.RelayURL ||
+		control.Target != localNodeName || control.Source == control.Target || control.StartedAt != localStartTime || control.SourceStartedAt <= 0 || control.Origin != localOrigin ||
 		control.Source == "" || len(control.Source) > 128 || len(control.Nonce) < 20 || len(control.Nonce) > 64 || control.Timestamp < now-60 || control.Timestamp > now+60 ||
-		control.BodySize < 0 || control.BodySize > nodeEgressRequestLimit() || len(control.MAC) != sha256.Size*2 || !hmac.Equal([]byte(control.MAC), []byte(control.signature())) {
+		control.BodySize < 0 || control.BodySize > nodeEgressRequestLimit() || len(control.MAC) != sha256.Size*2 || !hmac.Equal([]byte(control.MAC), []byte(control.signatureWithMode(domainMode))) {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -1510,7 +1642,7 @@ func HandleNodeEgressRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	source := nodeEgressInstance(snapshot, control.Source, now)
 	target := nodeEgressInstance(snapshot, control.Target, now)
-	if !nodeEgressSnapshotFresh(snapshot, now) || source == nil || target == nil || source.StartedAt != control.SourceStartedAt || target.StartedAt != common.StartTime ||
+	if !nodeEgressSnapshotFresh(snapshot, now) || source == nil || target == nil || source.StartedAt != control.SourceStartedAt || target.StartedAt != localStartTime ||
 		!nodeEgressInstanceApplied(source, control.Revision, control.ChannelRevision) || !nodeEgressLocalApplied(control.Revision) || !nodeEgressLocalChannelsApplied(control.ChannelRevision) {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
@@ -1593,7 +1725,7 @@ func HandleNodeEgressRelay(w http.ResponseWriter, r *http.Request) {
 			failure = "first_byte_timeout"
 		}
 		reply := nodeEgressRelayResponse{Failure: failure}
-		reply.MAC = reply.signature(control)
+		reply.MAC = reply.signatureWithMode(domainMode, control)
 		metadata, _ := common.Marshal(reply)
 		w.Header().Set(nodeEgressReplyHeader, base64.RawURLEncoding.EncodeToString(metadata))
 		w.WriteHeader(http.StatusOK)
@@ -1606,7 +1738,7 @@ func HandleNodeEgressRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply := nodeEgressRelayResponse{Status: response.StatusCode, Headers: responseHeaders, ContentLength: response.ContentLength, Proto: response.Proto}
-	reply.MAC = reply.signature(control)
+	reply.MAC = reply.signatureWithMode(domainMode, control)
 	metadata, err := common.Marshal(reply)
 	if err != nil || len(metadata) > nodeEgressControlLimit {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)

@@ -16,6 +16,7 @@ import (
 	clickhouseclient "github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
+	applogger "github.com/QuantumNous/new-api/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -34,8 +35,8 @@ const (
 	requestContentLeaseSeconds  = 300
 	requestContentRecoveryGrace = 300
 	requestContentCleanupBatch  = 100
-	requestContentWriteTimeout  = 2 * time.Second
-	requestContentReadTimeout   = 5 * time.Second
+	requestContentWriteTimeout  = 10 * time.Second
+	requestContentReadTimeout   = 15 * time.Second
 
 	requestContentCompressionEnv    = "REQUEST_CONTENT_LOG_COMPRESSION_ENABLED"
 	requestContentCompressionPrefix = "newapi-request-content:gzip:v1:"
@@ -254,6 +255,9 @@ func requestContentStore(db *gorm.DB, ctx context.Context) *gorm.DB {
 }
 
 func requestContentSameStore() bool {
+	if DB == nil || LOG_DB == nil {
+		return false
+	}
 	if DB == LOG_DB {
 		return true
 	}
@@ -470,13 +474,33 @@ func readyRequestContentProtection(tx *gorm.DB, locked *LogRequestContentProtect
 	return tx.Model(locked).Updates(updates).Error
 }
 
+type requestContentFallbackFailureStage string
+
+const (
+	requestContentFailureValidation        requestContentFallbackFailureStage = "validate_request"
+	requestContentFailureReserve           requestContentFallbackFailureStage = "reserve_write_pending"
+	requestContentFailureLockWrite         requestContentFallbackFailureStage = "lock_write_protection"
+	requestContentFailureMarkWrite         requestContentFallbackFailureStage = "mark_write_pending"
+	requestContentFailureVerifyOperation   requestContentFallbackFailureStage = "verify_write_operation"
+	requestContentFailureWriteRemoteDetail requestContentFallbackFailureStage = "write_remote_detail"
+	requestContentFailureMarkLink          requestContentFallbackFailureStage = "mark_link_pending"
+	requestContentFailureLockAndLink       requestContentFallbackFailureStage = "lock_and_link"
+	requestContentFailureAcquireProtection requestContentFallbackFailureStage = "acquire_protection"
+	requestContentFailureEnsureDetail      requestContentFallbackFailureStage = "ensure_detail"
+	requestContentFailureReadyProtection   requestContentFallbackFailureStage = "ready_protection"
+	requestContentFailureQueueRaw          requestContentFallbackFailureStage = "queue_raw_pending"
+	requestContentFailureContext           requestContentFallbackFailureStage = "check_context"
+	requestContentFailureWriteTaskOrLog    requestContentFallbackFailureStage = "write_task_or_log"
+)
+
 // writeProtectedRequestContent calls link once under the protection lock. A
 // same-store payload and link commit together. On a separate store a failed or
 // uncertain operation leaves its previous committed pending marker intact.
 // Only a failure before link is attempted can fall back to an ordinary insert.
-func writeProtectedRequestContent(ctx context.Context, snapshot *common.RequestContentSnapshot, task *Task, link func(primary, logs *gorm.DB) error) (attempted bool, err error) {
-	if DB == nil || LOG_DB == nil || !ValidLogRequestContentRef(snapshot.Ref) || snapshot.RequestID == "" || snapshot.UserID <= 0 {
-		return false, errRequestContentStorage
+func writeProtectedRequestContent(ctx context.Context, snapshot *common.RequestContentSnapshot, task *Task, link func(primary, logs *gorm.DB) error) (attempted bool, stage requestContentFallbackFailureStage, err error) {
+	stage = requestContentFailureValidation
+	if DB == nil || LOG_DB == nil || snapshot == nil || !ValidLogRequestContentRef(snapshot.Ref) || snapshot.RequestID == "" || snapshot.UserID <= 0 {
+		return false, stage, errRequestContentStorage
 	}
 	baseContext := ctx
 	ctx, cancel := context.WithTimeout(ctx, requestContentWriteTimeout)
@@ -486,34 +510,43 @@ func writeProtectedRequestContent(ctx context.Context, snapshot *common.RequestC
 	sameStore := requestContentSameStore()
 	var pending *LogRequestContentProtection
 	if !sameStore {
+		stage = requestContentFailureReserve
 		if err := primary.Transaction(func(tx *gorm.DB) error {
+			stage = requestContentFailureLockWrite
 			var err error
 			pending, err = lockRequestContentForWrite(tx, snapshot)
 			if err != nil {
 				return err
 			}
+			stage = requestContentFailureMarkWrite
 			return markRequestContentPending(tx, pending, requestContentPhaseWritePending)
 		}); err != nil {
-			return false, err
+			return false, stage, err
 		}
 		if task == nil {
 			// Persist the distinction between an uncertain payload write (no log
 			// could reference it yet) and an uncertain external log insert.
+			stage = requestContentFailureVerifyOperation
 			if err := primary.Transaction(func(tx *gorm.DB) error {
 				locked, err := lockRequestContentProtection(tx, snapshot.Ref)
-				if err != nil || !sameRequestContentOperation(locked, pending) {
+				if err != nil {
+					return err
+				}
+				if !sameRequestContentOperation(locked, pending) {
 					return errRequestContentPending
 				}
+				stage = requestContentFailureWriteRemoteDetail
 				if err := ensureRequestContentDetail(requestContentStore(LOG_DB, ctx), snapshot); err != nil {
 					return err
 				}
+				stage = requestContentFailureMarkLink
 				if err := markRequestContentPending(tx, locked, requestContentPhaseLinkPending); err != nil {
 					return err
 				}
 				pending = locked
 				return nil
 			}); err != nil {
-				return false, err
+				return false, stage, err
 			}
 		}
 	}
@@ -522,11 +555,13 @@ func writeProtectedRequestContent(ctx context.Context, snapshot *common.RequestC
 		// commit. They still use the original caller context.
 		primary = requestContentStore(DB, baseContext)
 	}
+	stage = requestContentFailureLockAndLink
 	err = primary.Transaction(func(tx *gorm.DB) error {
 		work := tx.WithContext(ctx)
 		var locked *LogRequestContentProtection
 		var err error
 		logs := work
+		stage = requestContentFailureAcquireProtection
 		if sameStore {
 			locked, err = lockRequestContentForWrite(work, snapshot)
 		} else {
@@ -544,16 +579,19 @@ func writeProtectedRequestContent(ctx context.Context, snapshot *common.RequestC
 			return errRequestContentPending
 		}
 		if sameStore || task != nil {
+			stage = requestContentFailureEnsureDetail
 			if err := ensureRequestContentDetail(logs, snapshot); err != nil {
 				return err
 			}
 		}
 		// Ready is invisible until the transaction commits, after link. Put all
 		// coordination work before the authoritative task insert.
+		stage = requestContentFailureReadyProtection
 		if err := readyRequestContentProtection(work, locked, task, writer); err != nil {
 			return err
 		}
 		if snapshot.Raw != nil {
+			stage = requestContentFailureQueueRaw
 			raw := snapshot.Raw
 			now, err := requestContentDBTimeTx(work)
 			if err != nil {
@@ -568,9 +606,11 @@ func writeProtectedRequestContent(ctx context.Context, snapshot *common.RequestC
 			}
 		}
 		if err := ctx.Err(); err != nil {
+			stage = requestContentFailureContext
 			return err
 		}
 		attempted = true
+		stage = requestContentFailureWriteTaskOrLog
 		return link(tx, logs)
 	})
 	if err == nil && writer != nil {
@@ -585,7 +625,35 @@ func writeProtectedRequestContent(ctx context.Context, snapshot *common.RequestC
 			Update("phase", requestContentPhaseWritePending).Error
 		resetCancel()
 	}
-	return attempted, err
+	return attempted, stage, err
+}
+
+func requestContentWriteErrorKind(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "context_canceled"
+	case errors.Is(err, errRequestContentPending):
+		return "operation_pending"
+	case errors.Is(err, errRequestContentStorage), errors.Is(err, errRequestContentNoStore):
+		return "storage_error"
+	default:
+		return "sql_error"
+	}
+}
+
+// logRequestContentWriteFailure emits only server-owned metadata. In particular,
+// never format err or use ctx here: both can carry SQL values or request IDs.
+func logRequestContentWriteFailure(snapshot *common.RequestContentSnapshot, sameStore bool, stage requestContentFallbackFailureStage, err error) {
+	ref := "invalid"
+	if snapshot != nil && ValidLogRequestContentRef(snapshot.Ref) {
+		ref = snapshot.Ref
+	}
+	applogger.LogError(context.Background(), common.LogText(
+		"request content protected write failed: ref=%s same_store=%t stage=%s error=%s",
+		ref, sameStore, stage, requestContentWriteErrorKind(err),
+	))
 }
 
 // WithLogRequestDetail appends a log using a separate detail row when possible.
@@ -596,12 +664,14 @@ func WithLogRequestDetail(ctx context.Context, snapshot *common.RequestContentSn
 	}
 	var detailErr error
 	if requestContentShouldExist(snapshot) {
-		attempted, err := writeProtectedRequestContent(ctx, snapshot, nil, func(_, logs *gorm.DB) error {
+		sameStore := requestContentSameStore()
+		attempted, stage, err := writeProtectedRequestContent(ctx, snapshot, nil, func(_, logs *gorm.DB) error {
 			return writeLog(logs, nil)
 		})
 		if attempted || err == nil {
 			return err
 		}
+		logRequestContentWriteFailure(snapshot, sameStore, stage, err)
 		detailErr = errRequestContentStorage
 	}
 	fallbackCtx, cancel := context.WithTimeout(ctx, requestContentWriteTimeout)
@@ -675,7 +745,7 @@ func InsertTaskWithSubmissionCharge(ctx context.Context, task *Task, snapshot *c
 	if requestContentShouldExist(snapshot) {
 		if task.UserId == snapshot.UserID && task.TaskID != "" {
 			provenance.Ref = snapshot.Ref
-			attempted, err := writeProtectedRequestContent(ctx, snapshot, task, func(primary, _ *gorm.DB) error {
+			attempted, _, err := writeProtectedRequestContent(ctx, snapshot, task, func(primary, _ *gorm.DB) error {
 				return insert(primary)
 			})
 			if attempted || err == nil {

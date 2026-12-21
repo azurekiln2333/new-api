@@ -159,7 +159,14 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	if resp != nil {
 		httpResp = resp.(*http.Response)
-		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
+		contentType := httpResp.Header.Get("Content-Type")
+		// Some compatible servers ignore stream=true. Consume their single
+		// JSON response on this attempt, without sending another request.
+		if httpResp.StatusCode == http.StatusOK && common.IsSiteReview(c) && strings.HasPrefix(contentType, "application/json") && info.GetFinalRequestRelayFormat() == types.RelayFormatOpenAI {
+			info.IsStream = false
+		} else {
+			info.IsStream = info.IsStream || strings.HasPrefix(contentType, "text/event-stream")
+		}
 		if httpResp.StatusCode != http.StatusOK {
 			// Keep the upstream Retry-After with the attempt so the relay loop can
 			// hold the channel busy for exactly that long.
@@ -176,6 +183,15 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		// reset status code 重置状态码
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 		return newApiErr
+	}
+
+	if call := common.SiteReviewFrom(c); call != nil && info.IsStream && info.StreamStatus != nil {
+		outcome := info.StreamStatus.OutcomeSnapshot()
+		terminalMissing := outcome.ExpectsTerminal && outcome.Response == relaycommon.ResponseOutcomeUnknown
+		failed := outcome.Response != relaycommon.ResponseOutcomeUnknown && outcome.Response != relaycommon.ResponseOutcomeCompleted
+		if outcome.HasErrors || !info.StreamStatus.IsNormalEnd() || terminalMissing || failed {
+			call.SetFailure("invalid_verdict")
+		}
 	}
 
 	var containAudioTokens = usage.(*dto.Usage).CompletionTokenDetails.AudioTokens > 0 || usage.(*dto.Usage).PromptTokensDetails.AudioTokens > 0
