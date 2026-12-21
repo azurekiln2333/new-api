@@ -222,7 +222,7 @@ export function ApiInfoPanel() {
       ref={visibility.ref}
       role='region'
       aria-label={t('API Info')}
-      className='@container/api-info min-w-0'
+      className='@container/api-info h-full min-w-0'
     >
       <PanelWrapper
         title={
@@ -238,9 +238,10 @@ export function ApiInfoPanel() {
         empty={!list.length}
         emptyMessage={t('No API routes configured')}
         height='h-72'
+        className='flex h-full flex-col'
         contentClassName='p-0 sm:p-0'
       >
-        <ScrollArea className='h-72'>
+        <ScrollArea className='h-72 min-h-0 grow'>
           <div className='grid grid-cols-1 items-start gap-2.5 p-3 @xl/api-info:grid-cols-2 @4xl/api-info:grid-cols-3'>
             {groups.map((group) => (
               <ApiInfoItemComponent
