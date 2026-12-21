@@ -88,7 +88,7 @@ const manyKeys: KeyStatus[] = Array.from({ length: 10 }, (_, index) => {
   return { index, status, scope_mode: 'all' as const }
 })
 
-function DialogHarness() {
+function DialogHarness({ target }: { target?: Channel }) {
   const [router] = useState(() =>
     createRouter({
       routeTree: createRootRoute(),
@@ -99,19 +99,32 @@ function DialogHarness() {
     <QueryClientProvider client={client}>
       <RouterContextProvider router={router}>
         <ChannelsProvider>
-          <OpenWithRow />
+          <OpenWithRow channel={target} />
         </ChannelsProvider>
       </RouterContextProvider>
     </QueryClientProvider>
   )
 }
 
-function OpenWithRow() {
+let rerenderDialog: (target: Channel) => void = () => {}
+
+function OpenWithRow(props: { channel?: Channel }) {
   const { setCurrentRow } = useChannels()
   useEffect(() => {
-    setCurrentRow(channel)
-  }, [setCurrentRow])
+    setCurrentRow(props.channel ?? channel)
+  }, [props.channel, setCurrentRow])
   return <MultiKeyManageDialog open onOpenChange={() => {}} />
+}
+
+const singleKeyChannel: Channel = {
+  ...channel,
+  id: 8,
+  channel_info: {
+    is_multi_key: false,
+    multi_key_size: 0,
+    multi_key_polling_index: 0,
+    multi_key_mode: 'random',
+  },
 }
 
 beforeEach(() => {
@@ -124,32 +137,41 @@ beforeEach(() => {
       user: { id: 1, username: 'root', role: ROLE.SUPER_ADMIN },
     },
   })
-  vi.spyOn(api, 'post').mockImplementation(async (url) => {
-    if (url === '/api/channel/multi_key/manage') {
-      return {
-        data: {
-          success: true,
-          data: {
-            keys: manyKeys,
-            total: 40,
-            page: 1,
-            page_size: 10,
-            total_pages: 4,
-            enabled_count: 38,
-            manual_disabled_count: 1,
-            auto_disabled_count: 1,
-          },
-        },
-      }
-    }
-    return { data: { success: true } }
-  })
-  render(
+  vi.spyOn(api, 'post').mockImplementation(handlePost)
+  const rendered = render(
     <I18nextProvider i18n={i18n}>
       <DialogHarness />
     </I18nextProvider>
   )
+  rerenderDialog = (target: Channel) => {
+    rendered.rerender(
+      <I18nextProvider i18n={i18n}>
+        <DialogHarness target={target} />
+      </I18nextProvider>
+    )
+  }
 })
+
+async function handlePost(url: string) {
+  if (url === '/api/channel/multi_key/manage') {
+    return {
+      data: {
+        success: true,
+        data: {
+          keys: manyKeys,
+          total: 40,
+          page: 1,
+          page_size: 10,
+          total_pages: 4,
+          enabled_count: 38,
+          manual_disabled_count: 1,
+          auto_disabled_count: 1,
+        },
+      },
+    }
+  }
+  return { data: { success: true } }
+}
 
 afterEach(() => {
   cleanup()
@@ -191,6 +213,20 @@ test('statistics, toolbar and pagination stay outside the scrolling key list', a
     screen.getByRole('button', { name: 'Refresh' })
   )
   expect(keyList).not.toContainElement(screen.getByText('Page 1 of 4'))
+})
+
+test('the toolbar offers exactly one refresh control', async () => {
+  await findKeyList()
+  const dialog = within(screen.getByRole('dialog'))
+
+  expect(dialog.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1)
+  expect(
+    dialog.queryByRole('button', { name: 'Refresh concurrency' })
+  ).not.toBeInTheDocument()
+  expect(dialog.getByRole('button', { name: 'Refresh' })).toHaveAttribute(
+    'aria-busy',
+    'false'
+  )
 })
 
 test('R35 displays Key ID, Name and Key first, preserves the other columns and keeps Status immediately before pinned Actions', async () => {
@@ -284,7 +320,17 @@ test('opening the models editor keeps it outside the scrolling key list', async 
   const editableKeys = manyKeys.map((key, index) =>
     index === 0 ? { ...key, id: '1001', rev: 2 } : key
   )
+  // The single toolbar refresh runs the concurrency reconciliation for an
+  // operator; the dialog's registered projection reloads the Key list.
   vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/channel/concurrency/refresh') {
+      return {
+        data: {
+          success: true,
+          data: { expired_owners: 0, retired_boot_owners: 0 },
+        },
+      }
+    }
     if (url === '/api/channel/multi_key/manage') {
       return {
         data: {
@@ -325,6 +371,14 @@ test('the Edit Key dialog widens to a readable desktop width and never overflows
   await findKeyList()
   const user = userEvent.setup()
   vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/channel/concurrency/refresh') {
+      return {
+        data: {
+          success: true,
+          data: { expired_owners: 0, retired_boot_owners: 0 },
+        },
+      }
+    }
     if (url === '/api/channel/multi_key/manage') {
       return {
         data: {
@@ -361,4 +415,76 @@ test('the Edit Key dialog widens to a readable desktop width and never overflows
   const scroller = editor.querySelector(':scope > div.overscroll-contain')
   expect(scroller).not.toBeNull()
   expect(scroller).toHaveClass('overflow-x-hidden')
+})
+
+test('clicking the single toolbar refresh reconciles concurrency and reloads the Key list', async () => {
+  await findKeyList()
+  const user = userEvent.setup()
+  const posted: string[] = []
+  vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+    posted.push(url)
+    if (url === '/api/channel/concurrency/refresh') {
+      return {
+        data: {
+          success: true,
+          data: { expired_owners: 0, retired_boot_owners: 0 },
+        },
+      }
+    }
+    const request = body as { action: string }
+    expect(request.action).toBe('get_key_status')
+    const calls = posted.filter((called) => called === url).length
+    return {
+      data: {
+        success: true,
+        data: {
+          keys: [
+            {
+              id: '701',
+              index: 0,
+              rev: 1,
+              status: 1,
+              name: calls === 1 ? 'Before refresh' : 'After refresh',
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 10,
+          total_pages: 1,
+          enabled_count: 1,
+          manual_disabled_count: 0,
+          auto_disabled_count: 0,
+        },
+      },
+    }
+  })
+
+  const dialog = within(screen.getByRole('dialog'))
+  const refresh = dialog.getByRole('button', { name: 'Refresh' })
+  expect(dialog.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1)
+  expect(refresh).toHaveAttribute('aria-busy', 'false')
+  await user.click(refresh)
+  await waitFor(() =>
+    expect(posted).toContain('/api/channel/concurrency/refresh')
+  )
+  await waitFor(() =>
+    expect(
+      posted.filter((called) => called === '/api/channel/multi_key/manage')
+    ).toHaveLength(1)
+  )
+  expect(refresh).toBeEnabled()
+  expect(refresh).toHaveAttribute('aria-busy', 'false')
+})
+
+test('a single-Key dialog also exposes only the merged refresh control', async () => {
+  await findKeyList()
+  rerenderDialog(singleKeyChannel)
+
+  const dialog = within(await screen.findByRole('alertdialog'))
+  const refresh = await dialog.findByRole('button', { name: 'Refresh' })
+  expect(dialog.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1)
+  expect(
+    dialog.queryByRole('button', { name: 'Refresh concurrency' })
+  ).not.toBeInTheDocument()
+  expect(refresh).toBeEnabled()
 })
