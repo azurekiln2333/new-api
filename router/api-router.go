@@ -481,6 +481,19 @@ func SetApiRouter(router *gin.Engine) {
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/prehash/admit", authz.AuditRead, controller.AdmitSecurityAuditPrehash)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodDelete, "/prehash/:hash", authz.AuditRead, controller.DeleteSecurityAuditPrehash)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/prehash/clear", authz.AuditRead, controller.ClearSecurityAuditPrehash)
+		// Ops backup and restore console. Root-only browser actions declared as
+		// session routes so a scoped PAT cannot reach any of them; every mutation
+		// validates a fresh root proof bound to the exact archive id or day value.
+		// The archive body is never returned by a JSON route.
+		opsBackupRoute := apiRouter.Group("/ops-backup", middleware.DisableCache(), middleware.RootAuth())
+		handleSessionPermissionRoute(opsBackupRoute, http.MethodGet, "/", authz.AuditRead, controller.ListOpsBackups)
+		handleSessionPermissionRoute(opsBackupRoute, http.MethodPost, "/", authz.AuditRead, controller.CreateOpsBackup)
+		handleSessionPermissionRoute(opsBackupRoute, http.MethodGet, "/:id", authz.AuditRead, controller.GetOpsBackup)
+		handleSessionPermissionRoute(opsBackupRoute, http.MethodPost, "/:id/download", authz.AuditRead, controller.DownloadOpsBackup)
+		handleSessionPermissionRoute(opsBackupRoute, http.MethodPost, "/:id/restore", authz.AuditRead, controller.RestoreOpsBackup)
+		handleSessionPermissionRoute(opsBackupRoute, http.MethodDelete, "/:id", authz.AuditRead, controller.DeleteOpsBackup)
+		handleSessionPermissionRoute(opsBackupRoute, http.MethodPost, "/cleanup", authz.AuditRead, controller.CleanupOpsBackups)
+		handleSessionPermissionRoute(opsBackupRoute, http.MethodPut, "/retention", authz.AuditRead, controller.UpdateOpsBackupRetention)
 		logRoute := apiRouter.Group("/log")
 		logAdminRoute := logRoute.Group("", middleware.AdminAuth())
 		handlePermissionRoute(logAdminRoute.Group("", middleware.DisableCache()), http.MethodGet, "/errors", authz.LogRead, controller.GetRequestErrorMonitorGroups)

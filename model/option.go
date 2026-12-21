@@ -34,10 +34,18 @@ func IsAuditRetentionOptionKey(key string) bool {
 	return strings.EqualFold(key, operation_setting.AuditRetentionDaysOptionKey)
 }
 
+// IsOpsBackupRetentionOptionKey reports whether key is the proof-protected
+// ops backup archive retention setting. It is reserved for its dedicated
+// proof-checked writer and never accepted by generic settings APIs, including
+// spellings that the database collation would treat as equal.
+func IsOpsBackupRetentionOptionKey(key string) bool {
+	return strings.EqualFold(key, operation_setting.OpsBackupRetentionDaysOptionKey)
+}
+
 // ValidateOrdinaryOptionKey prevents generic settings APIs from bypassing
 // options that require a dedicated authorization flow.
 func ValidateOrdinaryOptionKey(key string) error {
-	if IsAuditRetentionOptionKey(key) {
+	if IsAuditRetentionOptionKey(key) || IsOpsBackupRetentionOptionKey(key) {
 		return common.NewMessage("This setting must be saved through its dedicated settings API")
 	}
 	return nil
@@ -661,6 +669,17 @@ func UpdateAuditRetentionOptions(ctx context.Context, options []Option, audit Au
 	return updateOptionsBatch(ctx, options, audit, true)
 }
 
+// UpdateOpsBackupRetentionOptions is the only ordinary-option transaction
+// allowed to write the proof-protected ops backup retention key. The
+// controller consumes the exact retention proof before calling this entry
+// point, and the audit draft carries that same operation's outcome.
+func UpdateOpsBackupRetentionOptions(ctx context.Context, options []Option, audit AuditEventDraft) error {
+	if len(options) != 1 || options[0].Key != operation_setting.OpsBackupRetentionDaysOptionKey {
+		return &OptionUpdateError{Key: operation_setting.OpsBackupRetentionDaysOptionKey, Err: common.NewMessage("Invalid parameters")}
+	}
+	return updateOptionsBatch(ctx, options, audit, true)
+}
+
 func updateOptionsBatch(ctx context.Context, options []Option, audit AuditEventDraft, allowAuditRetention bool) error {
 	if len(options) == 0 {
 		return nil
@@ -668,7 +687,7 @@ func updateOptionsBatch(ctx context.Context, options []Option, audit AuditEventD
 	values := make(map[string]string, len(options))
 	for _, option := range options {
 		if err := ValidateOrdinaryOptionKey(option.Key); err != nil &&
-			!(allowAuditRetention && option.Key == operation_setting.AuditRetentionDaysOptionKey) {
+			!(allowAuditRetention && (option.Key == operation_setting.AuditRetentionDaysOptionKey || option.Key == operation_setting.OpsBackupRetentionDaysOptionKey)) {
 			return &OptionUpdateError{Key: option.Key, Err: err}
 		}
 		if option.Key == "" || IsPasskeyDomainOption(option.Key) || IsModelPricingOption(option.Key) || IsRequestPolicyOption(option.Key) || IsRelayApiSwitchOption(option.Key) {

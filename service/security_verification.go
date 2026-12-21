@@ -75,6 +75,15 @@ const (
 	// VerificationScopePrehashAdmit adds one operator-confirmed message, with the
 	// digest bound into the proof.
 	VerificationScopePrehashAdmit = "audit.prehash.admit"
+	// Ops backup maintenance is a root-only browser action. Download and
+	// restore carry separate scopes so a proof minted for one is never
+	// accepted by the other; every scope binds the exact archive id or the
+	// retention day value (or the resolved create retention).
+	VerificationScopeOpsBackupCreate    = "ops.backup.create"
+	VerificationScopeOpsBackupDownload  = "ops.backup.download"
+	VerificationScopeOpsBackupRestore   = "ops.backup.restore"
+	VerificationScopeOpsBackupDelete    = "ops.backup.delete"
+	VerificationScopeOpsBackupRetention = "ops.backup.retention"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -185,6 +194,35 @@ type AuditRetentionContext struct {
 type AuditEvidenceContext struct {
 	RequestID string `json:"request_id"`
 }
+
+// OpsBackupArchiveContext binds a backup archive action to the exact archive id
+// the proof may affect, so a proof for one archive cannot be replayed against
+// another. Create binds the retention day value the server will actually use
+// after applying its default, so a proof confirmed for one retention cannot
+// create a backup with another.
+type OpsBackupArchiveContext struct {
+	BackupID string `json:"backup_id"`
+}
+
+type OpsBackupCreateContext struct {
+	RetentionDays int `json:"retention_days"`
+}
+
+// OpsBackupRetentionContext binds the retention change to the exact day value.
+type OpsBackupRetentionContext struct {
+	RetentionDays int `json:"retention_days"`
+}
+
+// OpsBackupDeleteContext binds a delete or the expired-cleanup action to its
+// target: an archive id or the fixed cleanup marker.
+type OpsBackupDeleteContext struct {
+	BackupID string `json:"backup_id"`
+}
+
+// OpsBackupCleanupProofID is the proof context id of the expired-cleanup
+// action. It has the archive-id shape and never names an existing record, so
+// no proof for a real archive can authorize a cleanup.
+const OpsBackupCleanupProofID = "cleanup-all"
 
 // AccessTokenGenerateContext binds a creation proof to the exact grant. Scopes
 // are compared as a sorted, de-duplicated set.
@@ -525,6 +563,40 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = AuditRetentionContext{RetentionDays: days}
+	case VerificationScopeOpsBackupCreate:
+		var context OpsBackupCreateContext
+		if len(fields) != 1 || fields["retention_days"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if context.RetentionDays < 0 || context.RetentionDays > model.OpsBackupRetentionMaxDays {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeOpsBackupDownload, VerificationScopeOpsBackupRestore:
+		var context OpsBackupArchiveContext
+		if len(fields) != 1 || fields["backup_id"] == nil || common.Unmarshal(operation.Context, &context) != nil || !model.ValidOpsBackupID(context.BackupID) {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeOpsBackupDelete:
+		var context OpsBackupArchiveContext
+		if len(fields) != 1 || fields["backup_id"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		// An archive id or the fixed cleanup marker names the delete target.
+		if !model.ValidOpsBackupID(context.BackupID) && context.BackupID != OpsBackupCleanupProofID {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = OpsBackupDeleteContext{BackupID: context.BackupID}
+	case VerificationScopeOpsBackupRetention:
+		var context OpsBackupRetentionContext
+		if len(fields) != 1 || fields["retention_days"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if context.RetentionDays < 0 || context.RetentionDays > model.OpsBackupRetentionMaxDays {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
 	case VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
 		VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable:
@@ -603,7 +675,8 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
 		VerificationScopeAuditSegmentStart,
 		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
-		VerificationScopeAdminUserRole, VerificationScopeNodeUpdate:
+		VerificationScopeAdminUserRole, VerificationScopeNodeUpdate,
+		VerificationScopeOpsBackupCreate, VerificationScopeOpsBackupDownload, VerificationScopeOpsBackupRestore, VerificationScopeOpsBackupDelete, VerificationScopeOpsBackupRetention:
 		if state.Role != common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -697,7 +770,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
 				VerificationScopeAuditSegmentStart,
 				VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
-				VerificationScopeAdminUserRole:
+				VerificationScopeAdminUserRole,
+				VerificationScopeOpsBackupCreate, VerificationScopeOpsBackupDownload, VerificationScopeOpsBackupRestore, VerificationScopeOpsBackupDelete, VerificationScopeOpsBackupRetention:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

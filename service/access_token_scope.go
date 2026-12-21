@@ -277,11 +277,18 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeInstanceDNSTest:     "",
 	VerificationScopeInstanceDNSRotation: "",
 	// Node updates restart production containers: browser-only, root-only.
-	VerificationScopeNodeUpdate:          "",
-	VerificationScopeAuditClear:          "",
-	VerificationScopeAuditSegmentStart:   "",
-	VerificationScopeAuditExport:         "",
-	VerificationScopeAuditRetention:      "",
+	VerificationScopeNodeUpdate:        "",
+	VerificationScopeAuditClear:        "",
+	VerificationScopeAuditSegmentStart: "",
+	VerificationScopeAuditExport:       "",
+	VerificationScopeAuditRetention:    "",
+	// Ops backup maintenance is root-only and browser-session only: no
+	// personal access token may obtain its proof.
+	VerificationScopeOpsBackupCreate:     "",
+	VerificationScopeOpsBackupDownload:   "",
+	VerificationScopeOpsBackupRestore:    "",
+	VerificationScopeOpsBackupDelete:     "",
+	VerificationScopeOpsBackupRetention:  "",
 	VerificationScopeAuditEvidenceDelete: "",
 	VerificationScopeAuditUnban:          "",
 	VerificationScopePrehashDelete:       "",

@@ -1816,6 +1816,14 @@ func FlushLogRequestRawWriter(ctx context.Context) error {
 	}
 }
 
+// RequestRawWriterClosed reports whether the raw request writer has been shut
+// down and cannot accept new raw bodies in this process.
+func RequestRawWriterClosed() bool {
+	requestRawWriter.Lock()
+	defer requestRawWriter.Unlock()
+	return requestRawWriter.closing
+}
+
 // ShutdownLogRequestRawWriter drains accepted leases before database handles
 // close. Enqueueers racing shutdown are rejected through the durable marker.
 func ShutdownLogRequestRawWriter(ctx context.Context) error {

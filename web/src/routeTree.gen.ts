@@ -29,6 +29,7 @@ import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
 import { Route as AuthenticatedOpsMonitorRouteImport } from './routes/_authenticated/ops-monitor'
+import { Route as AuthenticatedOpsBackupRouteImport } from './routes/_authenticated/ops-backup'
 import { Route as AuthenticatedSecurityAuditRouteImport } from './routes/_authenticated/security-audit'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
@@ -182,6 +183,11 @@ const AuthenticatedChat2linkRoute = AuthenticatedChat2linkRouteImport.update({
 const AuthenticatedOpsMonitorRoute = AuthenticatedOpsMonitorRouteImport.update({
   id: '/ops-monitor',
   path: '/ops-monitor',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedOpsBackupRoute = AuthenticatedOpsBackupRouteImport.update({
+  id: '/ops-backup',
+  path: '/ops-backup',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedSecurityAuditRoute =
@@ -531,6 +537,7 @@ export interface FileRoutesByFullPath {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/ops-monitor': typeof AuthenticatedOpsMonitorRoute
+  '/ops-backup': typeof AuthenticatedOpsBackupRoute
   '/security-audit': typeof AuthenticatedSecurityAuditRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
@@ -606,6 +613,7 @@ export interface FileRoutesByTo {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/ops-monitor': typeof AuthenticatedOpsMonitorRoute
+  '/ops-backup': typeof AuthenticatedOpsBackupRoute
   '/security-audit': typeof AuthenticatedSecurityAuditRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
@@ -685,6 +693,7 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
   '/_authenticated/ops-monitor': typeof AuthenticatedOpsMonitorRoute
+  '/_authenticated/ops-backup': typeof AuthenticatedOpsBackupRoute
   '/_authenticated/security-audit': typeof AuthenticatedSecurityAuditRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
@@ -763,6 +772,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/ops-monitor'
+    | '/ops-backup'
     | '/security-audit'
     | '/oauth/$provider'
     | '/about/'
@@ -838,6 +848,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/ops-monitor'
+    | '/ops-backup'
     | '/security-audit'
     | '/oauth/$provider'
     | '/about'
@@ -916,6 +927,7 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/_authenticated/chat2link'
     | '/_authenticated/ops-monitor'
+    | '/_authenticated/ops-backup'
     | '/_authenticated/security-audit'
     | '/oauth/$provider'
     | '/about/'
@@ -1133,6 +1145,13 @@ declare module '@tanstack/react-router' {
       path: '/ops-monitor'
       fullPath: '/ops-monitor'
       preLoaderRoute: typeof AuthenticatedOpsMonitorRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/ops-backup': {
+      id: '/_authenticated/ops-backup'
+      path: '/ops-backup'
+      fullPath: '/ops-backup'
+      preLoaderRoute: typeof AuthenticatedOpsBackupRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/security-audit': {
@@ -1623,6 +1642,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemSettingsRouteRoute: typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   AuthenticatedChat2linkRoute: typeof AuthenticatedChat2linkRoute
   AuthenticatedOpsMonitorRoute: typeof AuthenticatedOpsMonitorRoute
+  AuthenticatedOpsBackupRoute: typeof AuthenticatedOpsBackupRoute
   AuthenticatedSecurityAuditRoute: typeof AuthenticatedSecurityAuditRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
   AuthenticatedDashboardSectionRoute: typeof AuthenticatedDashboardSectionRoute
@@ -1661,6 +1681,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedSystemSettingsRouteRouteWithChildren,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,
   AuthenticatedOpsMonitorRoute: AuthenticatedOpsMonitorRoute,
+  AuthenticatedOpsBackupRoute: AuthenticatedOpsBackupRoute,
   AuthenticatedSecurityAuditRoute: AuthenticatedSecurityAuditRoute,
   AuthenticatedChatChatIdRoute: AuthenticatedChatChatIdRoute,
   AuthenticatedDashboardSectionRoute: AuthenticatedDashboardSectionRoute,

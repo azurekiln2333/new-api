@@ -616,6 +616,13 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   // Logs
   'log.clear': 'Cleared historical logs',
   'log.cleanup_start': 'Log cleanup task started.',
+  // Ops backup and restore
+  'ops.backup.create': 'Created backup {{backup_id}}',
+  'ops.backup.download': 'Downloaded backup {{backup_id}}',
+  'ops.backup.restore': 'Restored backup {{backup_id}}',
+  'ops.backup.delete': 'Deleted backup {{backup_id}}',
+  'ops.backup.cleanup': 'Cleaned up {{removed_count}} expired backups',
+  'ops.backup.retention': 'Updated backup retention to {{retention_days}} days',
   // Generic middleware fallback
   generic: '{{method}} {{route}}',
 }

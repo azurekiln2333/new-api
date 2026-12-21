@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   Activity,
+  Archive,
   Box,
   ClipboardList,
   CreditCard,
@@ -299,6 +300,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                   title: t('Proxies'),
                   url: '/proxies',
                   icon: ServerCog,
+                },
+                {
+                  title: t('Backup & Restore'),
+                  url: '/ops-backup',
+                  icon: Archive,
                 },
               ]
             : []),
