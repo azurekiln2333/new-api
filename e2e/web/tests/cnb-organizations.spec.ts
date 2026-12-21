@@ -64,15 +64,58 @@ for (const width of [1440, 375]) {
 
       try {
         await page.goto('/accounts')
-        await page.getByRole('tab', { name: 'CNB Organizations', exact: true }).click()
-        const card = page.getByRole('article', {
-          name: `${org} CNB organization`,
+        // CNB organizations are ordinary credentials rows; there is no
+        // dedicated CNB tab any more.
+        await expect(page.getByRole('tab')).toHaveCount(0)
+        const row = page.getByRole(width >= 640 ? 'row' : 'group', {
+          name: `Details #${accountId}: ${org}`,
         })
-        await expect(card).toBeVisible()
-        await expect(card.getByText('••••••••', { exact: true })).toHaveCount(0)
-        await expect(card).not.toContainText('synthetic-workspace-api-key')
+        await expect(row).toBeVisible()
+        await expect(row).toContainText('CNB')
+        await expect(row).toContainText('Unknown')
+        await expect(row).not.toContainText('synthetic-workspace-api-key')
 
-        await card.getByRole('button', { name: 'Rotate registration token', exact: true }).click()
+        // Every row action is the same icon-only control with an accessible
+        // name; no row mixes text buttons with glyphs.
+        for (const name of [
+          'Edit',
+          'Manage',
+          'Change group',
+          'Edit tags',
+          'Pin',
+          'Hide',
+          'Delete',
+        ]) {
+          const action = row.getByRole('button', { name, exact: true })
+          await expect(action).toBeVisible()
+          await expect(action).toHaveAttribute('aria-label', name)
+          await expect(action).toHaveText('')
+        }
+        await expect(
+          row.getByRole('button', { name: 'Test', exact: true })
+        ).toHaveCount(0)
+
+        await row.getByText(org, { exact: true }).click()
+        const details = page.getByRole('dialog', {
+          name: 'Account details',
+          exact: true,
+        })
+        await expect(details).toBeVisible()
+        const organization = details.getByRole('region', {
+          name: 'CNB organization',
+          exact: true,
+        })
+        await expect(organization).toBeVisible()
+        await expect(organization).not.toContainText(
+          'synthetic-workspace-api-key'
+        )
+
+        await organization
+          .getByRole('button', {
+            name: 'Rotate registration token',
+            exact: true,
+          })
+          .click()
         const confirmation = page.getByRole('alertdialog', {
           name: 'Rotate registration token',
           exact: true,

@@ -6263,6 +6263,118 @@ for (const [locale, translations] of Object.entries(
   Object.assign(newKeys[locale], translations)
 }
 
+const cnbCreateTranslations = {
+  en: {
+    'CNB API key': 'CNB API key',
+    'CNB token': 'CNB token',
+    'Generate registration token': 'Generate registration token',
+    'Invalid organization name': 'Invalid organization name',
+    'Invalid repository': 'Invalid repository',
+    'Leave the CNB API key empty to keep the saved value':
+      'Leave the CNB API key empty to keep the saved value',
+    Organization: 'Organization',
+    'Organization name is required': 'Organization name is required',
+    'CNB organizations always connect with an API Key':
+      'CNB organizations always connect with an API Key',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.',
+  },
+  zh: {
+    'CNB API key': 'CNB API 密钥',
+    'CNB token': 'CNB 令牌',
+    'Generate registration token': '生成注册令牌',
+    'Invalid organization name': '组织名称无效',
+    'Invalid repository': '仓库名称无效',
+    'Leave the CNB API key empty to keep the saved value':
+      '留空则保留已保存的 CNB API 密钥',
+    Organization: '组织',
+    'Organization name is required': '请填写组织名称',
+    'CNB organizations always connect with an API Key':
+      'CNB 组织固定使用 API 密钥连接',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      '选填：工作区将携带 X-Reg-Token 请求头调用 POST /api/account/cnb/register 完成自注册。',
+  },
+  'zh-TW': {
+    'CNB API key': 'CNB API 金鑰',
+    'CNB token': 'CNB 權杖',
+    'Generate registration token': '產生註冊權杖',
+    'Invalid organization name': '組織名稱無效',
+    'Invalid repository': '存放庫名稱無效',
+    'Leave the CNB API key empty to keep the saved value':
+      '留空則保留已儲存的 CNB API 金鑰',
+    Organization: '組織',
+    'Organization name is required': '請填寫組織名稱',
+    'CNB organizations always connect with an API Key':
+      'CNB 組織固定使用 API 金鑰連線',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      '選填：工作區將攜帶 X-Reg-Token 標頭呼叫 POST /api/account/cnb/register 完成自動註冊。',
+  },
+  fr: {
+    'CNB API key': 'Clé API CNB',
+    'CNB token': 'Jeton CNB',
+    'Generate registration token': 'Générer un jeton d’inscription',
+    'Invalid organization name': 'Nom d’organisation invalide',
+    'Invalid repository': 'Dépôt invalide',
+    'Leave the CNB API key empty to keep the saved value':
+      'Laissez la clé API CNB vide pour conserver la valeur enregistrée',
+    Organization: 'Organisation',
+    'Organization name is required': 'Le nom de l’organisation est obligatoire',
+    'CNB organizations always connect with an API Key':
+      'Les organisations CNB se connectent toujours avec une clé API',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      'Facultatif : l’espace de travail s’enregistre via POST /api/account/cnb/register avec l’en-tête X-Reg-Token.',
+  },
+  ja: {
+    'CNB API key': 'CNB API キー',
+    'CNB token': 'CNB トークン',
+    'Generate registration token': '登録トークンを生成',
+    'Invalid organization name': '組織名が無効です',
+    'Invalid repository': 'リポジトリが無効です',
+    'Leave the CNB API key empty to keep the saved value':
+      '保存済みの値を維持するには CNB API キーを空のままにしてください',
+    Organization: '組織',
+    'Organization name is required': '組織名は必須です',
+    'CNB organizations always connect with an API Key':
+      'CNB 組織は常に API キーで接続します',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      '任意：ワークスペースは X-Reg-Token ヘッダーを付けて POST /api/account/cnb/register に自動登録します。',
+  },
+  ru: {
+    'CNB API key': 'API-ключ CNB',
+    'CNB token': 'Токен CNB',
+    'Generate registration token': 'Сгенерировать токен регистрации',
+    'Invalid organization name': 'Некорректное имя организации',
+    'Invalid repository': 'Некорректный репозиторий',
+    'Leave the CNB API key empty to keep the saved value':
+      'Оставьте API-ключ CNB пустым, чтобы сохранить текущее значение',
+    Organization: 'Организация',
+    'Organization name is required': 'Укажите название организации',
+    'CNB organizations always connect with an API Key':
+      'Организации CNB всегда подключаются по API-ключу',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      'Необязательно: рабочая среда сама регистрируется через POST /api/account/cnb/register с заголовком X-Reg-Token.',
+  },
+  vi: {
+    'CNB API key': 'Khóa API CNB',
+    'CNB token': 'Token CNB',
+    'Generate registration token': 'Tạo token đăng ký',
+    'Invalid organization name': 'Tên tổ chức không hợp lệ',
+    'Invalid repository': 'Kho lưu trữ không hợp lệ',
+    'Leave the CNB API key empty to keep the saved value':
+      'Để trống khóa API CNB để giữ nguyên giá trị đã lưu',
+    Organization: 'Tổ chức',
+    'Organization name is required': 'Tên tổ chức là bắt buộc',
+    'CNB organizations always connect with an API Key':
+      'Tổ chức CNB luôn kết nối bằng API Key',
+    'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.':
+      'Tùy chọn: workspace tự đăng ký tại POST /api/account/cnb/register với header X-Reg-Token.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(cnbCreateTranslations)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys
@@ -6280,6 +6392,9 @@ async function main() {
   if (process.env.OVERVIEW_SUMMARY_ONLY === '1') {
     translationsToApply = overviewSummaryTranslations
   }
+  if (process.env.CNB_CREATE_ONLY === '1') {
+    translationsToApply = cnbCreateTranslations
+  }
 
   for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
@@ -6291,6 +6406,7 @@ async function main() {
     process.env.CHANNEL_429_AVOID_ONLY === '1' ||
     process.env.OVERVIEW_SUMMARY_ONLY === '1' ||
     process.env.MODEL_KEY_GLOBAL_ONLY === '1' ||
+    process.env.CNB_CREATE_ONLY === '1' ||
     keyManagerR35Only
       ? []
       : retiredWordingKeys) {
