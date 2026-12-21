@@ -1,5 +1,17 @@
 import type { ColumnDef } from '@tanstack/react-table'
-import { EyeOff, Pin, PinOff, Tags } from 'lucide-react'
+import {
+  Eye,
+  EyeOff,
+  FlaskConical,
+  Layers,
+  Pencil,
+  Pin,
+  PinOff,
+  Tags,
+  Trash2,
+  Wrench,
+} from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { TruncatedCell } from '@/components/data-table'
@@ -15,11 +27,53 @@ import {
 } from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
+import { cnbStatusPresentation } from '../cnb-presentation'
 import type { Account, UnifiedAccountRow } from '../types'
 import { formatPlatformLabel, platformIconKey } from './account-platform'
 import { AccountUsageCell } from './account-usage-cell'
 import { CpaRowUsageCell } from './cpa-row-usage-cell'
+
+/**
+ * Icon-only row action. Every row control is the same 32px square with an
+ * accurate accessible name, so a row never mixes text buttons with icons.
+ */
+function renderRowAction(props: {
+  label: string
+  icon: ReactNode
+  pressed?: boolean
+  destructive?: boolean
+  onSelect: () => void
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type='button'
+            size='icon'
+            variant='ghost'
+            className={cn(
+              'text-muted-foreground',
+              props.destructive &&
+                'hover:bg-destructive/10 hover:text-destructive focus-visible:text-destructive'
+            )}
+            aria-label={props.label}
+            aria-pressed={props.pressed}
+            onClick={(event) => {
+              event.stopPropagation()
+              props.onSelect()
+            }}
+          >
+            {props.icon}
+          </Button>
+        }
+      />
+      <TooltipContent>{props.label}</TooltipContent>
+    </Tooltip>
+  )
+}
 
 export function useAccountsColumns(props: {
   sourceRevisionMap: Map<number, string>
@@ -27,6 +81,8 @@ export function useAccountsColumns(props: {
   onEdit: (account: Account) => void
   onDelete: (account: Account) => void
   onTest: (account: Account) => void
+  /** Opens the CNB organization management dialog for a CNB account row. */
+  onManageCnb?: (account: Account) => void
   onManageCpaSource: (sourceId: number) => void
   onCpaSourceStop: (sourceId: number, code: string) => void
   onTogglePin: (row: UnifiedAccountRow) => void
@@ -211,6 +267,20 @@ export function useAccountsColumns(props: {
       meta: { mobileBadge: true },
       cell: ({ row }) => {
         if (row.original.kind === 'native') {
+          if (row.original.cnb) {
+            const presentation = cnbStatusPresentation(
+              row.original.cnb.status,
+              row.original.cnb.enabled,
+              row.original.cnb.conflict === true
+            )
+            return (
+              <StatusBadge
+                label={t(presentation.label)}
+                variant={presentation.variant}
+                copyable={false}
+              />
+            )
+          }
           const status = row.original.account.status
           let variant: 'success' | 'danger' | 'neutral' = 'neutral'
           if (status === 'active') variant = 'success'
@@ -320,157 +390,85 @@ export function useAccountsColumns(props: {
     {
       id: 'actions',
       header: t('Actions'),
-      size: 225,
+      size: 260,
       meta: { pinned: 'right' },
       cell: ({ row }) => {
-        const pinned = Boolean(row.original.pinned)
-        const hidden = Boolean(row.original.hidden)
+        const original = row.original
+        const pinned = Boolean(original.pinned)
+        const hidden = Boolean(original.hidden)
         const metadataActions = (
           <>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size='sm'
-                    variant='ghost'
-                    className='px-1.5'
-                    aria-label={pinned ? t('Unpin') : t('Pin')}
-                    aria-pressed={pinned}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      props.onTogglePin(row.original)
-                    }}
-                  >
-                    {pinned ? (
-                      <PinOff className='size-4' aria-hidden />
-                    ) : (
-                      <Pin className='size-4' aria-hidden />
-                    )}
-                  </Button>
-                }
-              />
-              <TooltipContent>{pinned ? t('Unpin') : t('Pin')}</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size='sm'
-                    variant='ghost'
-                    className='px-1.5'
-                    aria-label={hidden ? t('Restore') : t('Hide')}
-                    aria-pressed={hidden}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      props.onToggleHidden(row.original)
-                    }}
-                  >
-                    {hidden ? (
-                      <EyeOff className='size-4' aria-hidden />
-                    ) : (
-                      <EyeOff className='size-4 opacity-60' aria-hidden />
-                    )}
-                  </Button>
-                }
-              />
-              <TooltipContent>
-                {hidden ? t('Restore') : t('Hide')}
-              </TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size='sm'
-                    variant='ghost'
-                    className='px-1.5'
-                    aria-label={t('Change group')}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      props.onEditGroup(row.original)
-                    }}
-                  >
-                    <span className='text-xs font-semibold' aria-hidden>
-                      #
-                    </span>
-                  </Button>
-                }
-              />
-              <TooltipContent>{t('Change group')}</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size='sm'
-                    variant='ghost'
-                    className='px-1.5'
-                    aria-label={t('Edit tags')}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      props.onEditTags(row.original)
-                    }}
-                  >
-                    <Tags className='size-4' aria-hidden />
-                  </Button>
-                }
-              />
-              <TooltipContent>{t('Edit tags')}</TooltipContent>
-            </Tooltip>
+            {renderRowAction({
+              label: t('Change group'),
+              icon: <Layers className='size-4' aria-hidden />,
+              onSelect: () => props.onEditGroup(original),
+            })}
+            {renderRowAction({
+              label: t('Edit tags'),
+              icon: <Tags className='size-4' aria-hidden />,
+              onSelect: () => props.onEditTags(original),
+            })}
+            {renderRowAction({
+              label: pinned ? t('Unpin') : t('Pin'),
+              pressed: pinned,
+              icon: pinned ? (
+                <PinOff className='size-4' aria-hidden />
+              ) : (
+                <Pin className='size-4' aria-hidden />
+              ),
+              onSelect: () => props.onTogglePin(original),
+            })}
+            {renderRowAction({
+              label: hidden ? t('Restore') : t('Hide'),
+              pressed: hidden,
+              icon: hidden ? (
+                <Eye className='size-4' aria-hidden />
+              ) : (
+                <EyeOff className='size-4 opacity-60' aria-hidden />
+              ),
+              onSelect: () => props.onToggleHidden(original),
+            })}
           </>
         )
-        if (row.original.kind === 'cpa') {
-          const sourceId = row.original.sourceId
+        if (original.kind === 'cpa') {
+          const sourceId = original.sourceId
           return (
-            <div className='flex flex-wrap gap-1'>
+            <div className='flex min-w-0 flex-wrap items-center justify-end gap-0.5'>
+              {renderRowAction({
+                label: t('Manage source'),
+                icon: <Wrench className='size-4' aria-hidden />,
+                onSelect: () => props.onManageCpaSource(sourceId),
+              })}
               {metadataActions}
-              <Button
-                size='sm'
-                variant='ghost'
-                onClick={(event) => {
-                  event.stopPropagation()
-                  props.onManageCpaSource(sourceId)
-                }}
-              >
-                {t('Manage source')}
-              </Button>
             </div>
           )
         }
-        const account = row.original.account
+        const account = original.account
         return (
-          <div className='flex flex-wrap gap-1'>
-            <Button
-              size='sm'
-              variant='ghost'
-              onClick={(event) => {
-                event.stopPropagation()
-                props.onEdit(account)
-              }}
-            >
-              {t('Edit')}
-            </Button>
-            <Button
-              size='sm'
-              variant='ghost'
-              onClick={(event) => {
-                event.stopPropagation()
-                props.onTest(account)
-              }}
-            >
-              {t('Test')}
-            </Button>
-            <Button
-              size='sm'
-              variant='ghost'
-              onClick={(event) => {
-                event.stopPropagation()
-                props.onDelete(account)
-              }}
-            >
-              {t('Delete')}
-            </Button>
+          <div className='flex min-w-0 flex-wrap items-center justify-end gap-0.5'>
+            {renderRowAction({
+              label: t('Edit'),
+              icon: <Pencil className='size-4' aria-hidden />,
+              onSelect: () => props.onEdit(account),
+            })}
+            {original.cnb && props.onManageCnb
+              ? renderRowAction({
+                  label: t('Manage'),
+                  icon: <Wrench className='size-4' aria-hidden />,
+                  onSelect: () => props.onManageCnb?.(account),
+                })
+              : renderRowAction({
+                  label: t('Test'),
+                  icon: <FlaskConical className='size-4' aria-hidden />,
+                  onSelect: () => props.onTest(account),
+                })}
             {metadataActions}
+            {renderRowAction({
+              label: t('Delete'),
+              destructive: true,
+              icon: <Trash2 className='size-4' aria-hidden />,
+              onSelect: () => props.onDelete(account),
+            })}
           </div>
         )
       },

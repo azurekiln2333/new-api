@@ -104,32 +104,46 @@ func parseEgressEndpointID(c *gin.Context) (int, bool) {
 
 func egressRuntimeByNode(instances []*model.SystemInstance, now int64) map[string]egressRuntime {
 	result := make(map[string]egressRuntime, len(instances))
+	localNodeName := common.GetNodeIdentity().Name
 	for _, instance := range instances {
 		if instance == nil {
 			continue
 		}
 		runtime := egressRuntime{Reason: "unknown"}
 		runtime.Online = instance.LastSeenAt > 0 && now >= instance.LastSeenAt && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
-		var info service.SystemInstanceInfo
-		if instance.Info != "" && common.UnmarshalJsonStr(instance.Info, &info) == nil && info.Egress != nil {
-			origin, err := service.NodeRelayOrigin(info.Egress.RelayURL)
-			if err == nil {
-				runtime.RelayURL = origin
-				if info.Egress.Ready && info.Egress.ProtocolVersion == service.NodeEgressProtocolVersion {
-					observation := service.NodeEgressProbeState(instance, info.Egress, now)
-					runtime.Eligible, runtime.Reason = observation.Eligible, observation.Reason
-					runtime.LatencyMs, runtime.CheckedAt = observation.LatencyMs, observation.CheckedAt
+		domainOrigin := service.NodeRelayDomain(instance.NodeName)
+		if domainOrigin != "" {
+			runtime.RelayURL = domainOrigin
+			domainInfo := &service.SystemInstanceEgressInfo{RelayURL: domainOrigin, Ready: true, ProtocolVersion: service.NodeEgressProtocolVersion}
+			observation := service.NodeEgressProbeState(instance, domainInfo, now)
+			runtime.Eligible, runtime.Reason = observation.Eligible, observation.Reason
+			runtime.LatencyMs, runtime.CheckedAt = observation.LatencyMs, observation.CheckedAt
+		} else {
+			var info service.SystemInstanceInfo
+			if instance.Info != "" && common.UnmarshalJsonStr(instance.Info, &info) == nil && info.Egress != nil {
+				origin, err := service.NodeRelayOrigin(info.Egress.RelayURL)
+				if err == nil {
+					runtime.RelayURL = origin
+					if info.Egress.Ready && info.Egress.ProtocolVersion == service.NodeEgressProtocolVersion {
+						observation := service.NodeEgressProbeState(instance, info.Egress, now)
+						runtime.Eligible, runtime.Reason = observation.Eligible, observation.Reason
+						runtime.LatencyMs, runtime.CheckedAt = observation.LatencyMs, observation.CheckedAt
+					} else {
+						runtime.Reason = "unhealthy"
+					}
 				} else {
 					runtime.Reason = "unhealthy"
 				}
-			} else {
-				runtime.Reason = "unhealthy"
 			}
 		}
 		if !runtime.Online {
 			runtime.Eligible, runtime.Reason = false, "stale"
 		} else if runtime.RelayURL == "" {
-			runtime.Eligible, runtime.Reason = false, "missing_relay_url"
+			if instance.NodeName == localNodeName && service.IsLocalNodeSelfEligible(instances, localNodeName, now) {
+				runtime.Eligible, runtime.Reason = true, ""
+			} else {
+				runtime.Eligible, runtime.Reason = false, "missing_relay_url"
+			}
 		}
 		result[instance.NodeName] = runtime
 	}
@@ -370,9 +384,14 @@ func TestEgressEndpoint(c *gin.Context) {
 				continue
 			}
 			var info service.SystemInstanceInfo
-			if common.UnmarshalJsonStr(instance.Info, &info) == nil {
-				observation = service.ProbeNodeEgress(c.Request.Context(), instance, info.Egress)
+			_ = common.UnmarshalJsonStr(instance.Info, &info)
+			if service.NodeRelayDomain(instance.NodeName) == "" && (info.Egress == nil || info.Egress.RelayURL == "") {
+				if localObs, ok := service.LocalEgressSelfProbe(instances, instance); ok {
+					observation = localObs
+					break
+				}
 			}
+			observation = service.ProbeNodeEgress(c.Request.Context(), instance, info.Egress)
 			break
 		}
 	}

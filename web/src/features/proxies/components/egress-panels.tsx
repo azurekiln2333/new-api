@@ -19,9 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
@@ -33,8 +36,13 @@ import {
   EgressIdError,
   proofIds,
   testEgressEndpoint,
+  updateEgressEndpointDomain,
 } from '../egress-api'
 import { useProxySession } from '../hooks/use-proxy-session'
+import {
+  clusterEndpointDomain,
+  validateClusterDomain,
+} from '../lib/proxy-display'
 import {
   egressUnavailableReasonLabel,
   refetchCatalog,
@@ -70,6 +78,9 @@ export function EgressManagement() {
     status: 'idle',
   })
   const [testing, setTesting] = useState<string | null>(null)
+  const [editingDomain, setEditingDomain] = useState<EgressEndpoint | null>(
+    null
+  )
   const [notice, setNotice] = useState<string | null>(null)
   // Follow-up after a reload finishes: the dialog waiting on `onConflict`.
   const conflictRefreshSeq = useRef(0)
@@ -141,9 +152,14 @@ export function EgressManagement() {
           authorized.request.signal
         )
         if (!session.isCurrent()) return
-        setNotice(
-          result.eligible ? t('Endpoint reachable') : t('Endpoint unavailable')
-        )
+        let message: string
+        if (result.eligible) message = t('Endpoint reachable')
+        else if (result.unavailable_reason) {
+          message = t('Test failed: {{reason}}', {
+            reason: egressUnavailableReasonLabel(result.unavailable_reason, t),
+          })
+        } else message = t('Endpoint unavailable')
+        setNotice(message)
         refresh()
       } finally {
         authorized.request.finish()
@@ -175,7 +191,19 @@ export function EgressManagement() {
         onRetry={() => void catalog.refetch()}
         testingId={testing}
         onTest={(endpoint) => void runEndpointTest(endpoint)}
+        onEditDomain={(endpoint) => setEditingDomain(endpoint)}
       />
+      {editingDomain && (
+        <EgressDomainDialog
+          endpoint={editingDomain}
+          onClose={() => setEditingDomain(null)}
+          onSaved={() => {
+            setEditingDomain(null)
+            setNotice(t('Domain saved'))
+            refresh()
+          }}
+        />
+      )}
       <div className='flex min-h-0 flex-1 flex-col'>
         <div className='flex shrink-0 items-center justify-between gap-2'>
           <p className='text-sm font-medium'>{t('Region groups')}</p>
@@ -310,6 +338,108 @@ function endpointKindLabel(kind: string, t: (key: string) => string) {
   }
 }
 
+/** Edits the relay domain of one cluster node endpoint. */
+export function EgressDomainDialog(props: {
+  endpoint: EgressEndpoint
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const { t } = useTranslation()
+  const session = useProxySession()
+  const [value, setValue] = useState(clusterEndpointDomain(props.endpoint))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submit = async () => {
+    if (busy) return
+    const checked = validateClusterDomain(value)
+    if (!checked.ok) {
+      setError(t(checked.error || 'Invalid domain'))
+      return
+    }
+    setError('')
+    setBusy(true)
+    try {
+      const authorized = await session.authorize(
+        EGRESS_PROOF_ACTIONS.updateDomain,
+        proofIds([props.endpoint.id])
+      )
+      if (!authorized) return
+      try {
+        await updateEgressEndpointDomain(
+          props.endpoint.id,
+          checked.domain,
+          authorized.proof,
+          authorized.request.signal
+        )
+        if (session.isCurrent()) props.onSaved()
+      } finally {
+        authorized.request.finish()
+      }
+    } catch (caught: unknown) {
+      if (session.isCurrent()) {
+        setError(
+          caught instanceof EgressIdError
+            ? t('Egress ID exceeds the safe integer range')
+            : getServerErrorMessage(caught, t('Failed to save the domain'))
+        )
+      }
+    } finally {
+      if (session.isCurrent()) setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) props.onClose()
+      }}
+      title={t('Edit domain {{name}}', {
+        name: props.endpoint.source_key || props.endpoint.id,
+      })}
+      contentClassName='sm:max-w-md'
+    >
+      <form
+        className='space-y-4'
+        onSubmit={(event) => {
+          event.preventDefault()
+          void submit()
+        }}
+      >
+        <div className='space-y-2'>
+          <Label htmlFor='egress-domain'>{t('Domain')}</Label>
+          <Input
+            id='egress-domain'
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            placeholder='hk-1.example.com'
+            maxLength={253}
+            disabled={busy}
+            aria-invalid={error ? true : undefined}
+          />
+        </div>
+        {error && (
+          <p role='alert' className='text-destructive text-sm'>
+            {error}
+          </p>
+        )}
+        <div className='flex flex-wrap justify-end gap-2'>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={busy}
+            onClick={props.onClose}
+          >
+            {t('Cancel')}
+          </Button>
+          <Button type='submit' disabled={busy}>
+            {t(busy ? 'Saving...' : 'Save domain')}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
 /** Region groups list; data is supplied by EgressManagement's catalog hook. */
 export function EgressGroupsPanel(props: {
   groups: EgressGroup[]
@@ -428,6 +558,7 @@ export function EgressEndpointsPanel(props: {
   onRetry: () => void
   testingId?: string | null
   onTest?: (endpoint: EgressEndpoint) => void
+  onEditDomain?: (endpoint: EgressEndpoint) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -483,7 +614,7 @@ export function EgressEndpointsPanel(props: {
               <th className='p-2 font-medium'>{t('Region')}</th>
               <th className='p-2 font-medium'>{t('Latency')}</th>
               <th className='p-2 font-medium'>{t('Region groups')}</th>
-              {props.onTest && (
+              {(props.onTest || props.onEditDomain) && (
                 <th className='p-2 font-medium'>{t('Actions')}</th>
               )}
             </tr>
@@ -523,8 +654,8 @@ export function EgressEndpointsPanel(props: {
                     ? endpoint.group_ids.map((id) => `#${id}`).join(', ')
                     : '-'}
                 </td>
-                {props.onTest && (
-                  <td className='p-2'>
+                {(props.onTest || props.onEditDomain) && (
+                  <td className='flex flex-wrap items-center gap-1 p-2'>
                     <Button
                       size='sm'
                       variant='outline'
@@ -538,6 +669,22 @@ export function EgressEndpointsPanel(props: {
                     >
                       {t('Test')}
                     </Button>
+                    {props.onEditDomain && (
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        disabled={
+                          endpoint.kind !== 'cluster_node' ||
+                          props.testingId === endpoint.id
+                        }
+                        aria-label={t('Edit domain {{name}}', {
+                          name: endpoint.source_key || endpoint.id,
+                        })}
+                        onClick={() => props.onEditDomain?.(endpoint)}
+                      >
+                        {t('Domain')}
+                      </Button>
+                    )}
                   </td>
                 )}
               </tr>

@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1555,4 +1556,70 @@ func TestValidateRequestURL(t *testing.T) {
 			assert.True(t, strings.Contains(err.Error(), test.wantError), err.Error())
 		})
 	}
+}
+
+// The default execution timeout bounds an ordinary call; a caller that states
+// its own timeout (a filter hook waiting for a site-model review) keeps that
+// longer bound, up to MaxCallTimeout.
+func TestEngineTransformCallOptionsBoundExecutionTimeout(t *testing.T) {
+	plugin, err := CompilePlugin(transformMeta+`export function ingress() { for (;;) {} }`, Options{Timeout: 120 * time.Millisecond})
+	require.NoError(t, err)
+	var transformErr *TransformError
+	_, err = plugin.CallTransform(t.Context(), TransformContext{Stage: "ingress"}, TransformRequest{Body: json.RawMessage(`{}`)})
+	require.ErrorAs(t, err, &transformErr)
+	assert.Equal(t, TransformErrorTimeout, transformErr.Class, "the engine default still bounds an ordinary call")
+
+	// The requested timeout replaces the default for that call only.
+	started := time.Now()
+	ctx := WithTransformCallOptions(t.Context(), TransformCallOptions{Timeout: 400 * time.Millisecond})
+	_, err = plugin.CallTransform(ctx, TransformContext{Stage: "ingress"}, TransformRequest{Body: json.RawMessage(`{}`)})
+	require.ErrorAs(t, err, &transformErr)
+	assert.Equal(t, TransformErrorTimeout, transformErr.Class)
+	assert.GreaterOrEqual(t, time.Since(started), 350*time.Millisecond, "the requested timeout is what stopped the hook")
+	_, err = plugin.CallTransform(t.Context(), TransformContext{Stage: "ingress"}, TransformRequest{Body: json.RawMessage(`{}`)})
+	require.ErrorAs(t, err, &transformErr)
+	assert.Equal(t, TransformErrorTimeout, transformErr.Class)
+
+	// Nothing a call asks for outlives MaxCallTimeout.
+	assert.Equal(t, MaxCallTimeout, transformCallTimeout(TransformCallOptions{Timeout: MaxCallTimeout * 4}))
+	assert.Equal(t, 20*time.Second, transformCallTimeout(TransformCallOptions{Timeout: 20 * time.Second}))
+	assert.Zero(t, transformCallTimeout(TransformCallOptions{}), "the zero options keep the engine default")
+
+	// A hook that finishes inside its stated window is not interrupted.
+	quick, err := CompilePlugin(transformMeta+`export function ingress() { return {action: "continue"}; }`, Options{Timeout: 50 * time.Millisecond})
+	require.NoError(t, err)
+	result, err := quick.CallTransform(t.Context(), TransformContext{Stage: "ingress"}, TransformRequest{Body: json.RawMessage(`{}`)})
+	require.NoError(t, err)
+	assert.Equal(t, "continue", result.Action)
+}
+
+// A default engine admits more concurrent calls than one runtime pool
+// instance can serve, so a burst does not wait out the admission deadline on
+// the plugin.
+func TestEngineDefaultConcurrencyAdmitsBursts(t *testing.T) {
+	assert.GreaterOrEqual(t, DefaultConcurrency, 16, "the default must not serialize a normal request burst")
+	engine, err := Compile(`
+export function run(body){ return body.n; }`, Options{})
+	require.NoError(t, err)
+	assert.Equal(t, DefaultConcurrency, cap(engine.semaphore))
+	assert.Equal(t, DefaultConcurrency, cap(engine.parked))
+	results := make(chan int64, DefaultConcurrency)
+	var workers sync.WaitGroup
+	for index := range DefaultConcurrency {
+		workers.Go(func() {
+			value, callErr := engine.Call(t.Context(), "run", map[string]any{"n": index})
+			if callErr == nil {
+				results <- value.(int64)
+			}
+		})
+	}
+	workers.Wait()
+	close(results)
+	count := 0
+	for range results {
+		count++
+	}
+	assert.Equal(t, DefaultConcurrency, count, "every concurrent call runs without an admission timeout")
+	assert.Empty(t, engine.semaphore)
+	assert.Empty(t, engine.parked)
 }

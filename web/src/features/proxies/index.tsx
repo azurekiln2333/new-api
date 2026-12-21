@@ -227,6 +227,7 @@ function ProxyManagementBody() {
             setMihomoOpen(false)
             void refresh()
           }}
+          onChanged={() => void refresh()}
         />
       )}
       <ConfirmDialog

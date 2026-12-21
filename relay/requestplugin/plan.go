@@ -493,6 +493,33 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 	return outcome
 }
 
+// reviewEnabled reports whether a request-filter instance reviews with a site model.
+func reviewEnabled(config json.RawMessage) bool {
+	return gjson.GetBytes(config, "reviewEnabled").Bool()
+}
+
+const (
+	defaultReviewTimeoutSeconds = 5
+	maxReviewTimeoutSeconds     = 15
+	// reviewHookMargin is the hook time a site-model review leaves for the
+	// filter itself: selecting the text before the review and applying its
+	// verdict after it.
+	reviewHookMargin = 5 * time.Second
+)
+
+// filterReviewHookTimeout is the execution timeout of a request-filter hook
+// that reviews with a site model. The review's own timeout carries the
+// review, and the margin lets the hook finish before the engine stops it.
+// The engine's MaxCallTimeout caps the result.
+func filterReviewHookTimeout(config json.RawMessage) time.Duration {
+	seconds := gjson.GetBytes(config, "reviewTimeoutSeconds").Int()
+	if seconds <= 0 {
+		seconds = defaultReviewTimeoutSeconds
+	}
+	seconds = min(seconds, maxReviewTimeoutSeconds)
+	return min((time.Duration(seconds)*time.Second)+reviewHookMargin, jsplugin.MaxCallTimeout)
+}
+
 // reviewModelOf is the review model an instance names, with the default the
 // plugin schema applies when it names none.
 func reviewModelOf(config json.RawMessage) string {
@@ -576,6 +603,14 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 	var review *relaycommon.RequestPluginReview
 	if instance.Plugin == "request-filter" && (call.Stage == StageIngress || call.Stage == StageEgress) {
 		hookCtx = jsplugin.WithReviewModel(hookCtx, p.reviewModel)
+		// A filter that reviews with a site model waits for that model inside
+		// its hook, so its hook needs the review's own timeout instead of the
+		// ordinary call timeout, which would stop it first.
+		if reviewEnabled(instance.Config) {
+			hookCtx = jsplugin.WithTransformCallOptions(hookCtx, jsplugin.TransformCallOptions{
+				Timeout: filterReviewHookTimeout(instance.Config),
+			})
+		}
 	}
 	attachments := newCallMedia(&p.media, view, media, call.form)
 	result, err := plugin.CallTransform(hookCtx, jsplugin.TransformContext{

@@ -1181,12 +1181,10 @@ it('manual refresh waits for the same channel Key status and announces success a
   await within(dialog).findByText('Before refresh')
   await userEvent
     .setup()
-    .click(within(dialog).getByRole('button', { name: 'Refresh concurrency' }))
+    .click(within(dialog).getByRole('button', { name: 'Refresh' }))
   await waitFor(() => expect(statusCalls).toBe(2))
   expect(success).not.toHaveBeenCalled()
-  expect(
-    within(dialog).getByRole('button', { name: 'Refresh concurrency' })
-  ).toBeDisabled()
+  expect(within(dialog).getByRole('button', { name: 'Refresh' })).toBeDisabled()
   await act(async () => {
     finish()
     await gate
@@ -1282,7 +1280,7 @@ it('manual refresh cancels the old channel Key status and waits for the newly se
   await within(dialog).findByText('Before refresh')
   await userEvent
     .setup()
-    .click(within(dialog).getByRole('button', { name: 'Refresh concurrency' }))
+    .click(within(dialog).getByRole('button', { name: 'Refresh' }))
   await waitFor(() => expect(statusCalls).toBe(2))
   const statusRequests = post.mock.calls.filter(
     ([, body]) => requestBody(body).action === 'get_key_status'
@@ -1462,13 +1460,13 @@ it('revoking channel operation permission keeps the read-only Key list and disab
     })
   )
   // The audited Key status read is a read-only endpoint: a reader without the
-  // operate permission keeps the list, while the in-flight request is not
-  // aborted out from under it and every mutation control stays disabled.
+  // operate permission keeps the list and the single toolbar refresh control,
+  // which falls back to reloading the Key list without posting a concurrency
+  // reconciliation. The in-flight list read is not aborted and every mutation
+  // control stays disabled.
   expect(signal?.aborted).not.toBe(true)
-  expect(
-    within(dialog).getByRole('button', { name: 'Refresh concurrency' })
-  ).toBeDisabled()
-  expect(post).toHaveBeenCalledTimes(1)
+  const dialogScope = within(dialog)
+  const refresh = dialogScope.getByRole('button', { name: 'Refresh' })
   await act(async () => {
     finish({
       data: {
@@ -1489,4 +1487,18 @@ it('revoking channel operation permission keeps the read-only Key list and disab
   })
   expect(client.isFetching()).toBe(0)
   expect(within(dialog).getByText('701')).toBeVisible()
+
+  const callsBefore = post.mock.calls.length
+  expect(refresh).toBeEnabled()
+  await userEvent.setup().click(refresh)
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(callsBefore + 1))
+  const [url, body] = post.mock.calls.at(-1) ?? []
+  expect(url).toBe('/api/channel/multi_key/manage')
+  expect(requestBody(body).action).toBe('get_key_status')
+  expect(
+    post.mock.calls.some(
+      ([calledUrl]) => calledUrl === '/api/channel/concurrency/refresh'
+    )
+  ).toBe(false)
+  await waitFor(() => expect(client.isFetching()).toBe(0))
 })

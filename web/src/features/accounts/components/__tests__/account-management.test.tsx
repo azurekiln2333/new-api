@@ -27,6 +27,7 @@ import { api } from '@/lib/api'
 import { Route as AccountsRoute } from '@/routes/_authenticated/accounts'
 import { useAuthStore } from '@/stores/auth-store'
 
+import type { CNBOrganization } from '../../cnb-types'
 import { Accounts } from '../../index'
 import { accountFormDefaults, accountFormPayload } from '../../lib/account-form'
 import type { Account, AccountUsage } from '../../types'
@@ -59,6 +60,51 @@ const account: Account = {
   usage_fetched_at: Math.floor(Date.now() / 1000),
   created_time: 1,
   updated_time: 1,
+}
+
+const cnbAccount: Account = {
+  ...account,
+  id: 42,
+  name: 'Synthetic CNB organization',
+  platform: 'cnb',
+  type: 'apikey',
+  credentials_masked: { apiKey: 'set' },
+  usage_snapshot: {
+    fetched_at: 1_900_000_020,
+    quota_buckets: [
+      {
+        id: 'credits',
+        kind: 'credits',
+        label: 'CNB credits',
+        unit: 'credits',
+        state: 'known',
+        total: 10,
+        used: 4,
+        remaining: 6,
+        frozen: 0,
+      },
+    ],
+  },
+  usage_fetched_at: 1_900_000_020,
+}
+
+const cnbOrganization: CNBOrganization = {
+  id: 42,
+  org: 'synthetic-org',
+  name: 'Synthetic CNB organization',
+  repo: 'synthetic-org/repository',
+  endpoint: 'https://synthetic-org-9001.cnb.run',
+  upstream_mode: 'inherit',
+  status: 'online',
+  enabled: true,
+  registered_at: 1_900_000_000,
+  probed_at: 1_900_000_010,
+  registration_token_configured: true,
+  registration_token_masked: '••••••••',
+  account_ids: [42],
+  revision: '17',
+  quota_state: 'known',
+  quota_snapshot: cnbAccount.usage_snapshot,
 }
 
 function unifiedLocalResponse(
@@ -1038,6 +1084,7 @@ async function renderAccounts(
   options: {
     items?: Account[]
     total?: number
+    cnb?: CNBOrganization[]
     queryClient?: QueryClient
     onHistory?: (history: { back: () => void; forward: () => void }) => void
   } = {}
@@ -1057,6 +1104,9 @@ async function renderAccounts(
     }
     if (url === '/api/account/groups') {
       return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/cnb/orgs') {
+      return { data: { success: true, data: { items: fixture.cnb ?? [] } } }
     }
     const params = (request?.params ?? {}) as {
       p?: number
@@ -1099,12 +1149,13 @@ async function renderAccounts(
     )
   )
   if (localStorage.getItem('accounts:view-mode') === 'card') {
+    const first = fixture.items?.[0] ?? account
     return screen.findByRole('button', {
-      name: 'Details #17: Synthetic Claude',
+      name: `Details #${first.id}: ${first.name}`,
     })
   }
   return screen.findByRole(mobile ? 'group' : 'row', {
-    name: 'Details #17: Synthetic Claude',
+    name: `Details #${options.items?.[0]?.id ?? account.id}: ${options.items?.[0]?.name ?? account.name}`,
   })
 }
 
@@ -1181,12 +1232,12 @@ test('clicking a card opens its details while controls inside the card do not', 
 })
 
 test('browser back and forward navigation cannot resurrect selections from another page', async () => {
-  const user = userEvent.setup()
   const first = account
   const second = { ...account, id: 18, name: 'Second page account' }
   const all = [first, second]
   localStorage.setItem('page-size', '1')
   let history: { back: () => void; forward: () => void } | undefined
+  const user = userEvent.setup()
   const firstRow = await renderAccounts(false, {
     items: all,
     total: 2,
@@ -1361,3 +1412,166 @@ test.each([false, true])(
     ).toBeVisible()
   }
 )
+
+test('a CNB organization is an ordinary credentials row with its organization status and no separate tab', async () => {
+  const user = userEvent.setup()
+  const row = await renderAccounts(false, {
+    items: [cnbAccount],
+    cnb: [cnbOrganization],
+  })
+  expect(within(row).getByText('Online')).toBeVisible()
+  expect(within(row).getByText('Synthetic CNB organization')).toBeVisible()
+  expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+  await user.click(within(row).getByText(cnbAccount.name))
+  const dialog = await screen.findByRole('dialog', { name: 'Account details' })
+  expect(
+    within(dialog).getByRole('region', { name: 'CNB organization' })
+  ).toBeVisible()
+  expect(
+    within(dialog).getByRole('button', { name: 'Rotate registration token' })
+  ).toBeEnabled()
+  expect(
+    within(dialog).getByRole('button', { name: 'Probe workspace' })
+  ).toBeEnabled()
+  expect(
+    within(dialog).getByRole('button', { name: 'Refresh quota' })
+  ).toBeEnabled()
+  expect(
+    within(dialog).getByRole('button', { name: 'Disable organization' })
+  ).toBeEnabled()
+  expect(within(dialog).getByText('Workspace endpoint')).toBeVisible()
+  expect(within(dialog).getByText('Organization quota')).toBeVisible()
+  expect(within(dialog).getByText('Workspace integration')).toBeVisible()
+  expect(dialog).not.toHaveTextContent('synthetic-workspace-api-key')
+})
+
+test('the platform filter always offers CNB and requests platform=cnb', async () => {
+  const user = userEvent.setup()
+  await renderAccounts(false, { items: [cnbAccount], cnb: [cnbOrganization] })
+  await user.click(screen.getByRole('button', { name: 'Platform' }))
+  await user.click(await screen.findByRole('option', { name: /^CNB/ }))
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(api.get)
+        .mock.calls.some(
+          ([url, options]) =>
+            url === '/api/account/credentials' &&
+            (options?.params as { platform?: string } | undefined)?.platform ===
+              'cnb'
+        )
+    ).toBe(true)
+  )
+})
+
+test('the accounts content keeps a single scrollable column instead of nested tabs', async () => {
+  await renderAccounts(false)
+  expect(document.querySelector('[role=tablist]')).not.toBeInTheDocument()
+  const content = document.querySelector<HTMLElement>(
+    '[data-slot=section-page-content]'
+  )
+  const scroller = content ?? screen.getByRole('table').parentElement
+  expect(scroller).not.toBeNull()
+  const column = document.querySelector<HTMLElement>('.min-h-0.flex-1')
+  expect(column).not.toBeNull()
+  expect(column?.className).toContain('min-h-0 flex-1')
+})
+
+test('row and header actions use icon-plus-label or uniform icon-only buttons', async () => {
+  await renderAccounts(false)
+  for (const name of [
+    'Refresh usage',
+    'CPA sources',
+    'Import accounts',
+    'Export accounts',
+    'Create account',
+  ]) {
+    const button = screen.getByRole('button', { name })
+    const icon = button.querySelector('svg')
+    expect(icon).not.toBeNull()
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(button).toHaveTextContent(name)
+  }
+  expect(screen.getByRole('button', { name: 'Create account' })).toHaveClass(
+    'bg-primary'
+  )
+  for (const name of [
+    'Refresh usage',
+    'CPA sources',
+    'Import accounts',
+    'Export accounts',
+  ]) {
+    expect(screen.getByRole('button', { name })).toHaveClass('border-border')
+  }
+  const row = screen.getByRole('row', {
+    name: 'Details #17: Synthetic Claude',
+  })
+  const actionNames = [
+    'Edit',
+    'Test',
+    'Change group',
+    'Edit tags',
+    'Pin',
+    'Hide',
+    'Delete',
+  ]
+  const buttons = actionNames.map((name) =>
+    within(row).getByRole('button', { name })
+  )
+  for (const button of buttons) {
+    expect(button.className.split(/\s+/)).toContain('size-8')
+    expect(button.textContent).toBe('')
+    expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  }
+  // Actions keep one DOM order per row with the destructive delete last.
+  const group = buttons[0].parentElement
+  expect(group).not.toBeNull()
+  const ordered = within(group as HTMLElement)
+    .getAllByRole('button')
+    .map((button) => button.getAttribute('aria-label'))
+  expect(ordered).toEqual(actionNames)
+  const last = buttons.at(-1)
+  expect(last).toBeDefined()
+  expect(last?.className).toContain('hover:text-destructive')
+  expect(buttons[0].className).not.toContain('hover:text-destructive')
+})
+
+test('CNB rows keep the Manage icon action in place of Test', async () => {
+  await renderAccounts(false, {
+    items: [cnbAccount],
+    cnb: [cnbOrganization],
+  })
+  const row = screen.getByRole('row', {
+    name: 'Details #42: Synthetic CNB organization',
+  })
+  const manageButton = within(row).getByRole('button', { name: 'Manage' })
+  expect(manageButton.className.split(/\s+/)).toContain('size-8')
+  expect(manageButton.textContent).toBe('')
+  expect(
+    within(row).queryByRole('button', { name: 'Test' })
+  ).not.toBeInTheDocument()
+})
+
+test('mobile rows keep every icon action inside the card without horizontal overflow', async () => {
+  const row = await renderAccounts(true)
+  const actions = [
+    'Edit',
+    'Test',
+    'Change group',
+    'Edit tags',
+    'Pin',
+    'Hide',
+    'Delete',
+  ]
+  const buttons = actions.map((name) =>
+    within(row).getByRole('button', { name })
+  )
+  for (const button of buttons) {
+    expect(button.className.split(/\s+/)).toContain('size-8')
+    expect(button.textContent).toBe('')
+  }
+  const group = buttons[0].parentElement
+  expect(group).not.toBeNull()
+  expect(group?.className).toContain('flex-wrap')
+  expect(group?.className).toContain('min-w-0')
+})

@@ -100,13 +100,15 @@ func validateEgressEndpoint(kind, sourceKey string) error {
 }
 
 type EgressRuntimeSnapshot struct {
-	Endpoints []EgressEndpoint
-	Groups    []EgressGroup
-	Members   []EgressGroupMember
-	Channels  []Channel
-	Instances []*SystemInstance
-	Revision  int64
-	LoadedAt  int64
+	Endpoints             []EgressEndpoint
+	Groups                []EgressGroup
+	Members               []EgressGroupMember
+	Channels              []Channel
+	Instances             []*SystemInstance
+	NodeDomains           map[string]string
+	ClusterSecretEnvelope string
+	Revision              int64
+	LoadedAt              int64
 }
 
 var egressRuntimeSnapshot atomic.Pointer[EgressRuntimeSnapshot]
@@ -284,7 +286,15 @@ func PublishEgressRuntimeSnapshot(ctx context.Context) error {
 	if DB == nil {
 		return ErrProxyStorage
 	}
-	snapshot := &EgressRuntimeSnapshot{LoadedAt: time.Now().Unix(), Endpoints: make([]EgressEndpoint, 0), Groups: make([]EgressGroup, 0), Members: make([]EgressGroupMember, 0), Channels: make([]Channel, 0), Instances: make([]*SystemInstance, 0)}
+	snapshot := &EgressRuntimeSnapshot{
+		LoadedAt:    time.Now().Unix(),
+		Endpoints:   make([]EgressEndpoint, 0),
+		Groups:      make([]EgressGroup, 0),
+		Members:     make([]EgressGroupMember, 0),
+		Channels:    make([]Channel, 0),
+		Instances:   make([]*SystemInstance, 0),
+		NodeDomains: make(map[string]string),
+	}
 	if err := DB.WithContext(ctx).Order("id").Find(&snapshot.Endpoints).Error; err != nil {
 		return ErrProxyStorage
 	}
@@ -299,6 +309,18 @@ func PublishEgressRuntimeSnapshot(ctx context.Context) error {
 	}
 	if err := DB.WithContext(ctx).Order("node_name").Find(&snapshot.Instances).Error; err != nil {
 		return ErrProxyStorage
+	}
+	if DB.WithContext(ctx).Migrator().HasTable(&Option{}) {
+		domains, err := loadNodeRelayDomainsTx(DB.WithContext(ctx))
+		if err != nil {
+			return ErrProxyStorage
+		}
+		snapshot.NodeDomains = domains
+		envelope, err := loadNodeRelayClusterSecretEnvelopeTx(DB.WithContext(ctx))
+		if err != nil {
+			return ErrProxyStorage
+		}
+		snapshot.ClusterSecretEnvelope = envelope
 	}
 	revisions, err := GetLatestSyncRevisions()
 	if err != nil {

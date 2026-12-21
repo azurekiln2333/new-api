@@ -25,7 +25,15 @@ import (
 
 const (
 	DefaultCallTimeout = 5 * time.Second
-	DefaultConcurrency = 8
+	// MaxCallTimeout bounds the execution timeout a call asks for itself
+	// through TransformCallOptions; nothing a hook asks for outlives it.
+	MaxCallTimeout = 30 * time.Second
+	// DefaultConcurrency lets a high volume of concurrent requests share one
+	// plugin without queuing behind other calls. Each call still returns or
+	// discards its runtime when it ends and memory limits apply per hook
+	// call, so the number of live runtimes stays bounded by what is in
+	// flight rather than by the default.
+	DefaultConcurrency = 32
 )
 
 // callMemoryLimit is the memory, in bytes, the JavaScript of one hook call may
@@ -444,10 +452,13 @@ func (e *Engine) CallPathWithMembersJSON(
 // member of the result also returned as JSON text, or no result at all.
 type callOptions struct {
 	admissionTimeout time.Duration
-	target           any
-	stringify        bool
-	jsonMembers      []string
-	discardResult    bool
+	// timeout, when positive, replaces the engine's execution timeout for
+	// this call; a call configured for a longer review keeps its own bound.
+	timeout       time.Duration
+	target        any
+	stringify     bool
+	jsonMembers   []string
+	discardResult bool
 }
 
 func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, members []string, args ...any) (any, json.RawMessage, error) {
@@ -505,7 +516,8 @@ func (e *Engine) call(ctx context.Context, opts callOptions, exportName string, 
 		callArgs = append(callArgs, converted)
 	}
 
-	call.watchdog = watchRuntimeContext(instance.runtime, ctx, e.timeout, errCallTimeout)
+	timeout := e.callTimeout(opts)
+	call.watchdog = watchRuntimeContext(instance.runtime, ctx, timeout, errCallTimeout)
 	// utils.fetch pauses and restarts the watchdog; stop whichever watch is
 	// current when the call ends.
 	defer call.watchdog.stop()
@@ -603,6 +615,15 @@ func (e *Engine) hook(exportName string, members []string) (moejs.Hook, error) {
 	}
 	e.hooksMu.Unlock()
 	return hook, nil
+}
+
+// callTimeout is the execution timeout of a hook call: the timeout it asked
+// for, bounded by MaxCallTimeout, or the engine's default.
+func (e *Engine) callTimeout(opts callOptions) time.Duration {
+	if opts.timeout > 0 {
+		return min(opts.timeout, MaxCallTimeout)
+	}
+	return e.timeout
 }
 
 func (e *Engine) acquireCallSlot(ctx context.Context, admissionTimeout time.Duration) error {

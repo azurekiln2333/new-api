@@ -1,10 +1,12 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import type { TFunction } from 'i18next'
 import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { DateTimePicker } from '@/components/datetime-picker'
 import {
   SideDrawerSection,
@@ -53,6 +55,19 @@ import {
   type AccountForm,
 } from '../lib/account-form'
 import type { Account } from '../types'
+import { CREATABLE_PLATFORMS } from './account-platform'
+
+// Random tokens are drawn from the platform Web Crypto source so a generated
+// registration token is never derived from Math.random.
+function generateRegistrationToken(): string {
+  const alphabet =
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+  const bytes = new Uint8Array(48)
+  globalThis.crypto.getRandomValues(bytes)
+  let token = ''
+  for (const byte of bytes) token += alphabet[byte % alphabet.length]
+  return token
+}
 
 export function AccountsMutateDrawer(props: {
   account?: Account
@@ -70,6 +85,9 @@ export function AccountsMutateDrawer(props: {
   const { dirtyFields } = form.formState
   const platform = form.watch('platform')
   const type = form.watch('type')
+  // A CNB organization is always an API-key credential: its connection method
+  // is fixed, and its identity lives in the org/repo metadata below.
+  const cnb = platform === 'cnb'
   let fields = ['access_token', 'refresh_token', 'expires_at']
   if (platform === 'openai') {
     fields = [
@@ -97,19 +115,38 @@ export function AccountsMutateDrawer(props: {
     rate_multiplier: t('Rate multiplier'),
   }
   const steps = [t('Platform'), t('Connection method'), t('Account details')]
-  const methods = [
-    { value: 'oauth', label: t('OAuth credentials') },
-    ...(platform === 'anthropic'
-      ? [{ value: 'setup-token', label: t('Setup token') }]
-      : []),
-    { value: 'apikey', label: t('API Key') },
-    { value: 'upstream', label: t('Upstream') },
+  const methods = cnb
+    ? [{ value: 'apikey', label: t('API Key') }]
+    : [
+        { value: 'oauth', label: t('OAuth credentials') },
+        ...(platform === 'anthropic'
+          ? [{ value: 'setup-token', label: t('Setup token') }]
+          : []),
+        { value: 'apikey', label: t('API Key') },
+        { value: 'upstream', label: t('Upstream') },
+      ]
+  const cnbUpstreamOptions: {
+    value: AccountForm['cnb_upstream_mode']
+    label: string
+  }[] = [
+    { value: 'inherit', label: t('Inherit') },
+    { value: 'auto', label: t('Auto') },
+    { value: 'ide', label: t('IDE') },
+    { value: 'classic', label: t('Classic') },
   ]
 
   const mutation = useMutation({
     mutationFn: async () => {
       const values = accountFormSchema(t).parse(form.getValues())
-      const input = accountFormPayload(values, Boolean(dirtyFields.extra_json))
+      // Organization identity lives in the account metadata document, so any
+      // edited CNB field must rewrite that document alongside the credentials.
+      const extraChanged = Boolean(
+        dirtyFields.extra_json ||
+        dirtyFields.cnb_org ||
+        dirtyFields.cnb_repo ||
+        dirtyFields.cnb_upstream_mode
+      )
+      const input = accountFormPayload(values, extraChanged, !!props.account)
       const missingCredential = accountFormMissingRequiredCredential(values)
       if (!props.account && missingCredential) {
         setStep(1)
@@ -169,21 +206,20 @@ export function AccountsMutateDrawer(props: {
     form.setValue('clear_credentials', [])
     form.clearErrors('credentials')
   }
-
   async function nextStep(): Promise<void> {
     if (step === 0) {
       if (await form.trigger('platform')) setStep(1)
       return
     }
-    const missingCredential = accountFormMissingRequiredCredential(
-      form.getValues()
-    )
+    const values = form.getValues()
+    const missingCredential = accountFormMissingRequiredCredential(values)
     if (missingCredential) {
       form.setError(`credentials.${missingCredential}`, {
         message: t('Account credentials are required'),
       })
       return
     }
+    if (values.platform === 'cnb' && !(await form.trigger('cnb_org'))) return
     if (await form.trigger('type')) setStep(2)
   }
 
@@ -269,10 +305,12 @@ export function AccountsMutateDrawer(props: {
                           <Combobox
                             aria-label={t('Platform')}
                             options={[
-                              { value: 'anthropic', label: 'Claude' },
-                              { value: 'openai', label: 'Codex' },
+                              ...CREATABLE_PLATFORMS.map((item) => ({
+                                value: item.value,
+                                label: item.label,
+                              })),
                               ...(props.account &&
-                              !['anthropic', 'openai'].includes(
+                              !['anthropic', 'openai', 'cnb'].includes(
                                 props.account.platform
                               )
                                 ? [
@@ -287,7 +325,9 @@ export function AccountsMutateDrawer(props: {
                             onValueChange={(value) => {
                               if (value && value !== field.value) {
                                 field.onChange(value)
-                                changeConnection('oauth')
+                                changeConnection(
+                                  value === 'cnb' ? 'apikey' : 'oauth'
+                                )
                               }
                             }}
                             disabled={!!props.account}
@@ -317,62 +357,85 @@ export function AccountsMutateDrawer(props: {
                                 changeConnection(value)
                               }
                             }}
-                            disabled={!!props.account}
+                            disabled={!!props.account || cnb}
                           />
                         </FormControl>
                         <FormMessage />
+                        {cnb && (
+                          <p className='text-muted-foreground text-xs'>
+                            {t(
+                              'CNB organizations always connect with an API Key'
+                            )}
+                          </p>
+                        )}
                       </FormItem>
                     )}
                   />
-                  {fields.map((name) => (
-                    <div key={name} className='space-y-2'>
-                      <FormField
-                        control={form.control}
-                        name={`credentials.${name}`}
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{labels[name]}</FormLabel>
-                            <FormControl>
-                              <Input
-                                {...field}
-                                type='password'
-                                autoComplete='new-password'
-                                placeholder={
-                                  props.account?.credentials_masked[name]
-                                    ? t('Configured')
-                                    : ''
+                  {cnb ? (
+                    <CNBOrganizationFields
+                      form={form}
+                      t={t}
+                      editing={!!props.account}
+                      masked={props.account?.credentials_masked ?? {}}
+                      upstreamOptions={cnbUpstreamOptions}
+                    />
+                  ) : (
+                    <>
+                      {fields.map((name) => (
+                        <div key={name} className='space-y-2'>
+                          <FormField
+                            control={form.control}
+                            name={`credentials.${name}`}
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{labels[name]}</FormLabel>
+                                <FormControl>
+                                  <Input
+                                    {...field}
+                                    type='password'
+                                    autoComplete='new-password'
+                                    placeholder={
+                                      props.account?.credentials_masked[name]
+                                        ? t('Configured')
+                                        : ''
+                                    }
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          {props.account?.credentials_masked[name] && (
+                            <label className='flex items-center gap-2 text-xs'>
+                              <Checkbox
+                                checked={form
+                                  .watch('clear_credentials')
+                                  .includes(name)}
+                                onCheckedChange={(checked) =>
+                                  form.setValue(
+                                    'clear_credentials',
+                                    checked
+                                      ? [
+                                          ...form.getValues(
+                                            'clear_credentials'
+                                          ),
+                                          name,
+                                        ]
+                                      : form
+                                          .getValues('clear_credentials')
+                                          .filter((key) => key !== name)
+                                  )
                                 }
                               />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                      {props.account?.credentials_masked[name] && (
-                        <label className='flex items-center gap-2 text-xs'>
-                          <Checkbox
-                            checked={form
-                              .watch('clear_credentials')
-                              .includes(name)}
-                            onCheckedChange={(checked) =>
-                              form.setValue(
-                                'clear_credentials',
-                                checked
-                                  ? [
-                                      ...form.getValues('clear_credentials'),
-                                      name,
-                                    ]
-                                  : form
-                                      .getValues('clear_credentials')
-                                      .filter((key) => key !== name)
-                              )
-                            }
-                          />
-                          {t('Clear saved {{field}}', { field: labels[name] })}
-                        </label>
-                      )}
-                    </div>
-                  ))}
+                              {t('Clear saved {{field}}', {
+                                field: labels[name],
+                              })}
+                            </label>
+                          )}
+                        </div>
+                      ))}
+                    </>
+                  )}
                 </SideDrawerSection>
               )}
               {(props.account || step === 2) && (
@@ -646,5 +709,159 @@ export function AccountsMutateDrawer(props: {
         </SheetFooter>
       </SheetContent>
     </Sheet>
+  )
+}
+
+/** Structured CNB organization identity, credentials and registration token. */
+function CNBOrganizationFields(props: {
+  form: UseFormReturn<AccountForm>
+  t: TFunction
+  editing: boolean
+  masked: Record<string, string>
+  upstreamOptions: {
+    value: AccountForm['cnb_upstream_mode']
+    label: string
+  }[]
+}) {
+  const { form, t, editing, masked, upstreamOptions } = props
+  // Server masking is keyed by the stored credential names, which differ from
+  // the form fields so the wizard can hold both platforms side by side.
+  const maskedKey: Record<string, string> = {
+    cnb_api_key: 'apiKey',
+    cnb_token: 'cnbToken',
+  }
+  const occluded = (key: string) =>
+    masked[maskedKey[key] ?? key] ? t('Configured') : ''
+  const fields: { name: string; label: string }[] = [
+    { name: 'cnb_api_key', label: t('CNB API key') },
+    { name: 'cnb_token', label: t('CNB token') },
+  ]
+
+  return (
+    <>
+      <FormField
+        control={form.control}
+        name='cnb_org'
+        render={({ field }) => (
+          <FormItem>
+            <FormLabel>{t('Organization')}</FormLabel>
+            <FormControl>
+              <Input {...field} maxLength={200} autoComplete='off' />
+            </FormControl>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+      <FormField
+        control={form.control}
+        name='cnb_repo'
+        render={({ field }) => (
+          <FormItem>
+            <FormLabel>{t('Repository')}</FormLabel>
+            <FormControl>
+              <Input
+                {...field}
+                maxLength={512}
+                autoComplete='off'
+                placeholder='owner/repo'
+              />
+            </FormControl>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+      <FormField
+        control={form.control}
+        name='cnb_upstream_mode'
+        render={({ field }) => (
+          <FormItem>
+            <FormLabel>{t('Upstream mode')}</FormLabel>
+            <FormControl>
+              <Combobox
+                aria-label={t('Upstream mode')}
+                options={upstreamOptions}
+                value={field.value}
+                onValueChange={(value: string | null) => {
+                  if (value) field.onChange(value)
+                }}
+              />
+            </FormControl>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+      {fields.map((item) => (
+        <FormField
+          key={item.name}
+          control={form.control}
+          name={`credentials.${item.name}`}
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{item.label}</FormLabel>
+              <FormControl>
+                <Input
+                  {...field}
+                  type='password'
+                  autoComplete='new-password'
+                  placeholder={occluded(item.name)}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+      ))}
+      {editing ? (
+        <p className='text-muted-foreground text-xs'>
+          {t('Leave the CNB API key empty to keep the saved value')}
+        </p>
+      ) : (
+        <FormField
+          control={form.control}
+          name='credentials.registration_token'
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{t('Registration token')}</FormLabel>
+              <div className='flex items-start gap-2'>
+                <FormControl>
+                  <Input
+                    {...field}
+                    type='text'
+                    autoComplete='off'
+                    spellCheck={false}
+                    className='font-mono'
+                  />
+                </FormControl>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  onClick={() =>
+                    form.setValue(
+                      'credentials.registration_token',
+                      generateRegistrationToken()
+                    )
+                  }
+                >
+                  {t('Generate registration token')}
+                </Button>
+                <CopyButton
+                  value={field.value}
+                  variant='outline'
+                  size='sm'
+                  aria-label={t('Copy registration token')}
+                />
+              </div>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Optional: the workspace enrols itself at POST /api/account/cnb/register with the X-Reg-Token header.'
+                )}
+              </p>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+      )}
+    </>
   )
 }

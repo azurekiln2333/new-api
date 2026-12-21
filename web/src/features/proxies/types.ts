@@ -26,6 +26,8 @@ export type ProxyAction =
   | 'egress_group_update'
   | 'egress_group_delete'
   | 'egress_endpoint_test'
+  | 'egress_endpoint_domain'
+  | 'mihomo_deploy'
 
 export interface ProxyView {
   id: number
@@ -153,6 +155,17 @@ export interface MihomoSettings {
   secret_configured: boolean
   listen_host: string
   port_base: number
+}
+export interface ClusterNode {
+  name: string
+  domain: string
+  online: boolean
+  status: 'disabled' | 'pending' | 'ready' | 'failed' | 'unavailable'
+  applied: number
+}
+export interface ProxyCluster {
+  local_enabled: boolean
+  nodes: ClusterNode[]
 }
 export interface ClashImportInput {
   name: string

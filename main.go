@@ -146,7 +146,9 @@ func main() {
 		return nil
 	})
 	service.RegisterSyncTopic(model.SyncTopicEgress, func(ctx context.Context) error {
-		return service.PublishNodeEgressRuntimeSnapshot(ctx)
+		err := service.PublishNodeEgressRuntimeSnapshot(ctx)
+		service.TriggerLocalMihomoReconcile()
+		return err
 	})
 	if err := service.PublishNodeEgressRuntimeSnapshot(context.Background()); err != nil {
 		service.SyncTopicLoadFailed(model.SyncTopicEgress, err)
@@ -157,6 +159,7 @@ func main() {
 		service.RegisterSyncTopic(model.SyncTopicSubscriptionPlans, func(context.Context) error { return model.PurgeSubscriptionPlanCache() })
 	}
 	service.StartNodeSync()
+	service.StartLocalMihomoManager(egressCtx)
 	if err := service.StartNodeEgressRelayServer(egressCtx); err != nil {
 		common.SysError(common.LogText("node egress relay listener is unavailable; restricted egress remains disabled"))
 	}
@@ -309,6 +312,7 @@ func main() {
 	sig := <-quit
 	common.SysLog(common.LogText("received signal: %v, shutting down...", sig))
 	stopEgress()
+	service.StopLocalMihomoManager()
 
 	// Queue tickets are removed before the HTTP server drains so a rolling
 	// restart leaves no dead waiter at the head of a shared Redis queue.

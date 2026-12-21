@@ -2360,3 +2360,234 @@ func TestAccountDataReviewRoundThreeRegressions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, cancelledRows)
 }
+
+// --- local mihomo mode ---
+
+// localMihomoFixture enables local mode with the exact loopback controller and
+// seeds the shared listener secret through the same settings write the console
+// uses.
+func localMihomoFixture(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{
+		ControllerURL: common.GetPointer(model.ProxyMihomoLocalController),
+		Secret:        common.GetPointer("synthetic-controller-secret"),
+		ListenHost:    common.GetPointer("mihomo"),
+		LocalSecret:   common.GetPointer("synthetic-local-listener-secret"),
+		LocalEnabled:  common.GetPointer(true),
+	})
+	require.NoError(t, err)
+}
+
+func TestManagedProxyMihomoLocalModeRequiresExactControllerAndSwitch(t *testing.T) {
+	managedProxyStoreFixture(t)
+	for _, controller := range []string{"http://127.0.0.1:19091", "http://localhost:19090", "https://127.0.0.1:19090"} {
+		_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{
+			ControllerURL: common.GetPointer(controller), Secret: common.GetPointer("synthetic-controller-secret"),
+			LocalSecret: common.GetPointer("synthetic-local-listener-secret"), LocalEnabled: common.GetPointer(true),
+		})
+		assert.Error(t, err, "only the exact loopback sidecar is local mode: %s", controller)
+	}
+	// The switch resets readiness and requires the exact controller.
+	settings, err := model.GetProxyMihomoSettings(t.Context())
+	require.NoError(t, err)
+	assert.False(t, settings.IsLocalController())
+	enabled, err := model.LocalMihomoEnabled(t.Context())
+	require.NoError(t, err)
+	assert.False(t, enabled)
+}
+
+func TestManagedProxyMihomoLocalModeStableIdentityAcrossReplicas(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Source", Source: "file",
+		Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
+	require.NoError(t, err)
+	var node model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ?", result.SubscriptionID).First(&node).Error)
+	localMihomoFixture(t, db)
+	_, err = model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+	// A second enable on another replica must not rotate the stored credential.
+	_, err = model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+	var managed model.Proxy
+	require.NoError(t, db.Where("node_id = ?", node.Id).First(&managed).Error)
+	first, err := managed.OpenPassword()
+	require.NoError(t, err)
+	username := managed.Username
+	_, err = model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+	require.NoError(t, db.Where("node_id = ?", node.Id).First(&managed).Error)
+	second, err := managed.OpenPassword()
+	require.NoError(t, err)
+	assert.Equal(t, string(first), string(second), "local mode never rotates the listener password")
+	assert.Equal(t, username, managed.Username)
+	assert.Equal(t, 17890, managed.Port)
+	clear(first)
+	clear(second)
+}
+
+func TestManagedProxyMihomoLocalModeFailureKeepsListenersUnavailable(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Source", Source: "file",
+		Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
+	require.NoError(t, err)
+	var node model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ?", result.SubscriptionID).First(&node).Error)
+	localMihomoFixture(t, db)
+	_, err = model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+	// The local sidecar is unreachable. The failure must not authorize a direct
+	// connection and must leave the shared rows disabled.
+	previous := localMihomoClientFactory
+	localMihomoClientFactory = func() *http.Client {
+		return &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("synthetic loopback sidecar unavailable")
+		})}
+	}
+	t.Cleanup(func() { localMihomoClientFactory = previous })
+	_, err = SyncLocalMihomo(t.Context(), "synthetic-local-listener-secret")
+	require.ErrorIs(t, err, ErrMihomoSync)
+	proxies, _, listErr := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, listErr)
+	require.Len(t, proxies, 1)
+	assert.ErrorIs(t, model.ReadyManagedProxy(t.Context(), &proxies[0]), model.ErrProxyConflict, "unready local host must fail closed without falling back to direct")
+	epoch := model.LocalMihomoEpoch(model.ProxyMihomoSettings{ControllerURL: model.ProxyMihomoLocalController, PortBase: model.ProxyMihomoLocalPortBase})
+	assert.False(t, model.LocalMihomoNodeReady(node.Id, epoch, "synthetic-hash", 17890))
+}
+
+func TestManagedProxyMihomoLocalModeSuccessMarksOnlyThisHostReady(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Source", Source: "file",
+		Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
+	require.NoError(t, err)
+	var node model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ?", result.SubscriptionID).First(&node).Error)
+	localMihomoFixture(t, db)
+	_, err = model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+	previous := localMihomoClientFactory
+	prevCheck := localMihomoListenerCheck
+	localMihomoClientFactory = func() *http.Client {
+		return &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+			assert.Equal(t, http.MethodPut, request.Method)
+			assert.Equal(t, "/configs", request.URL.Path)
+			assert.Equal(t, "true", request.URL.Query().Get("force"))
+			assert.Equal(t, "Bearer synthetic-local-listener-secret", request.Header.Get("Authorization"))
+			return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+		})}
+	}
+	localMihomoListenerCheck = func(context.Context, *model.Proxy) error { return nil }
+	t.Cleanup(func() {
+		localMihomoClientFactory = previous
+		localMihomoListenerCheck = prevCheck
+	})
+	applied, err := SyncLocalMihomo(t.Context(), "synthetic-local-listener-secret")
+	require.NoError(t, err)
+	assert.Equal(t, 1, applied, "a successful push reports only verified listeners")
+	proxies, _, listErr := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, listErr)
+	require.Len(t, proxies, 1)
+	assert.Equal(t, "active", proxies[0].Status)
+	assert.NoError(t, model.ReadyManagedProxy(t.Context(), &proxies[0]))
+	ready := model.LocalMihomoReadySnapshot()
+	require.Len(t, ready, 1)
+	assert.True(t, ready[node.Id].Ready)
+	stored, err := model.GetProxyNode(t.Context(), node.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "synced", stored.SyncStatus)
+}
+
+func TestManagedProxyMihomoLocalModeRejectsWrongSecretAndKeepsExternalMode(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	// External mode is untouched: a non-local controller still syncs through
+	// the provided client and never enters local mode.
+	var calls atomic.Int32
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(controller.Close)
+	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{
+		ControllerURL: common.GetPointer(controller.URL), Secret: common.GetPointer("synthetic-controller-secret"),
+	})
+	require.NoError(t, err)
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Source", Source: "file",
+		Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
+	require.NoError(t, err)
+	var node model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ?", result.SubscriptionID).First(&node).Error)
+	_, err = model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+	_, err = (MihomoClient{Client: controller.Client(), CheckListener: func(context.Context, *model.Proxy) error { return nil }}).Sync(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, calls.Load())
+	_, err = SyncLocalMihomo(t.Context(), "synthetic-local-listener-secret")
+	assert.ErrorIs(t, err, errLocalMihomoNotConfigured)
+}
+
+func TestManagedProxyMihomoLocalModeListenerFailureNeverActivates(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Source", Source: "file",
+		Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
+	require.NoError(t, err)
+	var node model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ?", result.SubscriptionID).First(&node).Error)
+	localMihomoFixture(t, db)
+	_, err = model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+	// mihomo answers 204 even when a listener failed to bind. The panel check is
+	// the only proof, so a silent bind failure must stay unavailable.
+	previous := localMihomoClientFactory
+	localMihomoClientFactory = func() *http.Client {
+		return &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+		})}
+	}
+	t.Cleanup(func() { localMihomoClientFactory = previous })
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	require.NoError(t, listener.Close(), "nothing listens on the allocated port")
+	proxies, _, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, proxies, 1)
+	unavailable, err := model.GetProxyNode(t.Context(), node.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 17890, *unavailable.ListenerPort)
+	_, err = SyncLocalMihomo(t.Context(), "synthetic-local-listener-secret")
+	require.ErrorIs(t, err, ErrMihomoSync)
+	assert.Empty(t, model.LocalMihomoReadySnapshot())
+	assert.ErrorIs(t, model.ReadyManagedProxy(t.Context(), &proxies[0]), model.ErrProxyConflict)
+}
+
+func TestManagedProxyMihomoLocalModeRejectsChangedPlanDuringPush(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Source", Source: "file",
+		Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
+	require.NoError(t, err)
+	var node model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ?", result.SubscriptionID).First(&node).Error)
+	localMihomoFixture(t, db)
+	_, err = model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+	previous := localMihomoClientFactory
+	prevCheck := localMihomoListenerCheck
+	localMihomoClientFactory = func() *http.Client {
+		return &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+			// Change the shared plan while the push is in flight: the result must
+			// be rejected as stale and never mark this host ready.
+			if err := model.DB.Model(&model.ProxyNode{}).Where("id = ?", node.Id).
+				Update("listener_port", 17895).Error; err != nil {
+				return nil, err
+			}
+			return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+		})}
+	}
+	localMihomoListenerCheck = func(context.Context, *model.Proxy) error { return nil }
+	t.Cleanup(func() {
+		localMihomoClientFactory = previous
+		localMihomoListenerCheck = prevCheck
+	})
+	_, err = SyncLocalMihomo(t.Context(), "synthetic-local-listener-secret")
+	require.Error(t, err)
+	assert.Empty(t, model.LocalMihomoReadySnapshot(), "a changed plan can never leave a readiness proof")
+}
