@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/MoeForge/moego/regexp"
@@ -269,11 +270,42 @@ func (e *TransformError) Unwrap() error {
 
 type transformContextKey struct{}
 
+// TransformCallOptions bounds one stage hook call. A zero Timeout keeps the
+// engine's default execution timeout; a positive Timeout replaces it, bounded
+// by MaxCallTimeout. The zero options are what CallTransform uses.
+type TransformCallOptions struct {
+	Timeout time.Duration
+}
+
+type transformCallOptionsKey struct{}
+
+// WithTransformCallOptions sets the options of a CallTransform made with the
+// returned context.
+func WithTransformCallOptions(ctx context.Context, options TransformCallOptions) context.Context {
+	return context.WithValue(ctx, transformCallOptionsKey{}, options)
+}
+
+func transformCallOptionsOf(ctx context.Context) TransformCallOptions {
+	options, _ := ctx.Value(transformCallOptionsKey{}).(TransformCallOptions)
+	return options
+}
+
+// transformCallTimeout is the engine execution timeout for options: the
+// engine's default for the zero options, otherwise the requested timeout
+// bounded by MaxCallTimeout.
+func transformCallTimeout(options TransformCallOptions) time.Duration {
+	if options.Timeout <= 0 {
+		return 0
+	}
+	return min(options.Timeout, MaxCallTimeout)
+}
+
 // CallTransform runs one stage hook, tctx.Stage, and validates the result
 // shape. tctx.Config, req.Body and req.Headers are passed to JavaScript
 // without copies, so the caller must not change them afterwards. Every error
 // is a *TransformError. utils.fetch uses the Fetcher of ctx in ingress and
-// egress; request and outbound have no network.
+// egress; request and outbound have no network. WithTransformCallOptions
+// gives the call a longer execution timeout, bounded by the engine.
 func (p *LoadedPlugin) CallTransform(ctx context.Context, tctx TransformContext, req TransformRequest) (TransformResult, error) {
 	failure := &TransformError{Plugin: p.Meta.Key, Hook: tctx.Stage, Class: TransformErrorFailed}
 	if !slices.Contains(TransformStages, tctx.Stage) || !slices.Contains(p.Meta.transformHooks, tctx.Stage) {
@@ -317,7 +349,8 @@ func (p *LoadedPlugin) CallTransform(ctx context.Context, tctx TransformContext,
 	// utils.paramOverride reads the stage from tctx.
 	tctx.keywordFields = p.Meta.ConfigSchema.KeywordFields()
 	callCtx := context.WithValue(ctx, transformContextKey{}, &tctx)
-	result, effects, err := p.Engine.CallPathWithMemberJSON(callCtx, 0, "effects", tctx.Stage, nil, p.transformHookContext(&tctx), request)
+	callOptions := callOptions{timeout: transformCallTimeout(transformCallOptionsOf(ctx)), jsonMembers: []string{"effects"}}
+	result, effects, err := p.Engine.call(callCtx, callOptions, tctx.Stage, nil, p.hookContext(&tctx), request)
 	if err != nil {
 		failure.classify(err)
 		return TransformResult{}, failure
@@ -342,15 +375,15 @@ func (p *LoadedPlugin) CallReport(ctx context.Context, tctx TransformContext, re
 	tctx.Stage = ReportHook
 	tctx.keywordFields = p.Meta.ConfigSchema.KeywordFields()
 	callCtx := context.WithValue(ctx, transformContextKey{}, &tctx)
-	if _, _, err := p.Engine.call(callCtx, callOptions{discardResult: true}, ReportHook, nil, p.transformHookContext(&tctx), RawJSON(record)); err != nil {
+	if _, _, err := p.Engine.call(callCtx, callOptions{discardResult: true}, ReportHook, nil, p.hookContext(&tctx), RawJSON(record)); err != nil {
 		failure.classify(err)
 		return failure
 	}
 	return nil
 }
 
-// transformHookContext is the ctx argument of a stage, reply or report hook.
-func (p *LoadedPlugin) transformHookContext(tctx *TransformContext) map[string]any {
+// hookContext is the ctx argument of a stage, reply or report hook.
+func (p *LoadedPlugin) hookContext(tctx *TransformContext) map[string]any {
 	tctx.Config = reviewSafeConfig(p.Meta.Key, tctx.Config)
 	config := p.hookConfig(tctx)
 	if len(config) == 0 {
@@ -547,7 +580,7 @@ func (p *LoadedPlugin) CallReply(ctx context.Context, tctx TransformContext, str
 	}
 	tctx.keywordFields = p.Meta.ConfigSchema.KeywordFields()
 	callCtx := context.WithValue(ctx, transformContextKey{}, &tctx)
-	result, _, err := p.Engine.call(callCtx, callOptions{}, ReplyHook, nil, p.transformHookContext(&tctx), map[string]any{"stream": stream, "outputs": items})
+	result, _, err := p.Engine.call(callCtx, callOptions{}, ReplyHook, nil, p.hookContext(&tctx), map[string]any{"stream": stream, "outputs": items})
 	if err != nil {
 		failure.classify(err)
 		return ReplyResult{}, failure

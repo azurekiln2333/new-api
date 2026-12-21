@@ -94,7 +94,7 @@ func TestManagedMihomoProcessNeverStartsByDefaultOrWithoutABinary(t *testing.T) 
 }
 
 func TestManagedMihomoProcessRejectsNonLoopbackControllerAndLooseDirectory(t *testing.T) {
-	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nsleep 60\n")
+	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
 
 	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: "0.0.0.0:19090"}
 	_, _, err := process.Ensure(context.Background())
@@ -127,7 +127,7 @@ func TestManagedMihomoProcessRejectsNonLoopbackControllerAndLooseDirectory(t *te
 }
 
 func TestManagedMihomoProcessStartsOnceAnswersItsSecretAndStopsWithTheLifecycle(t *testing.T) {
-	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nsleep 60\n")
+	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
 	controller, auth := stubMihomoController(t)
 	workDir := restrictedWorkDir(t)
 	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: workDir, Controller: stubControllerAddress(t, controller), Startup: 5 * time.Second}
@@ -173,7 +173,7 @@ func TestManagedMihomoProcessStartsOnceAnswersItsSecretAndStopsWithTheLifecycle(
 }
 
 func TestManagedMihomoProcessCleansUpWhenTheParentContextEnds(t *testing.T) {
-	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nsleep 60\n")
+	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
 	controller, _ := stubMihomoController(t)
 	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: stubControllerAddress(t, controller), Startup: 5 * time.Second}
 	lifecycle, cancel := context.WithCancel(context.Background())
@@ -202,7 +202,7 @@ func TestManagedMihomoProcessReportsAnExitedChild(t *testing.T) {
 }
 
 func TestManagedMihomoProcessTimesOutAndKillsAnUnreadyChild(t *testing.T) {
-	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nsleep 60\n")
+	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
 	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: unusedLocalControllerAddress(t), Startup: 300 * time.Millisecond}
 	t.Cleanup(process.Stop)
 
@@ -212,7 +212,7 @@ func TestManagedMihomoProcessTimesOutAndKillsAnUnreadyChild(t *testing.T) {
 }
 
 func TestManagedMihomoProcessConcurrentEnsureStartsOneChild(t *testing.T) {
-	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nsleep 60\n")
+	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
 	controller, _ := stubMihomoController(t)
 	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: stubControllerAddress(t, controller), Startup: 5 * time.Second}
 	t.Cleanup(process.Stop)

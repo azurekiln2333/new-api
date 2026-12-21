@@ -239,7 +239,9 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 	cmd := exec.CommandContext(childContext, binary, "-d", workDir, "-f", configPath)
 	cmd.Dir = workDir
 	cmd.Env = []string{"HOME=" + workDir, "TZ=UTC"}
-	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	// Leaving Stdout/Stderr nil connects them directly to os.DevNull without
+	// allocating pipes or waiting on inherited pipe descriptors during reap.
+	cmd.Stdout, cmd.Stderr = nil, nil
 	cmd.Cancel = func() error { return cmd.Process.Kill() }
 	cmd.WaitDelay = managedMihomoStopWait
 	if err := cmd.Start(); err != nil {
