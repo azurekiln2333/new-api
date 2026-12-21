@@ -866,6 +866,7 @@ func TestGetRankingsSnapshotSingleflightAndSWR(t *testing.T) {
 	resetCache := func() {
 		rankingCacheMu.Lock()
 		clear(rankingCache)
+		clear(rankingWarmPeriods)
 		rankingCacheMu.Unlock()
 		rankingRefreshMu.Lock()
 		clear(rankingRefreshFlight)
@@ -957,14 +958,15 @@ func TestGetRankingsSnapshotSingleflightAndSWR(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 	assert.EqualValues(t, 2, builds.Load())
 
-	// 3. Startup prewarm must not cache an empty snapshot, and the periodic tick
-	// must build a missing snapshot so a restart or a new calendar key never
-	// stays cold until someone opens the page.
+	// 3. Startup prewarm must not cache an empty snapshot, and a periodic tick
+	// must not pre-populate an unread period on a brand-new server before the
+	// first visit; once a period has been warmed/visited, periodic prewarm keeps
+	// it fresh even across key rollovers.
 	resetCache()
 	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
 		return &RankingsResponse{}, nil
 	}
-	prewarmRankingsSnapshot("rolling_7d")
+	prewarmRankingsSnapshot("rolling_7d", false)
 	rankingCacheMu.Lock()
 	assert.Empty(t, rankingCache, "startup prewarm skips caching an empty snapshot")
 	rankingCacheMu.Unlock()
@@ -974,13 +976,14 @@ func TestGetRankingsSnapshotSingleflightAndSWR(t *testing.T) {
 		tickBuilds.Add(1)
 		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 42}}, nil
 	}
-	prewarmRankingsSnapshot("rolling_7d")
-	assert.EqualValues(t, 1, tickBuilds.Load(), "periodic prewarm builds a missing snapshot")
+	prewarmRankingsSnapshot("rolling_7d", true)
+	assert.Zero(t, tickBuilds.Load(), "periodic prewarm skips unread periods on a brand-new server")
 	rankingCacheMu.Lock()
-	assert.Len(t, rankingCache, 1, "the missing snapshot is now cached")
+	assert.Empty(t, rankingCache)
 	rankingCacheMu.Unlock()
 
-	// Once a snapshot is cached and nearing expiry, periodic prewarm refreshes it.
+	// Once a visitor reads the period, periodic prewarm refreshes it when nearing
+	// expiry and rebuilds it if the calendar key rolls over.
 	first, err := GetRankingsSnapshot(context.Background(), "rolling_7d")
 	require.NoError(t, err)
 	assert.EqualValues(t, 42, first.Totals.TotalTokens)
@@ -993,10 +996,23 @@ func TestGetRankingsSnapshotSingleflightAndSWR(t *testing.T) {
 	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
 		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 84}}, nil
 	}
-	prewarmRankingsSnapshot("rolling_7d")
+	prewarmRankingsSnapshot("rolling_7d", true)
 	refreshedSnap, err := GetRankingsSnapshot(context.Background(), "rolling_7d")
 	require.NoError(t, err)
 	assert.EqualValues(t, 84, refreshedSnap.Totals.TotalTokens)
+
+	// Simulate midnight calendar key rollover: cache entry for the new key is
+	// absent, yet the period is warm so periodic prewarm builds it immediately.
+	rankingCacheMu.Lock()
+	clear(rankingCache)
+	rankingCacheMu.Unlock()
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 126}}, nil
+	}
+	prewarmRankingsSnapshot("rolling_7d", true)
+	rolledSnap, err := GetRankingsSnapshot(context.Background(), "rolling_7d")
+	require.NoError(t, err)
+	assert.EqualValues(t, 126, rolledSnap.Totals.TotalTokens)
 }
 
 // installRankingTestDB gives a ranking test a SQLite snapshot source, since the
@@ -1032,6 +1048,7 @@ func rankingRedisFixture(t *testing.T) *miniredis.Miniredis {
 func resetRankingCacheForTest() {
 	rankingCacheMu.Lock()
 	clear(rankingCache)
+	clear(rankingWarmPeriods)
 	rankingCacheMu.Unlock()
 	rankingRefreshMu.Lock()
 	clear(rankingRefreshFlight)
@@ -1051,7 +1068,7 @@ func TestRankingsPrewarmCoversEveryPeriod(t *testing.T) {
 		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 64}}, nil
 	}
 
-	prewarmRankingsSnapshots()
+	prewarmRankingsSnapshots(false)
 
 	require.Len(t, built, len(rankingPrewarmPeriods), "startup prewarm builds every canonical period once")
 	for _, period := range rankingPrewarmPeriods {
@@ -1084,9 +1101,19 @@ func TestRankingsSharedRedisSnapshotServesColdNode(t *testing.T) {
 	cacheKey, err := rankingRefreshKey(context.Background(), config, now)
 	require.NoError(t, err)
 
-	// Publish exactly what the other node would have written, then forget it
-	// locally to model a fresh process.
-	publishRankingSnapshot(cacheKey, &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 777}})
+	// Publish exactly what the other node would have written, including coverage
+	// metadata, then forget it locally to model a fresh process.
+	publishRankingSnapshot("rolling_7d", cacheKey, &RankingsResponse{
+		Totals: RankingTokenTotals{TotalTokens: 777},
+		Coverage: model.UsageStatisticsCoverageView{
+			StartTimestamp: 1000,
+			EndTimestamp:   2000,
+		},
+		PreviousCoverage: model.UsageStatisticsCoverageView{
+			StartTimestamp: 1,
+			EndTimestamp:   999,
+		},
+	})
 	resetRankingCacheForTest()
 
 	var builds atomic.Int32
@@ -1098,6 +1125,9 @@ func TestRankingsSharedRedisSnapshotServesColdNode(t *testing.T) {
 	snapshot, err := GetRankingsSnapshot(context.Background(), "week")
 	require.NoError(t, err)
 	assert.EqualValues(t, 777, snapshot.Totals.TotalTokens, "cold node serves the shared snapshot")
+	assert.Equal(t, int64(1000), snapshot.Coverage.StartTimestamp, "coverage metadata survives Redis round-trip")
+	assert.Equal(t, int64(2000), snapshot.Coverage.EndTimestamp)
+	assert.Equal(t, int64(999), snapshot.PreviousCoverage.EndTimestamp)
 	assert.Zero(t, builds.Load(), "a shared snapshot hit must not reach the database")
 
 	// The promoted local entry now answers without touching Redis again.
@@ -1185,7 +1215,7 @@ func TestRankingsPrewarmAdoptsSharedSnapshotNearExpiry(t *testing.T) {
 		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 1}}, nil
 	}
 
-	prewarmRankingsSnapshot("rolling_24h")
+	prewarmRankingsSnapshot("rolling_24h", false)
 	assert.Zero(t, builds.Load(), "a newer shared snapshot near expiry must skip the rebuild")
 
 	rankingCacheMu.Lock()
@@ -1297,7 +1327,7 @@ func TestRankingsPrewarmTakesSingleNodeLease(t *testing.T) {
 		blockedBuilds.Add(1)
 		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 12}}, nil
 	}
-	prewarmRankingsSnapshot("rolling_24h")
+	prewarmRankingsSnapshot("rolling_24h", false)
 	assert.Zero(t, blockedBuilds.Load(), "a held lease keeps this node out of the rebuild")
 	remaining, err := common.RDB.Get(context.Background(), rankingRedisLockKey(cacheKey)).Result()
 	require.NoError(t, err)
@@ -1305,7 +1335,7 @@ func TestRankingsPrewarmTakesSingleNodeLease(t *testing.T) {
 
 	// With the lease free this node builds and releases it afterwards.
 	require.NoError(t, common.RDB.Del(context.Background(), rankingRedisLockKey(cacheKey)).Err())
-	prewarmRankingsSnapshot("rolling_24h")
+	prewarmRankingsSnapshot("rolling_24h", false)
 	assert.EqualValues(t, 1, blockedBuilds.Load(), "the lease holder rebuilds the period")
 	_, err = common.RDB.Get(context.Background(), rankingRedisLockKey(cacheKey)).Result()
 	require.ErrorIs(t, err, redis.Nil, "the owner releases its lease when the rebuild ends")

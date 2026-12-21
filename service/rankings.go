@@ -132,10 +132,14 @@ type rankingPeriodConfig struct {
 // rankingCacheItem is one snapshot held by this node. ExpiresAt is the logical
 // refresh boundary: past it the entry is stale but still serveable, while the
 // data stays resident until Redis' retention bound drops it. The same item
-// travels through Redis, so its JSON fields are the cross-node wire format.
+// travels through Redis, so its JSON fields are the cross-node wire format;
+// Coverage and PreviousCoverage are carried explicitly because RankingsResponse
+// excludes them from its nested HTTP data payload.
 type rankingCacheItem struct {
-	ExpiresAt int64             `json:"expires_at"`
-	Data      *RankingsResponse `json:"data"`
+	ExpiresAt        int64                             `json:"expires_at"`
+	Data             *RankingsResponse                 `json:"data"`
+	Coverage         model.UsageStatisticsCoverageView `json:"coverage"`
+	PreviousCoverage model.UsageStatisticsCoverageView `json:"previous_coverage"`
 }
 
 type rankingModelMeta struct {
@@ -156,8 +160,9 @@ type vendorAggregate struct {
 }
 
 var (
-	rankingCacheMu sync.Mutex
-	rankingCache   = map[string]rankingCacheItem{}
+	rankingCacheMu     sync.Mutex
+	rankingCache       = map[string]rankingCacheItem{}
+	rankingWarmPeriods = map[string]bool{}
 	// rankingRefreshFlight holds the background rebuild of an expired entry
 	// (stale-while-revalidate), so foreground readers and the prewarm tick
 	// never stack duplicate rebuilds for one key.
@@ -211,6 +216,8 @@ func loadRankingSnapshotFromRedis(ctx context.Context, cacheKey string) (ranking
 	if common.Unmarshal(raw, &item) != nil || item.Data == nil || item.ExpiresAt <= 0 {
 		return rankingCacheItem{}, false
 	}
+	item.Data.Coverage = item.Coverage
+	item.Data.PreviousCoverage = item.PreviousCoverage
 	return item, true
 }
 
@@ -330,7 +337,7 @@ func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.T
 		flight.data = data
 		flight.err = err
 		if err == nil && (!skipEmptyCache || data.Totals.TotalTokens > 0 || len(data.Models) > 0) {
-			publishRankingSnapshot(cacheKey, data)
+			publishRankingSnapshot(config.id, cacheKey, data)
 		}
 	}()
 
@@ -339,10 +346,18 @@ func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.T
 
 // publishRankingSnapshot stores one finished snapshot in this node's memory and
 // in the shared Redis cache, so the other nodes serve it immediately.
-func publishRankingSnapshot(cacheKey string, data *RankingsResponse) {
-	item := rankingCacheItem{ExpiresAt: time.Now().Add(rankingCacheTTL).Unix(), Data: data}
+func publishRankingSnapshot(period, cacheKey string, data *RankingsResponse) {
+	item := rankingCacheItem{
+		ExpiresAt:        time.Now().Add(rankingCacheTTL).Unix(),
+		Data:             data,
+		Coverage:         data.Coverage,
+		PreviousCoverage: data.PreviousCoverage,
+	}
 	rankingCacheMu.Lock()
 	rankingCache[cacheKey] = item
+	if period != "" {
+		rankingWarmPeriods[period] = true
+	}
 	rankingCacheMu.Unlock()
 	storeRankingSnapshotInRedis(cacheKey, item)
 }
@@ -381,41 +396,43 @@ const (
 
 var rankingPrewarmOnce sync.Once
 
-// StartRankingsPrewarm warms all ranking periods shortly after startup and then
-// keeps them fresh every 5 minutes. Each tick claims a short Redis lease, so in
-// a multi-node deployment one node rebuilds while the others keep serving the
-// shared snapshot. Without Redis each node warms its own memory cache.
+// StartRankingsPrewarm warms all ranking periods shortly after startup when
+// historical data already exists, and then keeps warmed periods fresh every
+// 5 minutes without pre-populating an unread cache on a brand-new server. Each
+// tick claims a short Redis lease, so in a multi-node deployment one node
+// rebuilds while the others keep serving the shared snapshot.
 func StartRankingsPrewarm() {
 	rankingPrewarmOnce.Do(func() {
 		go func() {
 			timer := time.NewTimer(rankingPrewarmDelay)
 			defer timer.Stop()
 			<-timer.C
-			prewarmRankingsSnapshots()
+			prewarmRankingsSnapshots(false)
 
 			ticker := time.NewTicker(rankingPrewarmInterval)
 			defer ticker.Stop()
 			for range ticker.C {
-				prewarmRankingsSnapshots()
+				prewarmRankingsSnapshots(true)
 			}
 		}()
 	})
 }
 
-// prewarmRankingsSnapshots refreshes every canonical period serially. A fresh
-// snapshot is skipped, but a missing one is always built: skipping unseen keys
-// would leave a restart or a midnight rollover on a new calendar key cold until
-// someone opened the page.
-func prewarmRankingsSnapshots() {
+// prewarmRankingsSnapshots refreshes canonical periods serially. Startup runs
+// with onlyIfWarm=false so every period with existing data is warmed immediately;
+// periodic ticks run with onlyIfWarm=true so previously warmed or visited
+// periods stay fresh (including across midnight calendar rollovers) without
+// caching unread periods on a brand-new server before the first visit.
+func prewarmRankingsSnapshots(onlyIfWarm bool) {
 	if model.DB == nil {
 		return
 	}
 	for _, period := range rankingPrewarmPeriods {
-		prewarmRankingsSnapshot(period)
+		prewarmRankingsSnapshot(period, onlyIfWarm)
 	}
 }
 
-func prewarmRankingsSnapshot(period string) {
+func prewarmRankingsSnapshot(period string, onlyIfWarm bool) {
 	config, err := rankingConfig(period)
 	if err != nil {
 		return
@@ -431,7 +448,10 @@ func prewarmRankingsSnapshot(period string) {
 	// Treat an entry within the prewarm lead as stale here: another node may have
 	// already refreshed the period into Redis, and consulting it keeps this node
 	// from rebuilding the same aggregation a second time.
-	item, cached := cachedRankingSnapshot(ctx, cacheKey, now, rankingPrewarmLead)
+	item, cached := cachedRankingSnapshot(ctx, config.id, cacheKey, now, rankingPrewarmLead)
+	if onlyIfWarm && !cached && !isRankingPeriodWarm(config.id) {
+		return
+	}
 	if cached && item.ExpiresAt-now.Unix() > int64(rankingPrewarmLead/time.Second) {
 		return
 	}
@@ -470,7 +490,7 @@ func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse,
 		return nil, err
 	}
 
-	item, cached := cachedRankingSnapshot(ctx, cacheKey, now, 0)
+	item, cached := cachedRankingSnapshot(ctx, config.id, cacheKey, now, 0)
 	if cached {
 		if now.Unix() < item.ExpiresAt {
 			return item.Data, nil
@@ -508,7 +528,14 @@ func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse,
 // node that did not run the rebuild still switches to fresh data without SQL.
 // A local entry that is merely stale is returned when Redis has nothing newer,
 // and the caller then rebuilds it in the background.
-func cachedRankingSnapshot(ctx context.Context, cacheKey string, now time.Time, freshFor time.Duration) (rankingCacheItem, bool) {
+func isRankingPeriodWarm(period string) bool {
+	rankingCacheMu.Lock()
+	warm := rankingWarmPeriods[period]
+	rankingCacheMu.Unlock()
+	return warm
+}
+
+func cachedRankingSnapshot(ctx context.Context, period, cacheKey string, now time.Time, freshFor time.Duration) (rankingCacheItem, bool) {
 	rankingCacheMu.Lock()
 	local, hasLocal := rankingCache[cacheKey]
 	rankingCacheMu.Unlock()
@@ -520,6 +547,9 @@ func cachedRankingSnapshot(ctx context.Context, cacheKey string, now time.Time, 
 	if hasShared && (!hasLocal || shared.ExpiresAt > local.ExpiresAt) {
 		rankingCacheMu.Lock()
 		rankingCache[cacheKey] = shared
+		if period != "" {
+			rankingWarmPeriods[period] = true
+		}
 		rankingCacheMu.Unlock()
 		return shared, true
 	}
