@@ -1304,6 +1304,168 @@ func TestRequestFilterGoMatchesShippedPlugin(t *testing.T) {
 	}
 }
 
+func TestRequestFilterFastPathLargeKeywordListAndUnicode(t *testing.T) {
+	source, err := plugins.Source("request-filter")
+	require.NoError(t, err)
+	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{Key: "request-filter"})
+	require.NoError(t, err)
+	require.True(t, filterSubsetApplies(plugin.Engine.SourceSHA256()), "the shipped program must have a verified Go subset")
+	words := make([]string, 48)
+	for index := range words {
+		words[index] = fmt.Sprintf("词%02d", index)
+	}
+	largeWords, err := common.Marshal(strings.Join(words, "\n") + "\nalpha\nBeta")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, config, body string
+	}{
+		{"keyword list over 32 words stays in Go", `{"keywords":` + string(largeWords) + `}`, `{"messages":[{"role":"user","content":"one"},{"role":"user","content":"词40 词02 ALPHA 词07 词33"}]}`},
+		{"keyword list over 32 words keeps first end order", `{"hitAction":"observe","keywords":` + string(largeWords) + `}`, `{"messages":[{"role":"user","content":"词45 词01 词45 词45 词45 词45 词45 词45 词45 词45 词45"}]}`},
+		{"case-insensitive Chinese rule", `{"rules":[{"id":"cn","pattern":"项目计划"}]}`, `{"messages":[{"role":"user","content":"请查看项目计划"}]}`},
+		{"case-insensitive non-ASCII Latin rule", `{"rules":[{"id":"cafe","pattern":"Café"}]}`, `{"messages":[{"role":"user","content":"CAFÉ au lait"}]}`},
+		{"case-insensitive Cyrillic rule", `{"rules":[{"id":"cyr","pattern":"Привет"}]}`, `{"messages":[{"role":"user","content":"пРИВЕТ мир"}]}`},
+		{"Greek capital sigma falls back to JavaScript", `{"rules":[{"id":"gr","pattern":"Σοφία"}]}`, `{"messages":[{"role":"user","content":"ΣΟΦΊΑ"}]}`},
+		{"case-insensitive lowercase Greek rule", `{"rules":[{"id":"gr","pattern":"σοφία"}]}`, `{"messages":[{"role":"user","content":"μια σοφία εδώ"}]}`},
+		{"case-sensitive Greek rule with sigma", `{"rules":[{"id":"gr","caseSensitive":true,"pattern":"οδος"}]}`, `{"messages":[{"role":"user","content":"οδος"}]}`},
+		{"case-sensitive non-ASCII rule", `{"rules":[{"id":"cn","caseSensitive":true,"pattern":"项目计划"}]}`, `{"messages":[{"role":"user","content":"请查看项目计划"}]}`},
+		{"case-sensitive non-ASCII rule differs from lowercase text", `{"rules":[{"id":"cafe","caseSensitive":true,"pattern":"Café"}]}`, `{"messages":[{"role":"user","content":"CAFÉ au lait"}]}`},
+		{"Turkish dotted capital I keyword text falls back to JavaScript", `{"rules":[{"id":"i","pattern":"İstanbul"}]}`, `{"messages":[{"role":"user","content":"i\u0307stanbul"}]}`},
+		{"Turkish dotted capital I clean text falls back to JavaScript", `{"rules":[{"id":"i","pattern":"istanbul"}]}`, `{"messages":[{"role":"user","content":"İSTANBUL"}]}`},
+		{"Greek capital sigma pattern falls back to JavaScript", `{"rules":[{"id":"gr","pattern":"ΟΔΟΣ"}]}`, `{"messages":[{"role":"user","content":"η οδοσ"}]}`},
+		{"Greek capital sigma text falls back to JavaScript", `{"rules":[{"id":"gr","pattern":"οδοσ"}]}`, `{"messages":[{"role":"user","content":"ΟΔΟΣ"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config, err := plugin.ValidateConfig([]byte(tc.config))
+			require.NoError(t, err)
+			instance := request_plugin_setting.Instance{ID: "fastpath-" + tc.name, Plugin: "request-filter", Config: config}
+			call := Call{Stage: StageIngress, Format: "openai", Body: []byte(tc.body)}
+			got, supported := (&Plan{}).filterInstance(t.Context(), call, &instance, plugin, call.Body)
+			want, err := plugin.CallTransform(t.Context(), jsplugin.TransformContext{Stage: StageIngress, Format: call.Format, Config: config, Instance: jsplugin.TransformInstance{ID: instance.ID}}, jsplugin.TransformRequest{Body: call.Body})
+			require.NoError(t, err)
+			if strings.Contains(tc.name, "falls back to JavaScript") {
+				assert.False(t, supported, "a code point JavaScript lowers differently must run JavaScript")
+				return
+			}
+			require.True(t, supported, "the fast path must answer the case")
+			assert.Equal(t, want, got)
+		})
+	}
+	// A keyword list over 32 words with the first 32 already found keeps the
+	// same first-end order as the JavaScript matcher.
+	config, err := plugin.ValidateConfig([]byte(`{"keywords":` + string(largeWords) + `}`))
+	require.NoError(t, err)
+	for _, body := range []string{
+		`{"messages":[{"role":"user","content":"alpha Beta 词03 词04 词05 词06 词07 词08 词09 词10 词11 词12 词13 词14 词15 词16 词17 词18 词19 词20 词21 词22 词23 词24 词25 词26 词27 词28 词29 词30 词31 词32 词33 词34 词40 词41 词42 词43 词44 词45 词46 词47"}]}`,
+		`{"messages":[{"role":"user","content":"词47 词46 词45 词44 词43 词42 词41 词40 词39 词38 词37 词36 词35 词34 词33 词32 词31 词30 词29 词28 词27 词26 词25 词24 词23 词22 词21 词20 词19 词18 词17 词16 词15 词14 词13 词12 词11 词10 词09 词08 词07 词06 词05 词04 词03 词02 词01 alpha Beta"}]}`,
+	} {
+		instance := request_plugin_setting.Instance{ID: "fastpath-32-cap", Plugin: "request-filter", Config: config}
+		call := Call{Stage: StageIngress, Format: "openai", Body: []byte(body)}
+		got, supported := (&Plan{}).filterInstance(t.Context(), call, &instance, plugin, call.Body)
+		want, err := plugin.CallTransform(t.Context(), jsplugin.TransformContext{Stage: StageIngress, Format: call.Format, Config: config, Instance: jsplugin.TransformInstance{ID: instance.ID}}, jsplugin.TransformRequest{Body: call.Body})
+		require.NoError(t, err)
+		require.True(t, supported)
+		assert.Equal(t, want, got)
+		require.NotNil(t, got.Findings)
+		assert.Equal(t, 32, got.Findings[0].Count)
+	}
+}
+
+func TestRequestFilterReviewHookBudget(t *testing.T) {
+	// A configured review timeout is what the site-model call itself gets, so
+	// the hook needs that window plus the margin before it applies its verdict;
+	// the engine's MaxCallTimeout caps an out-of-range setting.
+	require.Equal(t, 10*time.Second, filterReviewHookTimeout([]byte(`{"reviewTimeoutSeconds":5}`)))
+	require.Equal(t, 10*time.Second, filterReviewHookTimeout([]byte(`{"reviewEnabled":true}`)))
+	require.Equal(t, 20*time.Second, filterReviewHookTimeout([]byte(`{"reviewTimeoutSeconds":15}`)))
+	require.Greater(t, filterReviewHookTimeout([]byte(`{"reviewTimeoutSeconds":15}`)), 5*time.Second, "a 15s review is never stopped by the 5s default")
+	require.Equal(t, 20*time.Second, filterReviewHookTimeout([]byte(`{"reviewTimeoutSeconds":600}`)), "the schema's 15s review ceiling bounds the hook")
+	// The fast path keeps declining a review instance, so its Javascript chain
+	// is what receives the extended timeout.
+	source, err := plugins.Source("request-filter")
+	require.NoError(t, err)
+	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{Key: "request-filter"})
+	require.NoError(t, err)
+	body := []byte(`{"messages":[{"role":"user","content":"project falcon"}]}`)
+	for _, config := range []string{`{"reviewEnabled":true,"rules":[{"id":"falcon","pattern":"project falcon"}]}`, `{"reviewEnabled":true,"keywords":"project falcon"}`} {
+		got, supported := (&Plan{}).filterInstance(t.Context(), Call{Stage: StageIngress, Format: "openai", Body: body}, &request_plugin_setting.Instance{ID: "review-timeout-fast", Plugin: "request-filter", Config: []byte(config)}, plugin, body)
+		assert.False(t, supported)
+		assert.Equal(t, jsplugin.TransformResult{}, got)
+	}
+}
+
+func TestRequestFilterReviewTimeoutOutlivesDefaultCallTimeout(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousRegistry := jsplugin.DefaultRegistry
+	jsplugin.DefaultRegistry = jsplugin.NewRegistry()
+	t.Cleanup(func() { jsplugin.DefaultRegistry = previousRegistry })
+	// The hook of the shipped program waits inside utils.reviewModel longer
+	// than the engine's 5s default: the review's own timeout must carry it.
+	previousRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	previousReview := reviewRelay.Load()
+	t.Cleanup(func() { common.RedisEnabled = previousRedis; reviewRelay.Store(previousReview) })
+	source, err := plugins.Source("request-filter")
+	require.NoError(t, err)
+	_, err = jsplugin.DefaultRegistry.Register(source, jsplugin.Options{Key: "request-filter", Concurrency: 1})
+	require.NoError(t, err)
+	token := newReviewToken(t, "SyntheticReviewTimeoutCredential1234567890")
+	encoded, err := common.Marshal(map[string]any{"reviewEnabled": true, "reviewModel": "saved-model", "reviewEndpoint": "/v1/chat/completions", "reviewPrompt": "saved administrator policy", "reviewTimeoutSeconds": 6, "reviewTokenId": token.Id, "keywords": "project falcon"})
+	require.NoError(t, err)
+	instances, err := common.Marshal([]request_plugin_setting.Instance{{ID: "review-timeout", Plugin: "request-filter", ReviewOwnerID: token.UserId, Name: "Review", Enabled: true, Global: true, Config: encoded}})
+	require.NoError(t, err)
+	setInstances(t, string(instances))
+	// The review relay waits past the engine's 5s default and answers.
+	waited := make(chan time.Duration, 1)
+	SetReviewRelayFunc(func(ctx context.Context, credential []byte, request jsplugin.ReviewModelRequest) jsplugin.ReviewModelResult {
+		call := common.SiteReviewFrom(common.WithSiteReviewCall(ctx, "source", request.Model))
+		if call.ClaimDispatch() != nil {
+			return jsplugin.ReviewFailure("rate_limited")
+		}
+		require.Equal(t, 6000, request.TimeoutMS)
+		started := time.Now()
+		select {
+		case <-time.After(5600 * time.Millisecond):
+		case <-ctx.Done():
+			return jsplugin.ReviewFailure("timeout")
+		}
+		waited <- time.Since(started)
+		return jsplugin.ReviewModelResult{Verdict: "allowed", Category: "none"}
+	})
+	t.Cleanup(func() {
+		reviewCosts.Lock()
+		reviewCosts.verdicts = map[[32]byte]reviewCacheEntry{}
+		reviewCosts.inflight = map[[32]byte]*reviewFlight{}
+		reviewCosts.users = map[int][]time.Time{}
+		reviewCosts.Unlock()
+	})
+	plan := newPlanOf(request_plugin_setting.GetInstances())
+	require.NotNil(t, plan)
+	body := []byte(`{"messages":[{"role":"user","content":"project falcon please"}]}`)
+	outcome := plan.Run(t.Context(), Call{Stage: StageIngress, Format: "openai", Body: body, User: jsplugin.TransformUser{ID: 812352, Username: "review-user"}})
+	require.Nil(t, outcome.Failed, "the review outlives the default call timeout instead of failing the request")
+	assert.Nil(t, outcome.Rejected)
+	require.Len(t, outcome.Steps, 1)
+	require.NotNil(t, outcome.Steps[0].Review)
+	assert.Equal(t, "allowed", outcome.Steps[0].Review.Verdict)
+	require.Len(t, waited, 1)
+	assert.Greater(t, <-waited, 5*time.Second)
+}
+
+func TestRequestFilterPlainHookStillHasBoundedTimeout(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	plugin, err := jsplugin.DefaultRegistry.Register(`export const meta={apiVersion:1,key:"rp-slow-plain",name:"Slow",version:"1.0.0",author:{name:"Test"}};
+export function ingress(){for(;;){}}`, jsplugin.Options{Key: "rp-slow-plain", Timeout: 150 * time.Millisecond, Concurrency: 1})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	plan := &Plan{instances: []request_plugin_setting.Instance{{ID: "slow-plain", Plugin: "rp-slow-plain", Name: "Slow", Enabled: true, Global: true, Config: []byte(`{}`)}}}
+	call := Call{Stage: StageIngress, Format: "openai", Body: []byte(`{"messages":[{"role":"user","content":"hello"}]}`)}
+	started := time.Now()
+	_, class, err := plan.runInstance(t.Context(), call, &plan.instances[0], plugin, call.Body, nil)
+	require.Error(t, err)
+	assert.Equal(t, jsplugin.TransformErrorTimeout, class)
+	assert.Less(t, time.Since(started), 2*time.Second, "a hook without a review keeps the engine's bounded timeout")
+}
+
 func TestRequestFilterGeminiDocumentMatchesJavaScript(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	source, err := plugins.Source("request-filter")

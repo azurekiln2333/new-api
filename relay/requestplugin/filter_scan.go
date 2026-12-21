@@ -114,16 +114,17 @@ func (p *Plan) filterInstance(ctx context.Context, call Call, instance *request_
 		if rule.Type == "regex" || !utf8.ValidString(rule.Pattern) {
 			return jsplugin.TransformResult{}, false
 		}
-		// ECMAScript's Unicode lowercase differs from Go's simple lowercase
-		// for a few contextual/expanding mappings. Leave those rules to JS.
-		if !rule.CaseSensitive && !filterASCII(rule.Pattern) {
-			return jsplugin.TransformResult{}, false
+		// A case-insensitive rule compares lowercased text, so a pattern with a
+		// code point JavaScript lowers differently (see filterLower) stays on JS.
+		if !rule.CaseSensitive {
+			lowered, ok := filterLower(rule.Pattern)
+			if !ok {
+				return jsplugin.TransformResult{}, false
+			}
+			rule.Pattern = lowered
 		}
 		if rule.ID == "" {
 			rule.ID = "rule-" + strconv.Itoa(index+1)
-		}
-		if !rule.CaseSensitive {
-			rule.Pattern = strings.ToLower(rule.Pattern)
 		}
 	}
 	config.digest = sha256.Sum256(instance.Config)
@@ -136,11 +137,9 @@ func (p *Plan) filterInstance(ctx context.Context, call Call, instance *request_
 			config.words = append(config.words, word)
 		}
 	}
-	// The host keyword matcher caps distinct matches to 32 per call. Keep
-	// larger lists on JS until segment aggregation preserves that global cap.
-	if len(config.words) > 32 {
-		return jsplugin.TransformResult{}, false
-	}
+	// The host keyword matcher caps distinct matches to 32 per call. The
+	// segments of one request are searched in order and merged under the same
+	// cap, which is the order of first end in the joined text.
 	for _, word := range config.words {
 		if strings.ContainsAny(word, "\r\n") {
 			return jsplugin.TransformResult{}, false
@@ -355,13 +354,27 @@ func filterBodyHasAttachments(body []byte) bool {
 	return false
 }
 
-func filterASCII(text string) bool {
-	for index := range len(text) {
-		if text[index] >= utf8.RuneSelf {
-			return false
+// filterLoweredRules reports whether any rule compares an insensitive
+// pattern, so the segment's texts need their lowercased forms.
+func filterLoweredRules(config *filterConfig) bool {
+	for _, rule := range config.Rules {
+		if !rule.CaseSensitive {
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// filterLower returns text as JavaScript's toLowerCase writes it. It reports
+// false for the two places where Unicode's default full lowercase is not a
+// per-code-point simple mapping, which JavaScript applies and Go does not:
+// U+0130 expands to "i" plus a combining dot, and a capital sigma at the end
+// of a word becomes a final sigma. Those rules and texts stay on JavaScript.
+func filterLower(text string) (string, bool) {
+	if strings.ContainsAny(text, "\u0130\u03a3") {
+		return "", false
+	}
+	return strings.ToLower(text), true
 }
 
 func filterHasText(value gjson.Result) bool {
@@ -403,14 +416,21 @@ func (p *Plan) filterSegment(plugin *jsplugin.LoadedPlugin, instance *request_pl
 	if !ok {
 		return filterVerdict{}, false
 	}
+	// JavaScript compares against the lowercased text for an insensitive rule.
+	lowered := texts
+	if filterLoweredRules(config) {
+		lowered = make([]string, len(texts))
+		for index, text := range texts {
+			if lowered[index], ok = filterLower(text); !ok {
+				return filterVerdict{}, false
+			}
+		}
+	}
 	verdict := filterVerdict{rule: len(config.Rules)}
 	for index, rule := range config.Rules {
-		for _, text := range texts {
+		for textIndex, text := range texts {
 			if !rule.CaseSensitive {
-				if !filterASCII(text) {
-					return filterVerdict{}, false
-				}
-				text = strings.ToLower(text)
+				text = lowered[textIndex]
 			}
 			if strings.Contains(text, rule.Pattern) {
 				verdict.rule = index
@@ -422,6 +442,8 @@ func (p *Plan) filterSegment(plugin *jsplugin.LoadedPlugin, instance *request_pl
 		}
 	}
 	if len(config.words) > 0 && len(texts) > 0 {
+		// utils.keywords lowercases on its own, exactly as the hook calls it
+		// on the text it collected.
 		for _, word := range plugin.MatchKeywords(config.context, "keywords", strings.Join(texts, "\n"), config.KeywordsCaseSensitive) {
 			if index := slices.Index(config.words, word); index >= 0 {
 				verdict.words = append(verdict.words, index)
