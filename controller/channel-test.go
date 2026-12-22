@@ -675,6 +675,10 @@ func runChannelTestRequest(c *gin.Context, w *httptest.ResponseRecorder, channel
 
 	info.IsChannelTest = true
 	info.DisablePing = true
+	// A channel test of a disabled channel still runs through its bound egress
+	// node. The mark travels on the attempt context, which the upstream request
+	// inherits, and it is the only way past the disabled-channel check.
+	c.Request = c.Request.WithContext(service.WithNodeEgressChannelTest(c.Request.Context()))
 	info.InitChannelMeta(c)
 	relay.InitChannelDiagnostic(c)
 
