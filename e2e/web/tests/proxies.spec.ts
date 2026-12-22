@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 
 import { loginAsRoot } from './helpers/auth'
 
@@ -120,6 +120,46 @@ for (const width of [1440, 375]) {
       await verifyProxyAction(page, false)
       expect((await removed).ok()).toBe(true)
       await expect(page.getByText(`${name}-edited`, { exact: true })).toHaveCount(0)
+
+      // Probes and quality checks run from the browser session without a step-up.
+      // The fixture host is unreachable, so the probe itself may fail; what
+      // matters is that the server answered the call instead of demanding a
+      // proof.
+      const verificationRequests: string[] = []
+      const onVerify = (request: Request): void => {
+        if (new URL(request.url()).pathname === '/api/verify') {
+          verificationRequests.push(request.url())
+        }
+      }
+      page.on('request', onVerify)
+      await page.getByRole('button', { name: `Test ${name}-edited`, exact: true }).click()
+      const check = page.getByRole('dialog', { name: 'Test proxy', exact: true })
+      const testResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/api/proxy/${editId}/test` &&
+          response.request().method() === 'POST'
+      )
+      await check.getByRole('button', { name: 'Run check', exact: true }).click()
+      expect((await testResponse).status()).not.toBe(403)
+      await expect(
+        page.getByRole('dialog', { name: 'Security verification' })
+      ).toHaveCount(0)
+      await check.getByRole('button', { name: 'Close', exact: true }).click()
+      await page.getByRole('button', { name: `Check quality ${name}-edited`, exact: true }).click()
+      const quality = page.getByRole('dialog', { name: 'Proxy quality', exact: true })
+      const qualityResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/api/proxy/${editId}/quality` &&
+          response.request().method() === 'POST'
+      )
+      await quality.getByRole('button', { name: 'Run check', exact: true }).click()
+      expect((await qualityResponse).status()).not.toBe(403)
+      await expect(
+        page.getByRole('dialog', { name: 'Security verification' })
+      ).toHaveCount(0)
+      await quality.getByRole('button', { name: 'Close', exact: true }).click()
+      page.off('request', onVerify)
+      expect(verificationRequests).toHaveLength(0)
 
       await page.getByRole('tab', { name: 'Subscriptions', exact: true }).click()
       // Fixed product copy on the subscription panel: the import entry and
