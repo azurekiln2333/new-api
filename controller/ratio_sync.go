@@ -275,6 +275,7 @@ func fetchPricingSyncResponse(ctx context.Context, source dto.UpstreamDTO, chann
 		// body owns that lease after this function returns.
 		defer admission.Close()
 		call.Admission, call.ChannelID, call.Settings = admission, snapshot.Id, snapshot.GetSetting()
+		call.Purpose = service.ChannelEgressUsage
 		call.Allocation = allocation
 		call.ReloadAllocation = func() (model.ChannelAllocation, error) {
 			return service.DiagnosticChannelAllocation(selected, selectedPosition, ctx)

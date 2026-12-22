@@ -1554,25 +1554,18 @@ func (a *TaskAdaptor) channelSetting() kitdto.ChannelSettings {
 	return a.info.ChannelSetting
 }
 
-// boundEgress reports whether the executing channel sends its upstream
-// requests through a bound egress node.
-func (a *TaskAdaptor) boundEgress() bool {
-	if a.info == nil || !a.info.HasChannelMeta() {
-		return false
-	}
-	return a.info.ChannelSetting.EgressNodeMode != "" && a.info.ChannelSetting.EgressNodeMode != kitdto.EgressNodeModeDirect
-}
-
 // applyUpstreamCredentials sets ctx.upstream together with the credentials
 // every driver hook reads. A New API channel (type 60) is another gateway:
 // the plugin must address its own prefixed native routes there, and the
 // channel key is that gateway's token, so it is sent as a Bearer header for
 // every auth type instead of running the plugin's vendor auth scheme.
+// applyUpstreamCredentials sets ctx.upstream together with the credentials
+// every driver hook reads. A New API channel (type 60) is another gateway:
 func (a *TaskAdaptor) applyUpstreamCredentials(ctx map[string]any, channelType int, key, proxy string) error {
-	return a.applyUpstreamCredentialsForChannel(ctx, channelType, key, proxy, a.channelID(), a.boundEgress())
+	return a.applyUpstreamCredentialsForChannel(ctx, channelType, key, proxy, a.channelID(), a.channelSetting())
 }
 
-func (a *TaskAdaptor) applyUpstreamCredentialsForChannel(ctx map[string]any, channelType int, key, proxy string, channelID int, bound bool) error {
+func (a *TaskAdaptor) applyUpstreamCredentialsForChannel(ctx map[string]any, channelType int, key, proxy string, channelID int, settings kitdto.ChannelSettings) error {
 	a.applyChannelContext(ctx, channelType)
 	if channelType == constant.ChannelTypeNewAPI {
 		ctx["upstream"] = map[string]any{"kind": pluginruntime.UpstreamKindNewAPI}
@@ -1599,7 +1592,7 @@ func (a *TaskAdaptor) applyUpstreamCredentialsForChannel(ctx map[string]any, cha
 		ctx["credential"] = data
 		return nil
 	}
-	auth, err := resolveAuthForChannel(a.plugin.Meta.Auth, key, proxy, channelID, bound)
+	auth, err := resolveAuthForChannel(a.plugin.Meta.Auth, key, settings, channelID)
 	if err != nil {
 		return err
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -54,6 +55,51 @@ type ChannelEgressArtifactRequest struct {
 	TaskIdentity string
 	Method       string
 	URL          string
+	// Headers carries the client's own conditional and range headers. Channel
+	// credentials never travel here: an artifact is public content.
+	Headers map[string]string
+}
+
+// nodeEgressArtifactForwardedHeaders is the only set a client's request may
+// contribute to an artifact fetch. Range and the validators keep a resumable
+// download working; nothing else reaches the upstream.
+var nodeEgressArtifactForwardedHeaders = []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since", "Accept"}
+
+// nodeEgressArtifactHeaderCarry keeps the allowed headers the caller actually
+// set on the artifact request, which is what the bound node forwards upstream.
+func nodeEgressArtifactHeaderCarry(header http.Header) ([]nodeEgressHeader, error) {
+	entries := make([]nodeEgressHeader, 0, len(nodeEgressArtifactForwardedHeaders))
+	for _, name := range nodeEgressArtifactForwardedHeaders {
+		values := header.Values(name)
+		if len(values) == 0 {
+			continue
+		}
+		for _, value := range values {
+			if !httpguts.ValidHeaderFieldValue(value) || len(value) > 1024 {
+				return nil, errChannelEgressArtifactUnavailable
+			}
+		}
+		entries = append(entries, nodeEgressHeader{Name: name, Values: slices.Clone(values)})
+	}
+	return entries, nil
+}
+
+// mergeNodeEgressArtifactHeaders combines the configured client headers with
+// the ones actually set on this request, keeping the configured ones on top.
+func mergeNodeEgressArtifactHeaders(configured, carried []nodeEgressHeader) []nodeEgressHeader {
+	merged := make(map[string][]string, len(configured)+len(carried))
+	for _, entry := range carried {
+		merged[entry.Name] = slices.Clone(entry.Values)
+	}
+	for _, entry := range configured {
+		merged[entry.Name] = slices.Clone(entry.Values)
+	}
+	result := make([]nodeEgressHeader, 0, len(merged))
+	for name, values := range merged {
+		result = append(result, nodeEgressHeader{Name: name, Values: values})
+	}
+	slices.SortFunc(result, func(a, b nodeEgressHeader) int { return strings.Compare(a.Name, b.Name) })
+	return result
 }
 
 // ChannelEgressArtifactClient returns the client a task-owned artifact fetch
@@ -71,6 +117,9 @@ func ChannelEgressArtifactClient(ctx context.Context, request ChannelEgressArtif
 		return nil, channelEgressReasonError(channelEgressReasonDraftChannel)
 	}
 	if request.TaskIdentity == "" || len(request.TaskIdentity) > nodeEgressArtifactMaxIdentity || request.URL == "" || len(request.URL) > nodeEgressArtifactMaxURL {
+		return nil, channelEgressReasonError(channelEgressReasonRefused)
+	}
+	if _, err := nodeEgressArtifactRequestHeaders(request.Headers); err != nil {
 		return nil, channelEgressReasonError(channelEgressReasonRefused)
 	}
 	target, err := url.Parse(request.URL)
@@ -98,7 +147,7 @@ func ChannelEgressArtifactClient(ctx context.Context, request ChannelEgressArtif
 		return nil, channelEgressReasonError(channelEgressReasonNodeOffline)
 	}
 	return &http.Client{
-		Transport: &nodeEgressArtifactTransport{snapshot: snapshot, request: request, targets: targets, now: now},
+		Transport: &nodeEgressArtifactTransport{snapshot: snapshot, request: request, headers: request.Headers, targets: targets, now: now},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -108,25 +157,26 @@ func ChannelEgressArtifactClient(ctx context.Context, request ChannelEgressArtif
 // nodeEgressArtifactRequest is the signed artifact control. TaskIdentity is
 // omitted by an older sender, which never asks for one.
 type nodeEgressArtifactRequest struct {
-	Version         int    `json:"version"`
-	Action          string `json:"action"`
-	Source          string `json:"source"`
-	SourceStartedAt int64  `json:"source_started_at"`
-	Target          string `json:"target"`
-	StartedAt       int64  `json:"started_at"`
-	Origin          string `json:"origin"`
-	Timestamp       int64  `json:"timestamp"`
-	Nonce           string `json:"nonce"`
-	Hop             int    `json:"hop"`
-	ChannelID       int    `json:"channel_id"`
-	Revision        int64  `json:"revision"`
-	ChannelRevision int64  `json:"channel_revision"`
-	PolicyDigest    string `json:"policy_digest"`
-	TaskIdentity    string `json:"task_identity,omitempty"`
-	Method          string `json:"method"`
-	URL             string `json:"url"`
-	Host            string `json:"host"`
-	MAC             string `json:"mac"`
+	Version         int                `json:"version"`
+	Action          string             `json:"action"`
+	Source          string             `json:"source"`
+	SourceStartedAt int64              `json:"source_started_at"`
+	Target          string             `json:"target"`
+	StartedAt       int64              `json:"started_at"`
+	Origin          string             `json:"origin"`
+	Timestamp       int64              `json:"timestamp"`
+	Nonce           string             `json:"nonce"`
+	Hop             int                `json:"hop"`
+	ChannelID       int                `json:"channel_id"`
+	Revision        int64              `json:"revision"`
+	ChannelRevision int64              `json:"channel_revision"`
+	PolicyDigest    string             `json:"policy_digest"`
+	TaskIdentity    string             `json:"task_identity,omitempty"`
+	Method          string             `json:"method"`
+	URL             string             `json:"url"`
+	Host            string             `json:"host"`
+	Headers         []nodeEgressHeader `json:"headers,omitempty"`
+	MAC             string             `json:"mac"`
 }
 
 func (request nodeEgressArtifactRequest) signatureWithMode(domainMode bool) string {
@@ -150,6 +200,7 @@ func (response nodeEgressRelayResponse) artifactSignatureWithMode(domainMode boo
 type nodeEgressArtifactTransport struct {
 	snapshot *model.EgressRuntimeSnapshot
 	request  ChannelEgressArtifactRequest
+	headers  map[string]string
 	targets  []nodeEgressRelayTarget
 	now      int64
 }
@@ -165,6 +216,15 @@ func (transport *nodeEgressArtifactTransport) RoundTrip(req *http.Request) (*htt
 		req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Fragment != "" || nodeEgressUnsafePath(req.URL) || req.ContentLength > 0 {
 		return nil, channelEgressReasonError(channelEgressReasonRefused)
 	}
+	signedHeaders, err := nodeEgressArtifactRequestHeaders(transport.headers)
+	if err != nil {
+		return nil, channelEgressReasonError(channelEgressReasonRefused)
+	}
+	carried, err := nodeEgressArtifactHeaderCarry(req.Header)
+	if err != nil {
+		return nil, channelEgressReasonError(channelEgressReasonRefused)
+	}
+	headers := mergeNodeEgressArtifactHeaders(signedHeaders, carried)
 	sourceName := common.GetNodeIdentity().Name
 	source := nodeEgressLiveInstance(sourceName, transport.now)
 	if source == nil || source.StartedAt != common.StartTime {
@@ -194,7 +254,8 @@ func (transport *nodeEgressArtifactTransport) RoundTrip(req *http.Request) (*htt
 			SourceStartedAt: common.StartTime, Target: target.instance.NodeName, StartedAt: target.instance.StartedAt,
 			Origin: target.origin, Timestamp: now, Nonce: rand.Text(), Hop: 1, ChannelID: transport.request.ChannelID,
 			Revision: decision.revision, ChannelRevision: decision.channelRevision,
-			TaskIdentity: transport.request.TaskIdentity, Method: req.Method, URL: req.URL.String(), Host: req.Host}
+			TaskIdentity: transport.request.TaskIdentity, Method: req.Method, URL: req.URL.String(), Host: req.Host,
+			Headers: headers}
 		control.MAC = control.signatureWithMode(target.domainMode)
 		response, sendErr := sendNodeEgressArtifact(req, control, decision.settings, target)
 		if sendErr == nil {
@@ -304,8 +365,93 @@ func channelEgressStoredArtifactURL(ctx context.Context, channelID int, identity
 	return "", errChannelEgressArtifactUnavailable
 }
 
+// nodeEgressArtifactHeadersValid checks the signed client header list: only
+// range and validator headers may be forwarded, with no credentials.
+func nodeEgressArtifactHeadersValid(entries []nodeEgressHeader) error {
+	if len(entries) > len(nodeEgressArtifactForwardedHeaders) {
+		return errChannelEgressArtifactUnavailable
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if !slices.Contains(nodeEgressArtifactForwardedHeaders, entry.Name) || seen[entry.Name] ||
+			len(entry.Values) == 0 || len(entry.Values) > 8 {
+			return errChannelEgressArtifactUnavailable
+		}
+		seen[entry.Name] = true
+		for _, value := range entry.Values {
+			if !httpguts.ValidHeaderFieldValue(value) || len(value) > 1024 {
+				return errChannelEgressArtifactUnavailable
+			}
+		}
+	}
+	return nil
+}
+
+// nodeEgressFollowArtifactRedirects follows at most 5 redirects on the bound
+// node itself. Every hop must be https, each hop builds a client pinned to that
+// hop's host with the dial-time private-address check, and no credential header
+// is sent.
+func nodeEgressFollowArtifactRedirects(ctx context.Context, factory func(dto.ChannelSettings, *url.URL) *http.Client, settings dto.ChannelSettings, control nodeEgressArtifactRequest, start *url.URL) (*http.Response, error) {
+	current := start
+	method := control.Method
+	for hop := range 6 {
+		upstream, err := http.NewRequestWithContext(ctx, method, current.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range control.Headers {
+			for _, value := range entry.Values {
+				upstream.Header.Add(entry.Name, value)
+			}
+		}
+		client := factory(settings, current)
+		response, err := client.Do(upstream)
+		client.CloseIdleConnections()
+		if err != nil || response.StatusCode != http.StatusMovedPermanently && response.StatusCode != http.StatusFound &&
+			response.StatusCode != http.StatusSeeOther && response.StatusCode != http.StatusTemporaryRedirect && response.StatusCode != http.StatusPermanentRedirect {
+			return response, err
+		}
+		location := response.Header.Get("Location")
+		_ = response.Body.Close()
+		if hop == 5 || location == "" || len(location) > nodeEgressArtifactMaxURL {
+			return nil, errChannelEgressArtifactUnavailable
+		}
+		next, err := url.Parse(location)
+		if err != nil || next.User != nil || next.Fragment != "" {
+			return nil, errChannelEgressArtifactUnavailable
+		}
+		current = current.ResolveReference(next)
+		if current.Scheme != "https" || current.User != nil || current.Fragment != "" ||
+			current.Hostname() == "" || nodeEgressUnsafePath(current) {
+			return nil, errChannelEgressArtifactUnavailable
+		}
+		if _, err := NodeRelayOrigin("https://" + current.Host); err != nil {
+			return nil, errChannelEgressArtifactUnavailable
+		}
+		if response.StatusCode == http.StatusSeeOther {
+			method = http.MethodGet
+		}
+	}
+	return nil, errChannelEgressArtifactUnavailable
+}
+
 // nodeEgressArtifactInternalRequest reports whether r is the authenticated
 // internal artifact endpoint of the expected peer.
+// nodeEgressArtifactRequestHeaders keeps only the allowed client headers of the
+// artifact request, and refuses a header a caller tried to smuggle in.
+func nodeEgressArtifactRequestHeaders(raw map[string]string) ([]nodeEgressHeader, error) {
+	entries := make([]nodeEgressHeader, 0, len(raw))
+	for name, value := range raw {
+		canonical := http.CanonicalHeaderKey(name)
+		if !slices.Contains(nodeEgressArtifactForwardedHeaders, canonical) || !httpguts.ValidHeaderFieldValue(value) || len(value) > 1024 {
+			return nil, errChannelEgressArtifactUnavailable
+		}
+		entries = append(entries, nodeEgressHeader{Name: canonical, Values: []string{value}})
+	}
+	slices.SortFunc(entries, func(a, b nodeEgressHeader) int { return strings.Compare(a.Name, b.Name) })
+	return entries, nil
+}
+
 func nodeEgressArtifactInternalRequest(r *http.Request, expectedOrigin string) bool {
 	if r == nil || r.Method != http.MethodPost || r.URL.Path != NodeEgressArtifactInternalPath ||
 		(r.URL.RawPath != "" && r.URL.RawPath != NodeEgressArtifactInternalPath) || r.URL.RawQuery != "" ||
@@ -373,6 +519,7 @@ func HandleNodeEgressArtifactRelay(w http.ResponseWriter, r *http.Request, expec
 	}
 	if err != nil || !bytes.Equal(encoded, canonical) || !localReady || localOrigin == "" ||
 		control.Version != NodeEgressProtocolVersion || control.Action != "relay-artifact" || control.Hop != 1 ||
+		nodeEgressArtifactHeadersValid(control.Headers) != nil ||
 		!nodeEgressPeerMatches(r, control.Source) || control.Target != localNodeName || control.Source == control.Target ||
 		control.StartedAt != localStartTime || control.SourceStartedAt <= 0 || control.Origin != localOrigin ||
 		control.Source == "" || len(control.Source) > 128 || len(control.Nonce) < 20 || len(control.Nonce) > 64 ||
@@ -413,7 +560,7 @@ func HandleNodeEgressArtifactRelay(w http.ResponseWriter, r *http.Request, expec
 	// The sender names a task, not a destination: only the URL this receiver
 	// stored for that same channel-owned task may be forwarded.
 	storedURL, err := nodeEgressArtifactURLLookup(r.Context(), control.ChannelID, control.TaskIdentity)
-	if err != nil || storedURL != control.URL || control.Host != "" {
+	if err != nil || storedURL != control.URL || control.Host != "" || control.Headers != nil && nodeEgressArtifactHeadersValid(control.Headers) != nil {
 		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
 		return
 	}
@@ -432,14 +579,7 @@ func HandleNodeEgressArtifactRelay(w http.ResponseWriter, r *http.Request, expec
 		return
 	}
 	ctx := context.WithValue(r.Context(), nodeEgressHopKey{}, 1)
-	upstream, err := http.NewRequestWithContext(ctx, control.Method, upstreamURL.String(), nil)
-	if err != nil {
-		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	client := nodeEgressUpstreamClientFactory(decision.settings, upstreamURL)
-	defer client.CloseIdleConnections()
-	response, err := client.Do(upstream)
+	response, err := nodeEgressFollowArtifactRedirects(ctx, nodeEgressUpstreamClientFactory, decision.settings, control, upstreamURL)
 	if err != nil {
 		failure := "transport"
 		if IsUpstreamFirstByteTimeout(err) {

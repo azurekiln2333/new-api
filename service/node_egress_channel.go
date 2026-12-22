@@ -327,12 +327,45 @@ func ChannelEgressAllowedDestination(decision *nodeEgressDecision, purpose Chann
 	}
 	hostKey := hostPortKey(target)
 	if slices.Contains(channelEgressChannelHosts(decision), hostKey) {
-		return true
+		return channelEgressPathUnderBase(decision, target)
 	}
 	if purpose == ChannelEgressRelayRequest && channelEgressAllowsAWSBedrock(decision, target) {
 		return true
 	}
+	if purpose == ChannelEgressMedia {
+		// An artifact on the channel's own base host keeps its method, headers
+		// and body; other hosts (CDNs, object storage) use the task-identity
+		// artifact channel instead.
+		return false
+	}
 	return slices.Contains(channelEgressOfficialHosts(decision.channel.Type, purpose), hostKey)
+}
+
+// channelEgressPathUnderBase limits a general-branch request to the path prefix
+// of a base URL whose host:port matches the destination. A channel may declare
+// multiple base URLs (for example one per model), so any matching base prefix
+// authorizes the request.
+func channelEgressPathUnderBase(decision *nodeEgressDecision, target *url.URL) bool {
+	hostKey := hostPortKey(target)
+	bases := slices.Clone(decision.settings.BaseURLs)
+	if decision.channel.BaseURL != nil && *decision.channel.BaseURL != "" {
+		bases = append(bases, *decision.channel.BaseURL)
+	}
+	base := constant.GetChannelBaseURL(decision.channel.Type)
+	if base != "" {
+		bases = append(bases, base)
+	}
+	for _, rawBase := range bases {
+		parsed, err := url.Parse(rawBase)
+		if err != nil || hostPortKey(parsed) != hostKey {
+			continue
+		}
+		prefix := strings.TrimRight(parsed.Path, "/") + "/"
+		if strings.HasPrefix(target.Path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // nodeEgressUnsafePath rejects traversal and escaping forms so a permitted host
@@ -365,6 +398,8 @@ func channelEgressAllowedMethods(purpose ChannelEgressPurpose) []string {
 		return []string{http.MethodGet, http.MethodPost}
 	case ChannelEgressCredential:
 		return []string{http.MethodPost}
+	case ChannelEgressMedia:
+		return []string{http.MethodGet, http.MethodHead, http.MethodPost}
 	}
 	return []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions}
 }
@@ -461,5 +496,9 @@ func channelEgressAllowsAWSBedrock(decision *nodeEgressDecision, target *url.URL
 	if region == "" || strings.ContainsAny(region, "./\\:") {
 		return false
 	}
-	return strings.EqualFold(target.Hostname(), "bedrock-runtime."+region+".amazonaws.com")
+	domain := "amazonaws.com"
+	if strings.HasPrefix(region, "cn-") {
+		domain = "amazonaws.com.cn"
+	}
+	return strings.EqualFold(target.Hostname(), "bedrock-runtime."+region+"."+domain)
 }

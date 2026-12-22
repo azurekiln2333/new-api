@@ -2,6 +2,7 @@ package service
 
 import (
 	"net/http"
+	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,11 +12,20 @@ import (
 
 // Test seams for the two-instance channel egress fixtures. They exist so a
 // controller- or relay-level test can run the real forwarding path with a
-// loopback peer instead of a second process; production never calls them.
+// loopback peer instead of a second process. Every entry point panics outside a
+// test binary, so a production build cannot be steered by them and a caller can
+// never depend on one.
+
+func requireTestProcess(seam string) {
+	if !testing.Testing() {
+		panic("channel egress test seam called outside a test binary: " + seam)
+	}
+}
 
 // ResetNodeEgressProbeStateForTest drops recorded probe observations so a
 // fixture starts from a clean forwarding decision.
 func ResetNodeEgressProbeStateForTest() error {
+	requireTestProcess("ResetNodeEgressProbeStateForTest")
 	nodeEgressProbes.Lock()
 	nodeEgressProbes.observations = make(map[nodeEgressProbeKey]NodeEgressProbeObservation)
 	nodeEgressProbes.Unlock()
@@ -27,12 +37,14 @@ func ResetNodeEgressProbeStateForTest() error {
 
 // NodeEgressAdvertisedPurposesForTest exposes the purposes this build serves.
 func NodeEgressAdvertisedPurposesForTest() []string {
+	requireTestProcess("NodeEgressAdvertisedPurposesForTest")
 	return nodeEgressAdvertisedPurposes()
 }
 
 // MarkEgressTopicsAppliedForTest records that this node applied the current
 // snapshot revisions. A zero revision keeps the published one.
 func MarkEgressTopicsAppliedForTest(egressRevision, channelRevision int64) error {
+	requireTestProcess("MarkEgressTopicsAppliedForTest")
 	publication := nodeEgressSnapshotPublication.Load()
 	if publication == nil {
 		return ErrNodeEgressUnavailable
@@ -56,6 +68,7 @@ func MarkEgressTopicsAppliedForTest(egressRevision, channelRevision int64) error
 // ObserveEgressTargetsForTest records an eligible probe for every published
 // target, the way the real probe loop does for a reachable peer.
 func ObserveEgressTargetsForTest() error {
+	requireTestProcess("ObserveEgressTargetsForTest")
 	publication := nodeEgressSnapshotPublication.Load()
 	if publication == nil {
 		return ErrNodeEgressUnavailable
@@ -83,6 +96,7 @@ func ObserveEgressTargetsForTest() error {
 // NodeEgressRelayHandlerForTest pins the internal relay listener to one node
 // identity.
 func NodeEgressRelayHandlerForTest(localNodeName string, localStartTime int64) http.Handler {
+	requireTestProcess("NodeEgressRelayHandlerForTest")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !nodeEgressInternalRoute(w, r, "", false, localNodeName, localStartTime) {
 			http.NotFound(w, r)
@@ -92,33 +106,48 @@ func NodeEgressRelayHandlerForTest(localNodeName string, localStartTime int64) h
 
 // NodeEgressWSHandlerForTest pins the WebSocket bridge to one node identity.
 func NodeEgressWSHandlerForTest(expectedOrigin, localNodeName string, localStartTime int64, domainMode bool) http.Handler {
+	requireTestProcess("NodeEgressWSHandlerForTest")
 	return nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName, localStartTime, domainMode)
 }
 
 // NodeEgressWSControlHeaderForTest exposes the bridge control header name.
-func NodeEgressWSControlHeaderForTest() string { return nodeEgressWSControlHeader }
+func NodeEgressWSControlHeaderForTest() string {
+	requireTestProcess("NodeEgressWSControlHeaderForTest")
+	return nodeEgressWSControlHeader
+}
 
 // SetNodeEgressWSDialForTest replaces the bridge dial for one test.
 func SetNodeEgressWSDialForTest(dial func(websocket.Dialer, string, []byte) (*websocket.Conn, error)) {
+	requireTestProcess("SetNodeEgressWSDialForTest")
 	dialNodeEgressBridgeURL = dial
 }
 
 // SetNodeEgressUpstreamWSDialForTest replaces the bound node's upstream
 // WebSocket dial for one test.
 func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http.Header) (*websocket.Conn, error)) {
+	requireTestProcess("SetNodeEgressUpstreamWSDialForTest")
 	nodeEgressUpstreamWSDial = dial
 }
 
 // GetHttpClientForTest returns the shared direct client a fixture replaces to
 // count local dials.
-func GetHttpClientForTest() *http.Client { return httpClient }
+func GetHttpClientForTest() *http.Client {
+	requireTestProcess("GetHttpClientForTest")
+	return httpClient
+}
 
 // SetHttpClientForTest replaces the shared direct client for one test.
-func SetHttpClientForTest(client *http.Client) { httpClient = client }
+func SetHttpClientForTest(client *http.Client) {
+	requireTestProcess("SetHttpClientForTest")
+	httpClient = client
+}
 
 // ResetProxyClientCacheForTest drops cached proxy clients after the shared
 // dialer changed.
-func ResetProxyClientCacheForTest() { ResetProxyClientCache() }
+func ResetProxyClientCacheForTest() {
+	requireTestProcess("ResetProxyClientCacheForTest")
+	ResetProxyClientCache()
+}
 
 // nodeEgressRelayTargetsForPurposeWithSupport lists the targets that may carry
 // one purpose and reports whether any live target was skipped because it does

@@ -2779,14 +2779,21 @@ func newNodeEgressUpstreamClient(settings dto.ChannelSettings, target *url.URL) 
 		}
 		policy := NormalizeHTTPTransportPolicy(settings)
 		policy.UpstreamFirstByteTimeoutSeconds = EffectiveUpstreamFirstByteTimeoutSeconds(settings)
-		client, err := newHTTPClientFromPolicy(policy, proxyURL, nil)
+		client, err := newHTTPClientFromPolicy(policy, proxyURL, nodeEgressUpstreamTLSConfig(target))
 		if err != nil {
 			return nodeEgressFailingClient()
 		}
+		// A fixed upstream address must not become a private-network path just
+		// because the proxy performs the dial, and relay redirects stay
+		// unfollowed exactly as on the direct branch.
+		if err := pinNodeEgressUpstreamHost(client, target); err != nil {
+			return nodeEgressFailingClient()
+		}
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		return client
 	}
 	transport := &http.Transport{Proxy: nil, DisableCompression: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: time.Duration(max(0, min(common.RelayResponseHeaderTimeout, maxTimeoutSeconds))) * time.Second,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: target.Hostname()},
+		TLSClientConfig: nodeEgressUpstreamTLSConfig(target),
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil || !strings.EqualFold(host, target.Hostname()) {
@@ -2811,4 +2818,36 @@ func newNodeEgressUpstreamClient(settings dto.ChannelSettings, target *url.URL) 
 	client := newRelayHTTPClient(withUpstreamFirstByteTimeout(transport, EffectiveUpstreamFirstByteTimeoutSeconds(settings)))
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return client
+}
+
+// nodeEgressUpstreamTLSConfig pins the TLS server name to the destination host,
+// so a proxy or a redirect cannot silently serve another host's certificate.
+func nodeEgressUpstreamTLSConfig(target *url.URL) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: target.Hostname()}
+}
+
+// pinNodeEgressUpstreamHost keeps the fixed-upstream guarantee on a proxy
+// branch: when the destination host is an IP literal it must be a public
+// address, and when it is a name every resolved address must be public before
+// the proxy dials it. A proxy-side DNS answer cannot be inspected, so this is
+// the same pre-dial check the request path already relies on.
+func pinNodeEgressUpstreamHost(client *http.Client, target *url.URL) error {
+	host := target.Hostname()
+	protection := common.SSRFProtection{}
+	if ip := net.ParseIP(host); ip != nil {
+		if protection.IsIPAccessAllowed(ip) && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast() && !ip.IsMulticast() {
+			return nil
+		}
+		return ErrNodeEgressUnavailable
+	}
+	addresses, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
+	if err != nil || len(addresses) == 0 {
+		return ErrNodeEgressUnavailable
+	}
+	for _, address := range addresses {
+		if protection.ValidateResolvedIP(host, address.IP) != nil {
+			return ErrNodeEgressUnavailable
+		}
+	}
+	return nil
 }

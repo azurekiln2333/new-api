@@ -2,6 +2,7 @@ package jsplugin
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,15 +28,20 @@ var acquireChannelAccessToken = func(credentials vertexcore.Credentials, channel
 }
 
 func resolveAuth(meta pluginruntime.AuthMeta, apiKey, proxy string) (map[string]any, error) {
-	return resolveAuthForChannel(meta, apiKey, proxy, 0, false)
+	return resolveAuthForChannel(meta, apiKey, dto.ChannelSettings{Proxy: proxy}, 0)
 }
 
-func resolveAuthForChannel(meta pluginruntime.AuthMeta, apiKey, proxy string, channelID int, bound bool) (map[string]any, error) {
+// resolveAuthForChannel resolves the upstream auth of one channel. Settings is
+// the channel's complete setting, so a bound oauth2_jwt channel keeps its egress
+// node mode, refs and proxy instead of a partially rebuilt policy.
+func resolveAuthForChannel(meta pluginruntime.AuthMeta, apiKey string, settings dto.ChannelSettings, channelID int) (map[string]any, error) {
 	typeName := strings.TrimSpace(meta.Type)
 	if typeName == "" || typeName == "none" || typeName == "api_key" {
 		return map[string]any{"authHeader": apiKey}, nil
 	}
-	cacheKey := apiKey + "\x00" + proxy
+	proxy := settings.Proxy
+	bound := settings.EgressNodeMode != "" && settings.EgressNodeMode != dto.EgressNodeModeDirect
+	cacheKey := apiKey + "\x00" + proxy + "\x00" + string(settings.EgressNodeMode) + "\x00" + strings.Join(settings.EgressNodeRefs, ",") + "\x00" + strconv.Itoa(channelID)
 	if value, ok := pluginAuthCache.Load(cacheKey); ok {
 		entry := value.(cachedAuth)
 		if time.Now().Before(entry.expiresAt) {
@@ -49,7 +55,7 @@ func resolveAuthForChannel(meta pluginruntime.AuthMeta, apiKey, proxy string, ch
 	var token string
 	var err error
 	if bound {
-		token, err = acquireChannelAccessToken(credentials, channelID, dto.ChannelSettings{Proxy: proxy, EgressNodeMode: dto.EgressNodeModeInclude})
+		token, err = acquireChannelAccessToken(credentials, channelID, settings)
 	} else {
 		token, err = acquireAccessToken(credentials, proxy)
 	}
