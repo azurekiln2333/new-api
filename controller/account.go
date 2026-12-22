@@ -469,7 +469,10 @@ func BatchRefreshAccountUsage(c *gin.Context) {
 		return
 	}
 	items := make([]gin.H, 0, len(local)+len(cpaItems))
-	items = append(items, local...)
+	for _, item := range local {
+		item["kind"] = "local"
+		items = append(items, item)
+	}
 	items = append(items, refreshCPAUsageItems(c, cpaItems)...)
 	common.ApiSuccess(c, gin.H{"items": items})
 }
@@ -478,7 +481,7 @@ func refreshLocalAccountUsage(c *gin.Context, ids []int) []gin.H {
 	results := make([]gin.H, 0, len(ids))
 	for _, id := range ids {
 		if c.Request.Context().Err() != nil {
-			results = append(results, gin.H{"kind": "local", "id": id, "success": false, "message": "Failed to fetch account usage"})
+			results = append(results, gin.H{"id": id, "success": false, "message": "Failed to fetch account usage"})
 			continue
 		}
 		snapshot, err := (service.AccountUsageFetcher{}).Refresh(c.Request.Context(), id)
@@ -487,7 +490,7 @@ func refreshLocalAccountUsage(c *gin.Context, ids []int) []gin.H {
 			message = "Failed to fetch account usage"
 		}
 		results = append(results, gin.H{
-			"kind": "local", "id": id, "success": err == nil, "usage_snapshot": snapshot, "message": message,
+			"id": id, "success": err == nil, "usage_snapshot": snapshot, "message": message,
 		})
 	}
 	return results

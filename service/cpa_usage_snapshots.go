@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"gorm.io/gorm"
 )
 
 // CPA usage snapshots are the display source of truth. The in-memory list and
@@ -17,10 +18,10 @@ import (
 // database row, not this TTL, decides what a client is shown.
 const cpaUsageMemoryTTL = 5 * time.Minute
 
-// attachUsageSnapshots reads one bulk snapshot query and overlays it onto the
-// matching credentials. It never fails a list because snapshots are missing or
-// unreadable: usage is display-only data.
-func (client *CPAClient) attachUsageSnapshots(ctx context.Context, sourceID int, revision string, items []CPACredential) error {
+// attachUsageSnapshots reads one bulk snapshot query per source and overlays it
+// onto the matching credentials. It never fails a list because snapshots are
+// missing or unreadable: usage is display-only data.
+func (client *CPAClient) attachUsageSnapshots(ctx context.Context, items []CPACredential) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -28,46 +29,44 @@ func (client *CPAClient) attachUsageSnapshots(ctx context.Context, sourceID int,
 		items[index].UsageSupported = CPAUsageSupported(items[index].Provider)
 		items[index].UsageSnapshot = nil
 	}
-	if sourceID <= 0 {
-		// Legacy single-source endpoints read the CPA options gate, whose
-		// settings are migrated into a CPASource row. Attach that row's
-		// snapshots so the legacy list shows the same persisted usage.
-		settings, settingsErr := model.GetCPASettings(ctx, client.database())
-		if settingsErr != nil || settings.BaseURL == "" {
-			return nil
+	bySource := make(map[int][]int)
+	for index := range items {
+		if items[index].SourceID > 0 && items[index].SourceRevision != "" {
+			bySource[items[index].SourceID] = append(bySource[items[index].SourceID], index)
 		}
-		sources, listErr := model.ListCPASources(ctx, client.database())
-		if listErr != nil {
-			return listErr
+	}
+	for sourceID, indexes := range bySource {
+		revision := items[indexes[0]].SourceRevision
+		snapshots, err := model.GetCPAUsageSnapshots(ctx, client.database(), sourceID, revision)
+		if err != nil {
+			return err
 		}
-		for _, source := range sources {
-			if source.BaseURL == settings.BaseURL {
-				sourceID, revision = source.Id, source.Revision
-				break
+		for _, index := range indexes {
+			row, ok := snapshots[items[index].AuthIndex]
+			if ok {
+				items[index].UsageSnapshot = cpaUsageSnapshotView(row)
 			}
 		}
-		if sourceID <= 0 {
-			return nil
-		}
-	}
-	snapshots, err := model.GetCPAUsageSnapshots(ctx, client.database(), sourceID, revision)
-	if err != nil {
-		return err
-	}
-	if len(snapshots) == 0 {
-		return nil
-	}
-	for index := range items {
-		if items[index].SourceID != sourceID {
-			continue
-		}
-		row, ok := snapshots[items[index].AuthIndex]
-		if !ok {
-			continue
-		}
-		items[index].UsageSnapshot = cpaUsageSnapshotView(row)
 	}
 	return nil
+}
+
+// legacySourceID finds the CPASource row migrated from the legacy CPA options
+// gate, matching the base URL normalized by model.NormalizeCPABaseURL.
+func legacySourceID(ctx context.Context, database *gorm.DB, baseURL string) int {
+	if baseURL == "" {
+		return 0
+	}
+	sources, err := model.ListCPASources(ctx, database)
+	if err != nil {
+		return 0
+	}
+	for _, source := range sources {
+		if source.BaseURL == baseURL {
+			return source.Id
+		}
+	}
+	return 0
 }
 
 // cpaUsageSnapshotView projects a stored row for the browser. Only the

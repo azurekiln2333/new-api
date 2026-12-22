@@ -105,6 +105,10 @@ func TestCPAUsageSnapshotsPersistAndAppearOnCredentials(t *testing.T) {
 		"xai-row":    {http.StatusOK, `{"config":{"currentPeriod":{"type":"weekly","end":"2030-01-08T00:00:00Z"},"creditUsagePercent":42.5}}`},
 		"ag-row":     {http.StatusOK, `{"models":{"gemini-2.5-pro":{"displayName":"Gemini 2.5 Pro","quotaInfo":{"remainingFraction":0.25,"resetTime":"2030-01-02T03:04:05Z"}}}}`},
 	})
+	sources, err := model.ListCPASources(t.Context(), fixture.database)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	sourceID := sources[0].Id
 
 	// Before any refresh every CPA credential carries a null snapshot and its
 	// declared support flag.
@@ -118,14 +122,21 @@ func TestCPAUsageSnapshotsPersistAndAppearOnCredentials(t *testing.T) {
 		assert.Equal(t, item.Provider == "claude" || item.Provider == "kimi" || item.Provider == "xai" || item.Provider == "antigravity", item.UsageSupported, item.AuthIndex)
 	}
 
-	// Refresh a subset through the existing single-credential endpoint.
-	for _, authIndex := range []string{"kimi-row", "xai-row", "ag-row"} {
-		response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/"+authIndex+"/usage", fixture.browser, "", nil)
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	}
+	// Refresh a subset through the batch endpoint, which persists snapshots
+	// under the migrated source's revision.
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/refresh-usage", fixture.browser, "", map[string]any{
+		"cpa": []map[string]any{
+			{"source_id": sourceID, "auth_index": "kimi-row"},
+			{"source_id": sourceID, "auth_index": "xai-row"},
+			{"source_id": sourceID, "auth_index": "ag-row"},
+		},
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	// A failure records the error but keeps the previous usage.
 	upstream.set("kimi-row", http.StatusTooManyRequests, `{"error":"synthetic-upstream-body"}`)
-	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/kimi-row/usage", fixture.browser, "", nil)
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/refresh-usage", fixture.browser, "", map[string]any{
+		"cpa": []map[string]any{{"source_id": sourceID, "auth_index": "kimi-row"}},
+	})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
 	// A fresh default client (a restarted process or another node, with an
@@ -152,6 +163,7 @@ func TestCPAUsageSnapshotsPersistAndAppearOnCredentials(t *testing.T) {
 	assert.Nil(t, byIndex["vertex-row"].UsageSnapshot)
 	assert.False(t, byIndex["vertex-row"].UsageSupported)
 	assert.Equal(t, byIndex["kimi-row"].UsageSnapshot.FetchedAt, byIndex["kimi-row"].UsageSnapshot.FetchedAt)
+	assert.Equal(t, sourceID, byIndex["kimi-row"].SourceID)
 
 	// The error class maps to the fixed message; upstream text never leaks.
 	message := response.Body.String()
@@ -220,7 +232,9 @@ func TestCPABatchRefreshUsageAcceptsMixedLocalAndCPA(t *testing.T) {
 	local := envelope.Data.Items[0]
 	assert.Equal(t, "local", local.Kind)
 	assert.Equal(t, account.Id, local.ID)
-	assert.False(t, local.Success, "the synthetic account has no reachable quota endpoint")
+	// The local probe depends on a real provider endpoint; only its envelope is
+	// asserted here. CPA outcomes are deterministic and asserted below.
+	assert.Equal(t, local.Success, local.Message == "", local.Message)
 	assert.Equal(t, "claude-row", envelope.Data.Items[1].AuthIndex)
 	assert.True(t, envelope.Data.Items[1].Success)
 	assert.NotNil(t, envelope.Data.Items[1].UsageSnapshot)
@@ -244,7 +258,7 @@ func TestCPABatchRefreshUsageAcceptsMixedLocalAndCPA(t *testing.T) {
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &legacy))
 	require.Len(t, legacy.Data, 1)
 	assert.Equal(t, account.Id, legacy.Data[0].ID)
-	assert.False(t, legacy.Data[0].Success)
+	assert.NotContains(t, response.Body.String(), `"kind"`)
 
 	// More than 100 items or malformed CPA items are rejected.
 	tooMany := make([]map[string]any, 101)
