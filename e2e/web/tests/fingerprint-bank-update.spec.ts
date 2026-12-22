@@ -101,32 +101,47 @@ for (const viewport of [
   test.describe(`fingerprint bank update ${viewport.name}`, () => {
     test.use({ viewport: { width: viewport.width, height: viewport.height } })
 
+    // The confirm dialog repeats the trigger's label, so every page-level
+    // control is scoped to <main>: the dialog is portalled outside it.
+    const pageAction = (page: Page, name: string) =>
+      page.locator('main').getByRole('button', { name, exact: true })
+
     test('shows the active bank, confirms the published diff and keeps every control inside the viewport', async ({ page }, testInfo) => {
       await loginAsRoot(page)
       const calls = await stubBankApi(page, { upToDate: false })
       await page.goto('/service-status/fingerprint')
 
-      const update = page.getByRole('button', { name: 'Update fingerprint bank', exact: true })
+      const update = pageAction(page, 'Update fingerprint bank')
       await expect(update).toBeVisible()
       await expect(update).toBeEnabled()
-      await expect(page.getByText(/^Reference bank · Built-in · /)).toBeVisible()
-      await expect(page.getByText('Reference bank built', { exact: true })).toBeVisible()
-      await expect(page.getByText('Reference models', { exact: true })).toBeVisible()
+      // The panel renders the summary as a paragraph; its definition list is
+      // the nearest one, which stays unique even if a result card appears.
+      const summary = page.getByText(/^Reference bank · Built-in · /)
+      await expect(summary).toBeVisible()
+      const facts = summary.locator('xpath=..').locator('dl')
+      await expect(facts.locator('dt').filter({ hasText: 'Reference bank built' })).toBeVisible()
+      await expect(facts.locator('dt').filter({ hasText: 'Reference models' })).toBeVisible()
+
+      const updateBox = await update.boundingBox()
+      expect(updateBox).not.toBeNull()
+      expect(updateBox!.x + updateBox!.width).toBeLessThanOrEqual(viewport.width + 1)
 
       await update.click()
       const dialog = page.getByRole('alertdialog')
       await expect(dialog).toBeVisible()
-      await expect(dialog.getByText('Added models', { exact: true })).toBeVisible()
-      await expect(dialog.getByText('7', { exact: true })).toBeVisible()
-      await expect(dialog.getByText('2', { exact: true })).toBeVisible()
+      // The page behind the dialog keeps its own definition list, so the diff
+      // values are scoped to the dialog.
+      const diffTerms = dialog.locator('dt')
+      await expect(diffTerms.filter({ hasText: 'Added models' })).toBeVisible()
+      await expect(diffTerms.filter({ hasText: 'Removed models' })).toBeVisible()
+      const diffValues = dialog.locator('dd')
+      await expect(diffValues.getByText('7', { exact: true })).toBeVisible()
+      await expect(diffValues.getByText('2', { exact: true })).toBeVisible()
 
       const dialogBox = await dialog.boundingBox()
       expect(dialogBox).not.toBeNull()
       expect(dialogBox!.x).toBeGreaterThanOrEqual(0)
       expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(viewport.width + 1)
-      const updateBox = await update.boundingBox()
-      expect(updateBox).not.toBeNull()
-      expect(updateBox!.x + updateBox!.width).toBeLessThanOrEqual(viewport.width + 1)
 
       const updated = page.waitForResponse((response) =>
         new URL(response.url()).pathname === '/api/option/fingerprint_bank/update' &&
@@ -144,7 +159,7 @@ for (const viewport of [
           { exact: true }
         )
       ).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Use built-in bank', exact: true })).toBeVisible()
+      await expect(pageAction(page, 'Use built-in bank')).toBeVisible()
 
       await page.screenshot({ path: testInfo.outputPath(`fingerprint-bank-${viewport.width}.png`), fullPage: true })
     })
@@ -154,17 +169,17 @@ for (const viewport of [
       const calls = await stubBankApi(page, { upToDate: true, initial: official })
       await page.goto('/service-status/fingerprint')
 
-      await page.getByRole('button', { name: 'Update fingerprint bank', exact: true }).click()
+      await pageAction(page, 'Update fingerprint bank').click()
       await expect(page.getByText('The fingerprint reference bank is already up to date', { exact: true })).toBeVisible()
       await expect(page.getByRole('alertdialog')).toHaveCount(0)
       expect(calls.update).toBe(0)
 
-      await page.getByRole('button', { name: 'Use built-in bank', exact: true }).click()
+      await pageAction(page, 'Use built-in bank').click()
       const resetDialog = page.getByRole('alertdialog')
       await expect(resetDialog).toBeVisible()
       await resetDialog.getByRole('button', { name: 'Use built-in bank', exact: true }).click()
       await expect(page.getByText('Restored the built-in fingerprint reference bank', { exact: true })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Use built-in bank', exact: true })).toHaveCount(0)
+      await expect(pageAction(page, 'Use built-in bank')).toHaveCount(0)
       expect(calls.reset).toBe(1)
     })
   })
