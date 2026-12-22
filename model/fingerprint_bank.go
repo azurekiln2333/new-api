@@ -240,7 +240,8 @@ func fingerprintBankDetector(ctx context.Context, bank *FingerprintBank) ([]byte
 // for the built-in bank. A selection that names a removed bank reports
 // ErrFingerprintBankNotFound, so the caller keeps the built-in bank and can
 // show the reason instead of silently scoring with different data.
-func ActiveFingerprintBank(ctx context.Context) (*FingerprintBank, error) {	selection := strings.TrimSpace(common.OptionMap[FingerprintBankActiveOptionKey])
+func ActiveFingerprintBank(ctx context.Context) (*FingerprintBank, error) {
+	selection := strings.TrimSpace(common.OptionMap[FingerprintBankActiveOptionKey])
 	if selection == "" || selection == "0" {
 		return nil, nil
 	}

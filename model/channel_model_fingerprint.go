@@ -76,11 +76,11 @@ type ChannelModelFingerprint struct {
 	BankVersion    string `json:"bank_version" gorm:"type:varchar(64);not null;default:''"`
 	BankSHA256     string `json:"bank_sha256" gorm:"type:char(64);not null;default:''"`
 	DetectorSHA256 string `json:"detector_sha256" gorm:"type:char(64);not null;default:''"`
-	SampledAt              int64    `json:"sampled_at" gorm:"type:bigint;not null;index:ix_channel_fingerprint_fresh,priority:2"`
-	Status                 string   `json:"status" gorm:"type:varchar(20);not null;index:ix_channel_fingerprint_fresh,priority:3"`
-	ErrorCode              string   `json:"error_code" gorm:"type:varchar(32);not null;default:''"`
-	CreatedAt              int64    `json:"-" gorm:"type:bigint;not null"`
-	UpdatedAt              int64    `json:"-" gorm:"type:bigint;not null"`
+	SampledAt      int64  `json:"sampled_at" gorm:"type:bigint;not null;index:ix_channel_fingerprint_fresh,priority:2"`
+	Status         string `json:"status" gorm:"type:varchar(20);not null;index:ix_channel_fingerprint_fresh,priority:3"`
+	ErrorCode      string `json:"error_code" gorm:"type:varchar(32);not null;default:''"`
+	CreatedAt      int64  `json:"-" gorm:"type:bigint;not null"`
+	UpdatedAt      int64  `json:"-" gorm:"type:bigint;not null"`
 }
 
 func (ChannelModelFingerprint) TableName() string { return "channel_model_fingerprints" }
@@ -328,8 +328,8 @@ func CompleteChannelModelFingerprintRun(ctx context.Context, pairKey, runID, con
 			"requested_probability": result.RequestedProbability, "requested_match_percent": result.RequestedMatchPercent,
 			"top_matched_model": result.TopMatchedModel, "top_probability": result.TopProbability, "top_match_percent": result.TopMatchPercent,
 			"is_routed_mismatch": result.IsRoutedMismatch,
-			"bank_version": result.BankVersion, "bank_sha256": result.BankSHA256, "detector_sha256": result.DetectorSHA256,
-			"status":             result.Status, "error_code": result.ErrorCode, "updated_at": result.UpdatedAt,
+			"bank_version":       result.BankVersion, "bank_sha256": result.BankSHA256, "detector_sha256": result.DetectorSHA256,
+			"status": result.Status, "error_code": result.ErrorCode, "updated_at": result.UpdatedAt,
 		})
 		if write.Error != nil {
 			return write.Error

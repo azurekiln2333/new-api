@@ -320,10 +320,10 @@ func (job *FingerprintJob) setTerminal(state, message string, analysis *lmfp.Ana
 // keep that value after the lock is released without aliasing live state.
 func (job *FingerprintJob) frozenTerminalLocked() fingerprintTerminal {
 	return fingerprintTerminal{
-		State:      job.State,
-		Error:      job.Error,
-		Analysis:   cloneFingerprintAnalysis(job.Analysis),
-		GateClosed: job.gateClosed,
+		State:       job.State,
+		Error:       job.Error,
+		Analysis:    cloneFingerprintAnalysis(job.Analysis),
+		GateClosed:  job.gateClosed,
 		BankVersion: job.DetectorVer, BankSHA256: job.BankSHA256, DetectorSHA256: job.DetectorSHA256,
 	}
 }

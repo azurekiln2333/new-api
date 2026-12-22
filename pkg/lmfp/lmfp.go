@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/QuantumNous/new-api/common"
 	lmfpd "github.com/Ikaleio/lm-detector/sdk/go"
+	"github.com/QuantumNous/new-api/common"
 )
 
 // Model fingerprint scoring reuses the reviewed lm-detector reference bank and
