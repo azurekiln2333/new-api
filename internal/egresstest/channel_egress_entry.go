@@ -1,0 +1,253 @@
+package egresstest
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
+	"github.com/stretchr/testify/require"
+)
+
+// EntryFixture runs the real two-instance channel egress topology in one
+// process for tests outside package service. Node-a owns the saved bound
+// channel, node-b is the bound egress node reached through the domain tunnel,
+// node-b's own upstream client is injected so it counts and answers the only
+// upstream call, and every direct dial from node-a is counted and refused.
+type EntryFixture struct {
+	T            *testing.T
+	Channel      *model.Channel
+	Settings     dto.ChannelSettings
+	UpstreamHits atomic.Int32
+	UpstreamURL  atomic.Value
+	UpstreamBody atomic.Value
+	LocalDirect  atomic.Int32
+	Reply        atomic.Value
+	ReplyFunc    atomic.Value
+	previous     []func()
+}
+
+// EntryOptions configures the bound channel of an EntryFixture. BaseURL and
+// Settings().BaseURLs must name the same origin: the receiver revalidates the
+// destination against the channel's own declared hosts.
+type EntryOptions struct {
+	ChannelType int
+	BaseURL     string
+	Key         string
+	Models      string
+	Status      int
+	ChannelName string
+	Settings    func(*dto.ChannelSettings)
+}
+
+// SetupEntryFixture creates one saved channel bound to a healthy node-b and
+// publishes the runtime snapshot both instances read. Upstream requests reach
+// only the injected receiver client; this instance's direct dialer always
+// fails and is counted.
+func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
+	t.Helper()
+	fixture := &EntryFixture{T: t}
+	restore := func(fn func()) { fixture.previous = append(fixture.previous, fn) }
+	t.Cleanup(func() {
+		for index := len(fixture.previous) - 1; index >= 0; index-- {
+			fixture.previous[index]()
+		}
+	})
+
+	// The published snapshot seals the cluster relay secret, which needs a key.
+	t.Setenv("CRYPTO_SECRET", "synthetic-egress-entry-key")
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}, &model.Channel{}, &model.EgressEndpoint{},
+		&model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemTask{}, &model.SystemTaskLock{},
+		&model.Option{}, &model.Midjourney{}, &model.Task{}))
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	prevRDB, prevRedisEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = rdb, true
+	restore(func() { common.RDB, common.RedisEnabled = prevRDB, prevRedisEnabled })
+
+	prevSecret := os.Getenv("NODE_RELAY_SECRET")
+	require.NoError(t, os.Setenv("NODE_RELAY_SECRET", channelEgressTestSecret))
+	restore(func() { _ = os.Setenv("NODE_RELAY_SECRET", prevSecret) })
+
+	prevStart, prevNodeName := common.StartTime, common.NodeName
+	common.StartTime, common.NodeName = time.Now().Unix()-10, "node-a"
+	restore(func() { common.StartTime, common.NodeName = prevStart, prevNodeName })
+
+	_, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-a")
+	require.NoError(t, err)
+	remoteEndpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-b")
+	require.NoError(t, err)
+	// Earlier fixtures register the same node names with their own generation.
+	require.NoError(t, model.DB.Where("node_name IN ?", []string{"node-a", "node-b"}).Delete(&model.SystemInstance{}).Error)
+	require.NoError(t, service.ResetNodeEgressProbeStateForTest())
+
+	baseURL := options.BaseURL
+	if baseURL == "" {
+		baseURL = "https://api.openai.com"
+	}
+	settings := dto.ChannelSettings{
+		BaseURLs:       []string{baseURL},
+		EgressNodeMode: dto.EgressNodeModeInclude,
+		EgressNodeRefs: []string{"member:" + strconv.Itoa(remoteEndpoint.Id)},
+	}
+	if options.Settings != nil {
+		options.Settings(&settings)
+	}
+	require.NoError(t, settings.NormalizeEgressNodePolicy())
+	encodedSettings, err := common.Marshal(settings)
+	require.NoError(t, err)
+	settingText := string(encodedSettings)
+
+	channelType := options.ChannelType
+	if channelType == 0 {
+		channelType = constant.ChannelTypeOpenAI
+	}
+	key := options.Key
+	if key == "" {
+		key = "sk-test"
+	}
+	models := options.Models
+	if models == "" {
+		models = "gpt-4o"
+	}
+	status := options.Status
+	if status == 0 {
+		status = common.ChannelStatusEnabled
+	}
+	name := options.ChannelName
+	if name == "" {
+		name = "egress-entry-fixture"
+	}
+	fixture.Channel = &model.Channel{Type: channelType, Key: key, Name: name, Models: models,
+		Group: "default", Status: status, BaseURL: &baseURL, Setting: &settingText}
+	require.NoError(t, model.DB.Create(fixture.Channel).Error)
+	fixture.Settings = settings
+
+	// An edge reverse proxy terminates outer HTTPS and forwards plain HTTP to the
+	// real receiver handler, exactly like a deployment behind Nginx or Caddy.
+	// Node-b's domain is the test listener, so the published snapshot names it.
+	outerProxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.TLS = nil
+		service.NodeDomainRelayHandlerForTest("node-b", common.StartTime+1).ServeHTTP(w, r)
+	}))
+	t.Cleanup(outerProxy.Close)
+	parsedProxy, err := url.Parse(outerProxy.URL)
+	require.NoError(t, err)
+	domainsJSON, err := common.Marshal(map[string]string{"node-b": "https://" + parsedProxy.Host})
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.Option{Key: model.ProxyEgressNodeDomainsKey, Value: string(domainsJSON)}).Error)
+
+	now := common.GetTimestamp()
+	revisions, err := model.GetLatestSyncRevisions()
+	require.NoError(t, err)
+	infoBytes, err := common.Marshal(service.SystemInstanceInfo{
+		Sync: map[string]service.NodeSyncTopicState{
+			model.SyncTopicEgress:   {Revision: revisions[model.SyncTopicEgress], AppliedAt: now},
+			model.SyncTopicChannels: {Revision: revisions[model.SyncTopicChannels], AppliedAt: now},
+		},
+		EgressDigestVersion: service.NodeEgressDigestVersion,
+		Egress: &service.SystemInstanceEgressInfo{Ready: true,
+			ProtocolVersion: service.NodeEgressProtocolVersion, Purposes: service.NodeEgressAdvertisedPurposesForTest()},
+	})
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "node-a", StartedAt: common.StartTime, LastSeenAt: now, Info: string(infoBytes)}).Error)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "node-b", StartedAt: common.StartTime + 1, LastSeenAt: now, Info: string(infoBytes)}).Error)
+	require.NoError(t, service.PublishNodeEgressRuntimeSnapshot(t.Context()))
+	require.NoError(t, service.MarkEgressTopicsAppliedForTest(revisions[model.SyncTopicEgress], revisions[model.SyncTopicChannels]))
+
+	// The bound node's own upstream client is the single place an upstream dial
+	// can happen. It records the exact request and serves the fixture's reply.
+	restore(service.SetNodeEgressUpstreamClientFactoryForTest(func(_ dto.ChannelSettings, target *url.URL) *http.Client {
+		return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			fixture.UpstreamHits.Add(1)
+			fixture.UpstreamURL.Store(req.Method + " " + req.URL.String())
+			body, _ := io.ReadAll(req.Body)
+			fixture.UpstreamBody.Store(string(body))
+			reply := "{\"ok\":true}"
+			if fixed, ok := fixture.Reply.Load().(string); ok && fixed != "" {
+				reply = fixed
+			}
+			if dynamic, ok := fixture.ReplyFunc.Load().(func(*http.Request) string); ok {
+				reply = dynamic(req)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Proto: "HTTP/1.1",
+				Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body:   io.NopCloser(bytes.NewBufferString(reply))}, nil
+		})}
+	}))
+
+	// Every direct dial from node-a is counted and refused.
+	countingDial := &http.Transport{Proxy: nil, DialContext: func(context.Context, string, string) (net.Conn, error) {
+		fixture.LocalDirect.Add(1)
+		return nil, errEntryLocalDirect
+	}}
+	prevDefaultTransport, prevHTTPClient := http.DefaultTransport, service.GetHttpClientForTest()
+	http.DefaultTransport = countingDial
+	service.SetHttpClientForTest(&http.Client{Transport: countingDial})
+	service.ResetProxyClientCacheForTest()
+	restore(func() {
+		http.DefaultTransport = prevDefaultTransport
+		service.SetHttpClientForTest(prevHTTPClient)
+		service.ResetProxyClientCacheForTest()
+	})
+
+	// The outer tunnel trusts the loopback TLS listener and dials it, while the
+	// inner mutual-TLS handshake stays real: only the outer roots move.
+	restore(service.SetNodeDomainTunnelForTest(
+		func(serverName string) *tls.Config {
+			cfg := outerProxy.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+			cfg.ServerName = serverName
+			return cfg
+		},
+		func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsedProxy.Host)
+		}))
+	require.NoError(t, service.ObserveEgressTargetsForTest())
+
+	var remote model.SystemInstance
+	require.NoError(t, model.DB.Where("node_name = ?", "node-b").First(&remote).Error)
+	observation := service.ProbeNodeEgress(t.Context(), &remote, nil)
+	require.True(t, observation.Eligible, "the bound node probe must succeed, reason=%q", observation.Reason)
+	return fixture
+}
+
+// RequireEgressSuccess asserts every entry test's core contract: the bound node
+// received the request and made at least one upstream call, and this instance
+// made zero direct dials.
+func (fixture *EntryFixture) RequireEgressSuccess() {
+	fixture.T.Helper()
+	require.GreaterOrEqual(fixture.T, fixture.UpstreamHits.Load(), int32(1),
+		"the bound node must reach the upstream at least once")
+	require.Zero(fixture.T, fixture.LocalDirect.Load(),
+		"a bound channel must never dial directly from this instance")
+}
+
+// SetReply sets the upstream response body for every later request.
+func (fixture *EntryFixture) SetReply(body string) { fixture.Reply.Store(body) }
+
+// SetReplyFunc sets a per-request upstream response body.
+func (fixture *EntryFixture) SetReplyFunc(fn func(*http.Request) string) { fixture.ReplyFunc.Store(fn) }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+var errEntryLocalDirect = errors.New("local direct dial is forbidden for a bound channel")

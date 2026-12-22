@@ -1,12 +1,17 @@
 package service
 
 import (
+	"context"
+	"crypto/tls"
+	"net"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gorilla/websocket"
 )
 
@@ -110,6 +115,14 @@ func NodeEgressWSHandlerForTest(expectedOrigin, localNodeName string, localStart
 	return nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName, localStartTime, domainMode)
 }
 
+// NodeDomainRelayHandlerForTest pins the domain tunnel receiver to one node
+// identity, so a controller- or relay-level test can run the real inner mutual
+// TLS handshake against a loopback outer proxy.
+func NodeDomainRelayHandlerForTest(localNodeName string, localStartTime int64) http.Handler {
+	requireTestProcess("NodeDomainRelayHandlerForTest")
+	return nodeDomainRelayHandlerForIdentity(localNodeName, localStartTime)
+}
+
 // NodeEgressWSControlHeaderForTest exposes the bridge control header name.
 func NodeEgressWSControlHeaderForTest() string {
 	requireTestProcess("NodeEgressWSControlHeaderForTest")
@@ -127,6 +140,28 @@ func SetNodeEgressWSDialForTest(dial func(websocket.Dialer, string, []byte) (*we
 func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http.Header) (*websocket.Conn, error)) {
 	requireTestProcess("SetNodeEgressUpstreamWSDialForTest")
 	nodeEgressUpstreamWSDial = dial
+}
+
+// SetNodeDomainTunnelForTest replaces the outer tunnel TLS roots and dialer a
+// domain-mode sender uses, so a controller- or relay-level test can point the
+// tunnel at a loopback listener while the inner mutual-TLS handshake stays
+// real. The returned function restores the previous pair.
+func SetNodeDomainTunnelForTest(tlsConfig func(string) *tls.Config, dial func(context.Context, string, string) (net.Conn, error)) func() {
+	requireTestProcess("SetNodeDomainTunnelForTest")
+	previousTLS, previousDial := nodeDomainOuterTLSConfig, nodeDomainDialContext
+	nodeDomainOuterTLSConfig, nodeDomainDialContext = tlsConfig, dial
+	return func() { nodeDomainOuterTLSConfig, nodeDomainDialContext = previousTLS, previousDial }
+}
+
+// SetNodeEgressUpstreamClientFactoryForTest replaces the receiving node's own
+// upstream dial for one test, so a test can observe and answer the single
+// upstream call without reaching the network. The returned function restores
+// the previous factory.
+func SetNodeEgressUpstreamClientFactoryForTest(factory func(dto.ChannelSettings, *url.URL) *http.Client) func() {
+	requireTestProcess("SetNodeEgressUpstreamClientFactoryForTest")
+	previous := nodeEgressUpstreamClientFactory
+	nodeEgressUpstreamClientFactory = factory
+	return func() { nodeEgressUpstreamClientFactory = previous }
 }
 
 // GetHttpClientForTest returns the shared direct client a fixture replaces to
