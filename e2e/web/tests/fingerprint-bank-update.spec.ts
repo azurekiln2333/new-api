@@ -1,6 +1,9 @@
-import { expect, test, type Page } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
 
-import { loginAsRoot } from './helpers/auth'
+import { expect, test, type Locator, type Page } from '@playwright/test'
+
+import { apiRequest } from './helpers/api'
+import { loginAs, loginAsRoot, sessionHeaders } from './helpers/auth'
 
 type BankStatus = {
   source: string
@@ -51,17 +54,27 @@ function localStamp(iso: string): string {
  * download, checksum and SDK load run in the backend tests. Here the console's
  * button, dialog, diff and refresh behavior is what gets exercised.
  */
-async function stubBankApi(page: Page, options: { upToDate: boolean; initial?: BankStatus }) {
+async function stubBankApi(
+  page: Page,
+  options: { upToDate: boolean; initial?: BankStatus }
+) {
   let current: BankStatus = options.initial ?? builtin
   const calls = { check: 0, update: 0, reset: 0 }
   await page.route('**/api/option/fingerprint_bank**', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     if (path === '/api/option/fingerprint_bank' && request.method() === 'GET') {
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: current }) })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: current }),
+      })
       return
     }
-    if (path === '/api/option/fingerprint_bank/check' && request.method() === 'POST') {
+    if (
+      path === '/api/option/fingerprint_bank/check' &&
+      request.method() === 'POST'
+    ) {
       calls.check += 1
       const check: BankCheck = {
         ...current,
@@ -70,28 +83,73 @@ async function stubBankApi(page: Page, options: { upToDate: boolean; initial?: B
         removed_models: 2,
         latest: official,
       }
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: check }) })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: check }),
+      })
       return
     }
-    if (path === '/api/option/fingerprint_bank/update' && request.method() === 'POST') {
+    if (
+      path === '/api/option/fingerprint_bank/update' &&
+      request.method() === 'POST'
+    ) {
       calls.update += 1
-      if (request.postDataJSON()?.detector_sha256 !== official.detector_sha256) {
-        await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ success: false, message: 'the published reference bank changed; check again before updating' }) })
+      if (
+        request.postDataJSON()?.detector_sha256 !== official.detector_sha256
+      ) {
+        await route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: false,
+            message:
+              'the published reference bank changed; check again before updating',
+          }),
+        })
         return
       }
       current = official
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: current }) })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: current }),
+      })
       return
     }
-    if (path === '/api/option/fingerprint_bank/reset' && request.method() === 'POST') {
+    if (
+      path === '/api/option/fingerprint_bank/reset' &&
+      request.method() === 'POST'
+    ) {
       calls.reset += 1
       current = builtin
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: current }) })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: current }),
+      })
       return
     }
-    await route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ success: false, message: 'not found' }) })
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: false, message: 'not found' }),
+    })
   })
   return calls
+}
+
+// The confirm dialog repeats the page trigger's label, so every page-level
+// control is scoped to <main>: the dialog is portalled outside it.
+function pageAction(page: Page, name: string) {
+  return page.locator('main').getByRole('button', { name, exact: true })
+}
+
+/** A rendered control must have a layout box before its bounds are asserted. */
+async function layoutBox(locator: Locator, label: string) {
+  const box = await locator.boundingBox()
+  if (!box) throw new Error(`${label} has no layout box`)
+  return box
 }
 
 for (const viewport of [
@@ -101,12 +159,9 @@ for (const viewport of [
   test.describe(`fingerprint bank update ${viewport.name}`, () => {
     test.use({ viewport: { width: viewport.width, height: viewport.height } })
 
-    // The confirm dialog repeats the trigger's label, so every page-level
-    // control is scoped to <main>: the dialog is portalled outside it.
-    const pageAction = (page: Page, name: string) =>
-      page.locator('main').getByRole('button', { name, exact: true })
-
-    test('shows the active bank, confirms the published diff and keeps every control inside the viewport', async ({ page }, testInfo) => {
+    test('shows the active bank, confirms the published diff and keeps every control inside the viewport', async ({
+      page,
+    }, testInfo) => {
       await loginAsRoot(page)
       const calls = await stubBankApi(page, { upToDate: false })
       await page.goto('/service-status/fingerprint')
@@ -119,12 +174,17 @@ for (const viewport of [
       const summary = page.getByText(/^Reference bank · Built-in · /)
       await expect(summary).toBeVisible()
       const facts = summary.locator('xpath=..').locator('dl')
-      await expect(facts.locator('dt').filter({ hasText: 'Reference bank built' })).toBeVisible()
-      await expect(facts.locator('dt').filter({ hasText: 'Reference models' })).toBeVisible()
+      await expect(
+        facts.locator('dt').filter({ hasText: 'Reference bank built' })
+      ).toBeVisible()
+      await expect(
+        facts.locator('dt').filter({ hasText: 'Reference models' })
+      ).toBeVisible()
 
-      const updateBox = await update.boundingBox()
-      expect(updateBox).not.toBeNull()
-      expect(updateBox!.x + updateBox!.width).toBeLessThanOrEqual(viewport.width + 1)
+      const updateBox = await layoutBox(update, 'the update control')
+      expect(updateBox.x + updateBox.width).toBeLessThanOrEqual(
+        viewport.width + 1
+      )
 
       await update.click()
       const dialog = page.getByRole('alertdialog')
@@ -133,21 +193,28 @@ for (const viewport of [
       // values are scoped to the dialog.
       const diffTerms = dialog.locator('dt')
       await expect(diffTerms.filter({ hasText: 'Added models' })).toBeVisible()
-      await expect(diffTerms.filter({ hasText: 'Removed models' })).toBeVisible()
+      await expect(
+        diffTerms.filter({ hasText: 'Removed models' })
+      ).toBeVisible()
       const diffValues = dialog.locator('dd')
       await expect(diffValues.getByText('7', { exact: true })).toBeVisible()
       await expect(diffValues.getByText('2', { exact: true })).toBeVisible()
 
-      const dialogBox = await dialog.boundingBox()
-      expect(dialogBox).not.toBeNull()
-      expect(dialogBox!.x).toBeGreaterThanOrEqual(0)
-      expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(viewport.width + 1)
-
-      const updated = page.waitForResponse((response) =>
-        new URL(response.url()).pathname === '/api/option/fingerprint_bank/update' &&
-        response.request().method() === 'POST'
+      const dialogBox = await layoutBox(dialog, 'the confirmation dialog')
+      expect(dialogBox.x).toBeGreaterThanOrEqual(0)
+      expect(dialogBox.x + dialogBox.width).toBeLessThanOrEqual(
+        viewport.width + 1
       )
-      await dialog.getByRole('button', { name: 'Update fingerprint bank', exact: true }).click()
+
+      const updated = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+            '/api/option/fingerprint_bank/update' &&
+          response.request().method() === 'POST'
+      )
+      await dialog
+        .getByRole('button', { name: 'Update fingerprint bank', exact: true })
+        .click()
       const answered = await updated
       expect(answered.ok()).toBe(true)
       expect(calls.update).toBe(1)
@@ -161,42 +228,149 @@ for (const viewport of [
       ).toBeVisible()
       await expect(pageAction(page, 'Use built-in bank')).toBeVisible()
 
-      await page.screenshot({ path: testInfo.outputPath(`fingerprint-bank-${viewport.width}.png`), fullPage: true })
+      await page.screenshot({
+        path: testInfo.outputPath(`fingerprint-bank-${viewport.width}.png`),
+        fullPage: true,
+      })
     })
 
-    test('reports an up-to-date bank without confirming and can restore the built-in bank', async ({ page }) => {
+    test('reports an up-to-date bank without confirming and can restore the built-in bank', async ({
+      page,
+    }) => {
       await loginAsRoot(page)
-      const calls = await stubBankApi(page, { upToDate: true, initial: official })
+      const calls = await stubBankApi(page, {
+        upToDate: true,
+        initial: official,
+      })
       await page.goto('/service-status/fingerprint')
 
       await pageAction(page, 'Update fingerprint bank').click()
-      await expect(page.getByText('The fingerprint reference bank is already up to date', { exact: true })).toBeVisible()
+      await expect(
+        page.getByText('The fingerprint reference bank is already up to date', {
+          exact: true,
+        })
+      ).toBeVisible()
       await expect(page.getByRole('alertdialog')).toHaveCount(0)
       expect(calls.update).toBe(0)
 
       await pageAction(page, 'Use built-in bank').click()
       const resetDialog = page.getByRole('alertdialog')
       await expect(resetDialog).toBeVisible()
-      await resetDialog.getByRole('button', { name: 'Use built-in bank', exact: true }).click()
-      await expect(page.getByText('Restored the built-in fingerprint reference bank', { exact: true })).toBeVisible()
+      await resetDialog
+        .getByRole('button', { name: 'Use built-in bank', exact: true })
+        .click()
+      await expect(
+        page.getByText('Restored the built-in fingerprint reference bank', {
+          exact: true,
+        })
+      ).toBeVisible()
       await expect(pageAction(page, 'Use built-in bank')).toHaveCount(0)
       expect(calls.reset).toBe(1)
     })
   })
 }
 
-test('a non-root administrator never sees the bank controls', async ({ page }) => {
+// A real account without system_setting write, not a rewritten /api/user/self
+// response: the console reads its identity from the session it signed in with,
+// and the server must refuse the same write this account never sees.
+test('an administrator without system_setting write neither sees nor can call the bank controls', async ({
+  page,
+  browser,
+}) => {
   await loginAsRoot(page)
-  await page.route('**/api/user/self', async (route) => {
-    const response = await route.fetch()
-    const body = (await response.json()) as { success: boolean; data: Record<string, unknown> }
-    if (body.success && body.data) {
-      body.data.role = 70
-      body.data.permissions = { admin_permissions: { channel: { read: true, operate: true } } }
-    }
-    await route.fulfill({ response, body: JSON.stringify(body) })
+  const suffix = randomUUID().slice(0, 8)
+  const username = `bank-${suffix}`
+  const password = `E2e-Bank-${randomUUID()}!`
+  const proof = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
+    method: 'POST',
+    data: {
+      scope: 'admin.user.create',
+      context: { role: 70 },
+      method: 'password',
+      password: process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!',
+    },
   })
-  await page.goto('/service-status/fingerprint')
-  await expect(page.getByRole('heading', { name: 'Channel fingerprint', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Update fingerprint bank', exact: true })).toHaveCount(0)
+  const creationProof = proof.data?.proof_token
+  if (!creationProof) {
+    throw new Error('the root session could not authorize user creation')
+  }
+  await apiRequest(page, '/api/user/', {
+    method: 'POST',
+    headers: { 'X-Security-Proof': creationProof },
+    data: { username, password, role: 70 },
+  })
+  const found = await apiRequest<{ items: { id: number; username: string }[] }>(
+    page,
+    '/api/user/search',
+    {
+      params: { keyword: username },
+    }
+  )
+  const userId = found.data?.items.find(
+    (entry) => entry.username === username
+  )?.id
+  expect(userId).toBeGreaterThan(0)
+
+  const context = await browser.newContext({
+    baseURL: new URL(page.url()).origin,
+    viewport: { width: 1440, height: 1000 },
+  })
+  try {
+    const viewer = await context.newPage()
+    await loginAs(viewer, username, password)
+    await viewer.goto('/service-status/fingerprint')
+    await expect(
+      viewer.getByRole('heading', { name: 'Channel fingerprint', exact: true })
+    ).toBeVisible()
+    await expect(pageAction(viewer, 'Update fingerprint bank')).toHaveCount(0)
+    await expect(pageAction(viewer, 'Use built-in bank')).toHaveCount(0)
+
+    // Real server authorization: the same account is refused by the endpoint.
+    for (const path of [
+      '/api/option/fingerprint_bank/update',
+      '/api/option/fingerprint_bank/reset',
+    ]) {
+      const denied = await viewer.request.post(
+        new URL(path, viewer.url()).toString(),
+        {
+          headers: {
+            ...(await sessionHeaders(viewer)),
+            Origin: new URL(viewer.url()).origin,
+          },
+          data: {},
+          maxRedirects: 0,
+          maxRetries: 0,
+        }
+      )
+      try {
+        expect(denied.status()).toBe(403)
+        expect(await denied.json()).toMatchObject({ success: false })
+      } finally {
+        await denied.dispose()
+      }
+    }
+  } finally {
+    await context.close()
+  }
+  const deletion = await apiRequest<{ proof_token: string }>(
+    page,
+    '/api/verify',
+    {
+      method: 'POST',
+      data: {
+        scope: 'admin.user.delete',
+        context: { user_id: userId },
+        method: 'password',
+        password: process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!',
+      },
+    }
+  )
+  const deletionProof = deletion.data?.proof_token
+  if (!deletionProof) {
+    throw new Error('the root session could not authorize user deletion')
+  }
+  await apiRequest(page, `/api/user/${userId}`, {
+    method: 'DELETE',
+    headers: { 'X-Security-Proof': deletionProof },
+  })
 })
