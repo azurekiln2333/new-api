@@ -520,6 +520,59 @@ func TestChannelEgressPluginFetchLeavesFromBoundNode(t *testing.T) {
 	assert.Equal(t, int32(1), fixture.upstreamHits.Load())
 }
 
+// TestChannelEgressHTTPVersionMatrix covers the HTTP wire matrix against a
+// target that predates the scoped digest. A non-relay purpose cannot be named
+// to such a target and is refused instead of falling back; a relay request of a
+// reviewed channel shape keeps the legacy shape and is still served.
+func TestChannelEgressHTTPVersionMatrix(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	// The bound node runs a build that predates the scoped digest.
+	require.NoError(t, model.DB.Model(&model.SystemInstance{}).Where("node_name = ?", "node-b").
+		Update("info", string(egressHotfixPeerInfo(t, 0))).Error)
+	nodeEgressHeartbeatCache.Lock()
+	nodeEgressHeartbeatCache.entries = map[string]nodeEgressHeartbeatEntry{}
+	nodeEgressHeartbeatCache.Unlock()
+	observeEgressTargets(t)
+
+	legacyPeer := func() *model.SystemInstance {
+		var instance model.SystemInstance
+		require.NoError(t, model.DB.Where("node_name = ?", "node-b").First(&instance).Error)
+		return &instance
+	}
+	assert.Equal(t, 0, nodeEgressPeerDigestVersion(legacyPeer()), "the fixture target must read as a legacy peer")
+
+	roundTrip := func(purpose ChannelEgressPurpose) error {
+		transport, err := ChannelEgressTransport(t.Context(), ChannelEgressRequest{
+			ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: purpose,
+		}, firstByteTestTransport(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }))
+		require.NoError(t, err)
+		method, rawURL := channelEgressPurposeURL(purpose)
+		request, err := http.NewRequestWithContext(t.Context(), method, rawURL, strings.NewReader(`{"model":"gpt-4o"}`))
+		require.NoError(t, err)
+		request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(`{"model":"gpt-4o"}`)), nil }
+		response, err := transport.RoundTrip(request)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(io.Discard, response.Body)
+		require.NoError(t, err)
+		return response.Body.Close()
+	}
+
+	// A purpose the target cannot decode fails closed with the version reason.
+	err := roundTrip(ChannelEgressModelDiscovery)
+	require.Error(t, err)
+	assert.Equal(t, channelEgressReasonTargetTooOld, nodeEgressReasonOf(err))
+	assert.Equal(t, channelEgressReasonTargetTooOldNote, err.Error())
+	assert.Zero(t, fixture.upstreamHits.Load(), "an older target must not receive a purpose it cannot decode")
+	assert.Zero(t, fixture.localDirect.Load(), "an older target must never turn into a local dial")
+
+	// The reviewed relay shape stays on the legacy wire and is still served.
+	require.NoError(t, roundTrip(ChannelEgressRelayRequest))
+	assert.Equal(t, int32(1), fixture.upstreamHits.Load())
+	assert.Zero(t, fixture.localDirect.Load())
+}
+
 // TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode drives the
 // real relay entry point used by an administrator channel test. A disabled
 // channel is refused for ordinary traffic, but the marked diagnostic reaches
