@@ -60,11 +60,8 @@ import {
   egressUnavailableReasonLabel,
   useEgressCatalogKey,
 } from '../egress-catalog-select'
-import {
-  EgressDomainDialog,
-  EgressEndpointsPanel,
-  EgressManagement,
-} from '../egress-panels'
+import { EgressEndpointsPanel } from '../egress-endpoints'
+import { EgressManagement } from '../egress-panels'
 
 const endpoint: EgressEndpoint = {
   id: '12',
@@ -82,6 +79,17 @@ const endpoint: EgressEndpoint = {
   latency_ms: null,
   checked_at: null,
   bound_channel_count: 1,
+}
+
+const panelSession: ProxySession = {
+  queryKey: ['managed-proxies', 'stub'],
+  beginRequest: () => ({
+    signal: new AbortController().signal,
+    finish: () => undefined,
+  }),
+  isCurrent: () => true,
+  authorize: vi.fn(),
+  cancelVerification: () => undefined,
 }
 
 const group: EgressGroup = {
@@ -115,13 +123,9 @@ test('proof context IDs are exact positive safe integers only', () => {
   )
 })
 
-test('proof actions match the fixed management contract', () => {
+test('EGRESS_PROOF_ACTIONS keeps only the delete contract', () => {
   expect(EGRESS_PROOF_ACTIONS).toEqual({
-    createGroup: 'egress_group_create',
-    updateGroup: 'egress_group_update',
     deleteGroup: 'egress_group_delete',
-    testEndpoint: 'egress_endpoint_test',
-    updateDomain: 'egress_endpoint_domain',
   })
 })
 
@@ -199,16 +203,23 @@ test('saved refs absent from the directory stay visible and removable', () => {
   expect(options[4]?.label).toBe(' member:12 (Unknown reference)')
 })
 
-test('bare cluster relay domains are accepted and scheme, port or path are rejected', () => {
-  for (const value of ['hk-1.example.invalid', 'EXAMPLE.com', 'a.b-c.d']) {
+test('cluster relay domains accept a host and a host with port while still rejecting schemes and paths', () => {
+  for (const value of [
+    'hk-1.example.invalid',
+    'EXAMPLE.com',
+    'a.b-c.d',
+    'hk-1.example.invalid:8443',
+  ]) {
     expect(validateClusterDomain(value)).toEqual({ ok: true, domain: value })
   }
   for (const value of [
-    '',
-    '   ',
     'https://hk-1.example.invalid',
-    'hk-1.example.invalid:443',
     'hk-1.example.invalid/path',
+    'hk-1.example.invalid:0',
+    'hk-1.example.invalid:70000',
+    'hk-1.example.invalid:',
+    ':8443',
+    'hk-1.example.invalid:8443:1',
     '.example.invalid',
     'example.invalid.',
     'a..b',
@@ -217,11 +228,13 @@ test('bare cluster relay domains are accepted and scheme, port or path are rejec
   ]) {
     expect(validateClusterDomain(value).ok).toBe(false)
   }
+  // Clearing the domain is a valid edit: it removes the relay address.
+  expect(validateClusterDomain('')).toEqual({ ok: true, domain: '' })
+  expect(validateClusterDomain('   ')).toEqual({ ok: true, domain: '' })
   expect(validateClusterDomain('  hk-1.example.invalid  ')).toEqual({
     ok: true,
     domain: 'hk-1.example.invalid',
   })
-  expect(validateClusterDomain('').error).toBe('Domain is required')
   expect(validateClusterDomain('https://example.invalid').error).toBe(
     'Enter a domain without a protocol or path'
   )
@@ -229,8 +242,13 @@ test('bare cluster relay domains are accepted and scheme, port or path are rejec
 })
 
 test('cluster endpoint domain draft comes from the relay host name', () => {
+  // A published port is part of the domain: dropping it would silently
+  // rewrite https://hk-1.example.invalid:8443 on the next save.
   expect(
     clusterEndpointDomain({ relay_url: 'https://hk-1.example.invalid:8443/x' })
+  ).toBe('hk-1.example.invalid:8443')
+  expect(
+    clusterEndpointDomain({ relay_url: 'https://hk-1.example.invalid' })
   ).toBe('hk-1.example.invalid')
   expect(clusterEndpointDomain({ relay_url: '' })).toBe('')
   expect(clusterEndpointDomain({ relay_url: 'not a url' })).toBe('')
@@ -244,90 +262,152 @@ test('cluster node statuses use the five stable deployment states', () => {
   ).toEqual(['Ready', 'Pending', 'Failed', 'Disabled', 'Unavailable'])
 })
 
-test('a cluster endpoint row offers the domain action only for cluster nodes and passes the endpoint back', async () => {
-  const user = userEvent.setup()
-  const onEditDomain = vi.fn()
+test('a reserved managed-engine endpoint kind uses the neutral node label', () => {
   render(
-    <EgressEndpointsPanel
-      endpoints={[
-        endpoint,
-        { ...endpoint, id: '13', kind: 'proxy', name: 'external' },
-      ]}
-      isPending={false}
-      isError={false}
-      loaded
-      onRetry={() => undefined}
-      onEditDomain={onEditDomain}
-    />
-  )
-  try {
-    const actions = screen.getAllByRole('button', { name: /Edit domain/ })
-    expect(actions).toHaveLength(2)
-    expect(actions[1]).toBeDisabled()
-    await user.click(actions[0])
-    expect(onEditDomain).toHaveBeenCalledWith(endpoint)
-  } finally {
-    cleanup()
-  }
-})
-
-test('the domain dialog rejects a value with a scheme before authorizing and sends a bare domain afterwards', async () => {
-  const user = userEvent.setup()
-  const signal = new AbortController().signal
-  const authorize = vi.fn(async () => ({
-    proof: 'proof-domain',
-    request: { signal, finish: () => undefined },
-  }))
-  const session: ProxySession = {
-    queryKey: ['managed-proxies', 'stub'],
-    beginRequest: () => ({ signal, finish: () => undefined }),
-    isCurrent: () => true,
-    authorize,
-    cancelVerification: () => undefined,
-  }
-  const put = vi
-    .spyOn(api, 'put')
-    .mockResolvedValue({ data: { success: true } })
-  const onSaved = vi.fn()
-  render(
-    <ProxySessionContext.Provider value={session}>
-      <EgressDomainDialog
-        endpoint={endpoint}
-        onClose={vi.fn()}
-        onSaved={onSaved}
+    <ProxySessionContext.Provider value={panelSession}>
+      <EgressEndpointsPanel
+        endpoints={[
+          { ...endpoint, id: '21', kind: 'mihomo_node', name: 'engine-21' },
+        ]}
+        isPending={false}
+        isError={false}
+        loaded
+        onRetry={() => undefined}
       />
     </ProxySessionContext.Provider>
   )
   try {
-    const input = screen.getByLabelText('Domain')
-    expect(input).toHaveValue('hk-1.example.invalid')
-    await user.clear(input)
-    await user.type(input, 'https://hk-2.example.invalid/path')
-    await user.click(screen.getByRole('button', { name: 'Save domain' }))
-    expect(
-      screen.getByText('Enter a domain without a protocol or path')
-    ).toBeVisible()
-    expect(authorize).not.toHaveBeenCalled()
-    expect(put).not.toHaveBeenCalled()
-    await user.clear(input)
-    await user.type(input, 'hk-2.example.invalid')
-    await user.click(screen.getByRole('button', { name: 'Save domain' }))
-    await waitFor(() => expect(onSaved).toHaveBeenCalled())
-    expect(authorize).toHaveBeenCalledWith('egress_endpoint_domain', [12])
-    expect(put).toHaveBeenCalledWith(
-      '/api/proxy/egress/endpoints/12/domain',
-      { domain: 'hk-2.example.invalid' },
-      expect.objectContaining({
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'proof-domain' },
-      })
-    )
+    expect(screen.getByText('Managed engine node')).toBeVisible()
+    expect(screen.queryByText('Mihomo node')).not.toBeInTheDocument()
   } finally {
     cleanup()
   }
 })
 
-test('a failed endpoint test reports its unavailable reason instead of a generic outcome', async () => {
+test('the node table edits a domain in place, saves on Enter and clears it', async () => {
+  const user = userEvent.setup()
+  const signal = new AbortController().signal
+  const session: ProxySession = {
+    queryKey: ['managed-proxies', 'stub'],
+    beginRequest: () => ({ signal, finish: () => undefined }),
+    isCurrent: () => true,
+    authorize: vi.fn(),
+    cancelVerification: () => undefined,
+  }
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true },
+  })
+  const onDomainSaved = vi.fn()
+  render(
+    <ProxySessionContext.Provider value={session}>
+      <EgressEndpointsPanel
+        endpoints={[endpoint]}
+        isPending={false}
+        isError={false}
+        loaded
+        onRetry={() => undefined}
+        onDomainSaved={onDomainSaved}
+      />
+    </ProxySessionContext.Provider>
+  )
+  try {
+    await user.click(screen.getByRole('button', { name: 'Edit domain hk-1' }))
+    const input = screen.getByLabelText('Domain')
+    expect(input).toHaveValue('hk-1.example.invalid')
+    await user.clear(input)
+    await user.type(input, 'hk-2.example.invalid:8443{Enter}')
+    await waitFor(() =>
+      expect(onDomainSaved).toHaveBeenCalledWith(
+        expect.objectContaining({ id: '12' }),
+        'hk-2.example.invalid:8443',
+        'inline'
+      )
+    )
+    // Saving a domain is a session-scoped action: no step-up proof is asked.
+    expect(session.authorize).not.toHaveBeenCalled()
+    expect(put).toHaveBeenCalledWith(
+      '/api/proxy/egress/endpoints/12/domain',
+      { domain: 'hk-2.example.invalid:8443' },
+      expect.objectContaining({ signal, singleUseAuthorization: false })
+    )
+    expect(put.mock.calls[0]?.[2]).not.toHaveProperty('headers')
+
+    // Clearing the domain submits an empty value instead of a validation error.
+    await user.click(screen.getByRole('button', { name: 'Edit domain hk-1' }))
+    await user.clear(screen.getByLabelText('Domain'))
+    await user.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(put).toHaveBeenLastCalledWith(
+        '/api/proxy/egress/endpoints/12/domain',
+        { domain: '' },
+        expect.objectContaining({ signal })
+      )
+    )
+  } finally {
+    cleanup()
+    vi.restoreAllMocks()
+  }
+})
+
+test('an empty domain shows the set-domain action instead of an input', () => {
+  render(
+    <ProxySessionContext.Provider value={panelSession}>
+      <EgressEndpointsPanel
+        endpoints={[{ ...endpoint, relay_url: '' }]}
+        isPending={false}
+        isError={false}
+        loaded
+        onRetry={() => undefined}
+      />
+    </ProxySessionContext.Provider>
+  )
+  try {
+    expect(screen.getByRole('button', { name: 'Set domain' })).toBeVisible()
+    expect(screen.queryByLabelText('Domain')).not.toBeInTheDocument()
+  } finally {
+    cleanup()
+  }
+})
+
+test('Esc keeps the stored domain when a draft is cancelled', async () => {
+  const user = userEvent.setup()
+  const signal = new AbortController().signal
+  const session: ProxySession = {
+    queryKey: ['managed-proxies', 'stub'],
+    beginRequest: () => ({ signal, finish: () => undefined }),
+    isCurrent: () => true,
+    authorize: vi.fn(),
+    cancelVerification: () => undefined,
+  }
+  const put = vi.spyOn(api, 'put')
+  render(
+    <ProxySessionContext.Provider value={session}>
+      <EgressEndpointsPanel
+        endpoints={[endpoint]}
+        isPending={false}
+        isError={false}
+        loaded
+        onRetry={() => undefined}
+      />
+    </ProxySessionContext.Provider>
+  )
+  try {
+    await user.click(screen.getByRole('button', { name: 'Edit domain hk-1' }))
+    const input = screen.getByLabelText('Domain')
+    await user.clear(input)
+    await user.type(input, 'discarded.example.invalid{Escape}')
+    expect(screen.queryByLabelText('Domain')).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Edit domain hk-1' })
+    ).toHaveTextContent('hk-1.example.invalid')
+    expect(put).not.toHaveBeenCalled()
+  } finally {
+    cleanup()
+    vi.restoreAllMocks()
+  }
+})
+
+test('a failed endpoint test reports the specific probe reason instead of a generic outcome', async () => {
   const originalAuth = useAuthStore.getState().auth
   useAuthStore.getState().auth.setBundle({
     access_token: 'synthetic-browser-access',
@@ -351,10 +431,7 @@ test('a failed endpoint test reports its unavailable reason instead of a generic
     queryKey: ['managed-proxies', 'stub'],
     beginRequest: () => ({ signal, finish: () => undefined }),
     isCurrent: () => true,
-    authorize: async () => ({
-      proof: 'proof-test',
-      request: { signal, finish: () => undefined },
-    }),
+    authorize: vi.fn(),
     cancelVerification: () => undefined,
   }
   const get = vi.spyOn(api, 'get')
@@ -380,8 +457,10 @@ test('a failed endpoint test reports its unavailable reason instead of a generic
       data: {
         eligible: false,
         latency_ms: null,
-        checked_at: null,
-        unavailable_reason: 'unhealthy',
+        checked_at: 1700000000,
+        unavailable_reason: 'timeout',
+        probe_state: 'failed',
+        failure_reason: 'timeout',
       },
     },
   })
@@ -397,40 +476,22 @@ test('a failed endpoint test reports its unavailable reason instead of a generic
   )
   try {
     await user.click(await screen.findByRole('button', { name: /Test hk-1/ }))
-    const notice = await screen.findByRole('status')
-    expect(notice).toHaveTextContent('Test failed: Probe failed')
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Test failed: Timed out'
+      )
+    )
+    expect(session.authorize).not.toHaveBeenCalled()
     expect(api.post).toHaveBeenCalledWith(
       '/api/proxy/egress/endpoints/12/test',
       undefined,
-      expect.objectContaining({ singleUseAuthorization: true })
+      expect.objectContaining({ singleUseAuthorization: false })
     )
   } finally {
     cleanup()
     client.clear()
     vi.restoreAllMocks()
     useAuthStore.setState({ auth: originalAuth })
-  }
-})
-
-test('a reserved managed-engine endpoint kind uses the neutral node label', () => {
-  const t = ((key: string) => key) as unknown as TFunction
-  expect(t('Managed engine node')).not.toMatch(/mihomo/i)
-  render(
-    <EgressEndpointsPanel
-      endpoints={[
-        { ...endpoint, id: '21', kind: 'mihomo_node', name: 'engine-21' },
-      ]}
-      isPending={false}
-      isError={false}
-      loaded
-      onRetry={() => undefined}
-    />
-  )
-  try {
-    expect(screen.getByText('Managed engine node')).toBeVisible()
-    expect(screen.queryByText('Mihomo node')).not.toBeInTheDocument()
-  } finally {
-    cleanup()
   }
 })
 
@@ -540,7 +601,7 @@ describe('egress wire contract', () => {
     })
   })
 
-  test('POST /groups sends the create proof contract', async () => {
+  test('POST /groups sends the create body with the browser session only', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue({
       data: { success: true, data: group },
     })
@@ -553,7 +614,7 @@ describe('egress wire contract', () => {
           enabled: true,
           endpoint_ids: ['12'],
         },
-        'proof-create',
+        '',
         signal
       )
     ).resolves.toEqual(group)
@@ -565,15 +626,12 @@ describe('egress wire contract', () => {
         enabled: true,
         endpoint_ids: ['12'],
       },
-      {
-        signal,
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'proof-create' },
-      }
+      { signal, singleUseAuthorization: false }
     )
+    expect(post.mock.calls[0]?.[2]).not.toHaveProperty('headers')
   })
 
-  test('PUT /groups/:id sends body fields plus expected_revision', async () => {
+  test('PUT /groups/:id sends body fields plus expected_revision without a proof', async () => {
     const put = vi.spyOn(api, 'put').mockResolvedValue({
       data: { success: true, data: { ...group, revision: 4 } },
     })
@@ -588,7 +646,7 @@ describe('egress wire contract', () => {
           enabled: false,
           endpoint_ids: ['12'],
         },
-        'proof-update',
+        '',
         signal
       )
     ).resolves.toEqual({ ...group, revision: 4 })
@@ -601,15 +659,11 @@ describe('egress wire contract', () => {
         endpoint_ids: ['12'],
         expected_revision: 3,
       },
-      {
-        signal,
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'proof-update' },
-      }
+      { signal, singleUseAuthorization: false }
     )
   })
 
-  test('PUT /endpoints/:id/domain sends only the domain with its proof and accepts an empty success envelope', async () => {
+  test('PUT /endpoints/:id/domain sends only the domain and accepts an empty success envelope', async () => {
     const put = vi.spyOn(api, 'put').mockResolvedValue({
       data: { success: true },
     })
@@ -618,28 +672,24 @@ describe('egress wire contract', () => {
       updateEgressEndpointDomain(
         '12',
         'hk-1.example.invalid',
-        'proof-domain',
+        undefined,
         signal
       )
     ).resolves.toBeUndefined()
     expect(put).toHaveBeenCalledWith(
       '/api/proxy/egress/endpoints/12/domain',
       { domain: 'hk-1.example.invalid' },
-      {
-        signal,
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'proof-domain' },
-      }
+      { signal, singleUseAuthorization: false }
     )
     vi.mocked(api.put).mockResolvedValueOnce({
       data: { success: false, message: 'invalid domain' },
     })
     await expect(
-      updateEgressEndpointDomain('12', 'bad', 'proof-domain', signal)
+      updateEgressEndpointDomain('12', 'bad', undefined, signal)
     ).rejects.toThrow('invalid domain')
   })
 
-  test('DELETE /groups/:id sends expected_revision as a query and requires deleted=true', async () => {
+  test('DELETE /groups/:id keeps its single-use proof and requires deleted=true', async () => {
     const del = vi.spyOn(api, 'delete')
     del
       .mockResolvedValueOnce({
@@ -682,25 +732,17 @@ describe('egress wire contract', () => {
       },
     })
     const signal = new AbortController().signal
-    await updateEgressGroup('7', 3, {}, 'proof-update', signal)
+    await updateEgressGroup('7', 3, {}, '', signal)
     expect(put).toHaveBeenCalledWith(
       '/api/proxy/egress/groups/7',
       { expected_revision: 3 },
-      {
-        signal,
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'proof-update' },
-      }
+      { signal, singleUseAuthorization: false }
     )
-    await testEgressEndpoint('12', 'proof-test', signal)
+    await testEgressEndpoint('12', undefined, signal)
     expect(post).toHaveBeenCalledWith(
       '/api/proxy/egress/endpoints/12/test',
       undefined,
-      {
-        signal,
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'proof-test' },
-      }
+      { signal, singleUseAuthorization: false }
     )
   })
 
@@ -709,30 +751,32 @@ describe('egress wire contract', () => {
       data: {
         success: true,
         data: {
-          eligible: true,
+          eligible: false,
           latency_ms: 23,
           checked_at: 1700000000,
-          unavailable_reason: '',
+          unavailable_reason: 'http_status',
+          probe_state: 'failed',
+          failure_reason: 'http_status',
+          failure_detail: '502',
+          observed_by: 'hk-1',
         },
       },
     })
     const signal = new AbortController().signal
-    await expect(
-      testEgressEndpoint('12', 'proof-test', signal)
-    ).resolves.toEqual({
-      eligible: true,
+    await expect(testEgressEndpoint('12', undefined, signal)).resolves.toEqual({
+      eligible: false,
       latency_ms: 23,
       checked_at: 1700000000,
-      unavailable_reason: '',
+      unavailable_reason: 'http_status',
+      probe_state: 'failed',
+      failure_reason: 'http_status',
+      failure_detail: '502',
+      observed_by: 'hk-1',
     })
     expect(post).toHaveBeenCalledWith(
       '/api/proxy/egress/endpoints/12/test',
       undefined,
-      {
-        signal,
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'proof-test' },
-      }
+      { signal, singleUseAuthorization: false }
     )
   })
 })

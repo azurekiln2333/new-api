@@ -154,6 +154,18 @@ async function chooseMode(editor: Locator, modeLabel: string): Promise<void> {
   await editor.page().getByRole('option', { name: modeLabel }).click()
 }
 
+/**
+ * Region group create/update no longer use a step-up. Assert the browser
+ * session alone authorizes the write: no verification dialog is shown and no
+ * /api/verify request leaves the page.
+ */
+async function expectNoStepUp(page: Page): Promise<void> {
+  await expect(
+    page.getByRole('dialog', { name: 'Security verification' })
+  ).toHaveCount(0)
+  await expect(page.locator('input[type="password"]')).toHaveCount(0)
+}
+
 for (const width of [1440, 375]) {
   test(`egress region groups ${width}: real CRUD against the egress API`, async ({
     page,
@@ -173,7 +185,6 @@ for (const width of [1440, 375]) {
     await page.getByRole('button', { name: 'Create region group', exact: true }).first().click()
     const editor = page.getByRole('dialog', { name: 'Create region group', exact: true })
     await expect(editor).toBeVisible()
-    const proofsBeforeUpdate = proofs.length
     await editor.getByLabel('Name', { exact: true }).fill(groupName)
     await editor
       .getByRole('combobox', { name: 'Select cluster nodes', exact: true })
@@ -184,15 +195,15 @@ for (const width of [1440, 375]) {
     await expect(candidate).toBeVisible()
     await candidate.click()
     await page.keyboard.press('Escape')
-    await editor.getByRole('button', { name: 'Save', exact: true }).click()
-    await verifyProxyAction(
-      page,
-      { action: 'egress_group_create', ids: [] },
-      true
+    const createResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/proxy/egress/groups' &&
+        response.request().method() === 'POST'
     )
+    await editor.getByRole('button', { name: 'Save', exact: true }).click()
+    await expectNoStepUp(page)
+    expect((await createResponse).ok()).toBe(true)
     await expect(editor).toHaveCount(0)
-    expect(proofs.length).toBeGreaterThan(proofsBeforeUpdate)
-    const proofsBeforeEdit = proofs.length
     const created = await apiRequest<{ items: EgressGroupView[] }>(
       page,
       '/api/proxy/egress/groups',
@@ -209,17 +220,16 @@ for (const width of [1440, 375]) {
     const edit = page.getByRole('dialog', { name: 'Edit region group', exact: true })
     await expect(edit).toBeVisible()
     await edit.getByLabel('Name', { exact: true }).fill(`${groupName}-edited`)
-    await edit.getByRole('button', { name: 'Save', exact: true }).click()
-    await verifyProxyAction(
-      page,
-      {
-        action: 'egress_group_update',
-        ids: [Number(group!.id)],
-      },
-      false
+    const updateResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/api/proxy/egress/groups/${group!.id}` &&
+        response.request().method() === 'PUT'
     )
+    await edit.getByRole('button', { name: 'Save', exact: true }).click()
+    await expectNoStepUp(page)
+    expect((await updateResponse).ok()).toBe(true)
     await expect(edit).toHaveCount(0)
-    expect(proofs.length).toBeGreaterThan(proofsBeforeEdit)
     const proofsBeforeDelete = proofs.length
     await expect(page.getByText(`${groupName}-edited`, { exact: true })).toBeVisible()
     const updated = await apiRequest<{ items: EgressGroupView[] }>(
@@ -246,8 +256,6 @@ for (const width of [1440, 375]) {
     await expect(page.getByText(`${groupName}-edited`, { exact: true })).toHaveCount(0)
     expect(proofs.length).toBeGreaterThan(proofsBeforeDelete)
     expectFreshProofs(proofs, [
-      { action: 'egress_group_create', ids: [] },
-      { action: 'egress_group_update', ids: [Number(group!.id)] },
       { action: 'egress_group_delete', ids: [Number(group!.id)] },
     ])
     const remaining = await apiRequest<{ items: EgressGroupView[] }>(
@@ -361,6 +369,12 @@ async function runChannelPolicy(
   await page.goto('/proxies')
   await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
   await expect(page.getByText(endpoint.source_key, { exact: true }).first()).toBeVisible()
+  const testResponse = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+        `/api/proxy/egress/endpoints/${endpoint.id}/test` &&
+      response.request().method() === 'POST'
+  )
   await page
     .getByRole('button', {
       name: `Test ${endpoint.name || endpoint.source_key}`,
@@ -368,12 +382,6 @@ async function runChannelPolicy(
     })
     .first()
     .click()
-  await verifyProxyAction(
-    page,
-    {
-      action: 'egress_endpoint_test',
-      ids: [Number(endpoint.id)],
-    },
-    false
-  )
+  await expectNoStepUp(page)
+  await testResponse
 }

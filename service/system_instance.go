@@ -36,6 +36,11 @@ type SystemInstanceInfo struct {
 	Egress               *SystemInstanceEgressInfo `json:"egress,omitempty"`
 	Mihomo               *SystemInstanceMihomoInfo `json:"mihomo,omitempty"`
 	SecretBoxFingerprint string                    `json:"secret_box_fingerprint,omitempty"`
+	// EgressDigestVersion tells senders which forwarding digest this node can
+	// verify. Unknown fields are ignored by older nodes, so the field can ship
+	// before any receiver handles it; a value of 0 is the legacy exact-revision
+	// contract.
+	EgressDigestVersion int `json:"egress_digest_version,omitempty"`
 	// Sync is what this node has applied of each sync topic.
 	Sync  map[string]NodeSyncTopicState `json:"sync,omitempty"`
 	Extra map[string]any                `json:"extra,omitempty"`
@@ -208,9 +213,10 @@ func ReportCurrentSystemInstance() error {
 			},
 			Monitoring: monitoring,
 		},
-		Egress: configuredNodeEgress(),
-		Mihomo: currentSystemInstanceMihomoInfo(),
-		Sync:   NodeSyncStates(),
+		Egress:              configuredNodeEgress(),
+		EgressDigestVersion: NodeEgressDigestVersion,
+		Mihomo:              currentSystemInstanceMihomoInfo(),
+		Sync:                NodeSyncStates(),
 	}
 	if keys, err := common.SecretBoxKeyFingerprints(); err == nil {
 		info.SecretBoxFingerprint = keys.Current

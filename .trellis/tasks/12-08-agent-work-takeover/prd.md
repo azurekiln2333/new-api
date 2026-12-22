@@ -793,3 +793,22 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 
 - 排查跨渠道的审查 500 和非流式调用。正式审查和插件「试一试」共用流式请求，收齐完整结论再判定。上游返回普通 Chat JSON 时就地解析，维持一次派发和既有输出限额，不改变普通请求。
 - 审查错误日志向管理员展示有界的失败类别，不记录审查原文、响应正文或凭据。生产样本未保留响应体，现有日志不足以认定所有失败来自同一原因。
+
+## 2026-12-22 凭证页、出口页、CPA 用量、探测状态与侧边栏图标
+
+任务书在 `E:\MyNewProjects\Temp\new-api-key-routing-notes-20261206\brief-*-20261222.md`，交接为同目录 `handoff-*-20261222.md`。
+
+- 出口探测（p3F，`fix/egress-probe-state-20261222`）：渠道变动后不再误判失败，本机不再变未知，连续 3 次失败才翻转，失败原因细分，最近结果跨实例保存。
+- 二次验证：设置实例域名、测试出口、新建和编辑分组、代理测试、同步不再要求；创建/删除/导入/导出/部署等仍要求。
+- 「IP / 出口」页（p5D，`feat/egress-page-redesign-20261222`）：与其他页面统一，顺序同系统信息页，默认隐藏失效实例并可切换，每 10 秒自动更新，域名可行内编辑、清空、批量编辑。
+- 侧边栏图标（p59，`fix/sidebar-unique-icons-20261222`）：所有条目图标互不相同。
+- CPA 用量（p5B，`feat/cpa-usage-snapshots-20261222`）：用量落库，网页刷新后仍显示，每 30 分钟自动刷新，补 Kimi、Grok、Antigravity；本地账号批量编辑接口。
+- 凭证管理页（p5C，`feat/accounts-page-redesign-20261222`）：列表和卡片重做，加批量编辑，保留全部旧功能，同时完成 R78 未完成项。
+- main 定时 CI 的 `TestChannelWaitPoolGrantLostReplyRetriesExactCleanup` 数据竞争（p58，`fix/channel-wait-test-race-20261222`）。
+- 模型路由优先级（`fix/route-priority-ranking-20261222`）：全 0 列表里拖到同档中间时拆开该档，优先级随拖动变化；加「一键排序」，按当前顺序从 N 编到 1（数字越大越先用），可撤销。从别的档拖入仍按 #228 加入该档。
+- 线上故障 `node_egress_unavailable`（p3F，egress-probe 任务书追加 A–F，单独先发）：转发一致性只比较本次请求相关的渠道与出口配置，无关渠道变动不得影响转发；认证和单跳限制不放宽；节点不可用时仍失败，不走本机。
+- 绑定节点覆盖全部上游请求（p40，`feat/egress-node-coverage-20261222`）：拉模型、余额、Codex 用量、换令牌、AWS、Coze、Dify、Replicate、百度、Vertex、Midjourney、任务插件、视频下载、WebSocket。渠道代理同样覆盖；测试的全部入口都算；加防漏测试，新增渠道请求没走统一入口时 CI 失败。
+- 渠道表单的出口节点放在代理设置上面（p59）。
+- 审查、PR、CI、合并、发布由 Codex wAC:p5E 负责，任务书 `brief-codex-root-20261222.md`。
+- 多密钥渠道测试（p4X，`fix/channel-test-key-selection-20261222`）：不指定密钥时也能选中配置了该模型的密钥；上游拒绝记录不再永久拦截测试，成功即清除；没有可用密钥时写明具体原因和密钥。
+- 指纹库（p4W，`feat/fingerprint-bank-update-20261222`）：指纹页一键更新到官方库，校验后切换，多实例同步，可切回内置库。
