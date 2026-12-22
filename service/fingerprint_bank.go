@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -111,22 +112,31 @@ func fingerprintBankDirectoryOverride() bool {
 // the operator directory, the active stored bank, then the built-in bank. Any
 // failure falls back to the built-in bank and records the reason.
 func loadFingerprintBankDetector(ctx context.Context) (*lmfp.Detector, FingerprintBankStatus) {
-	selection := strings.TrimSpace(common.OptionMap[model.FingerprintBankActiveOptionKey])
+	selection, selectErr := fingerprintBankSelection(ctx)
 	fingerprintBankState.mu.Lock()
 	defer fingerprintBankState.mu.Unlock()
+	if selectErr != nil {
+		fingerprintBankState.detector = nil
+		fingerprintBankState.loadedSelection = ""
+		fingerprintBankState.status = builtinFingerprintBankStatus()
+		fingerprintBankState.lastError = selectErr.Error()
+		status := fingerprintBankState.status
+		status.LastError = fingerprintBankState.lastError
+		return nil, status
+	}
 	if fingerprintBankState.detector != nil && fingerprintBankState.loadedSelection == selection {
 		status := fingerprintBankState.status
 		status.LastError = fingerprintBankState.lastError
 		return fingerprintBankState.detector, status
 	}
-	if selection == "" || selection == "0" {
+	if selection == "" {
 		fingerprintBankState.detector = nil
 		fingerprintBankState.loadedSelection = selection
 		fingerprintBankState.status = builtinFingerprintBankStatus()
 		fingerprintBankState.lastError = ""
 		return nil, fingerprintBankState.status
 	}
-	detector, bankID, err := loadStoredFingerprintBank(ctx, selection)
+	detector, storedID, err := loadStoredFingerprintBank(ctx, selection)
 	if err != nil {
 		fingerprintBankState.detector = nil
 		fingerprintBankState.loadedSelection = selection
@@ -139,9 +149,24 @@ func loadFingerprintBankDetector(ctx context.Context) (*lmfp.Detector, Fingerpri
 	fingerprintBankState.detector = detector
 	fingerprintBankState.loadedSelection = selection
 	fingerprintBankState.status = fingerprintBankStatusFromDetector(detector)
-	fingerprintBankState.status.StoredBankID = bankID
+	fingerprintBankState.status.StoredBankID = storedID
 	fingerprintBankState.lastError = ""
 	return detector, fingerprintBankState.status
+}
+
+// fingerprintBankSelection reads the authoritative selection from the database
+// and renders it as the value loadFingerprintBankDetector keys its cache by.
+// The database is the only source of truth: a node applies the fingerprint sync
+// topic before its options topic, so this node's option map can still be stale.
+func fingerprintBankSelection(ctx context.Context) (string, error) {
+	bankID, err := model.ActiveFingerprintBankSelection(ctx)
+	if err != nil {
+		return "", err
+	}
+	if bankID <= 0 {
+		return "", nil
+	}
+	return strconv.FormatInt(bankID, 10), nil
 }
 
 // builtinFingerprintBankStatus describes the bank compiled into the binary, so

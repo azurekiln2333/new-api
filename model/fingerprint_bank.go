@@ -236,18 +236,37 @@ func fingerprintBankDetector(ctx context.Context, bank *FingerprintBank) ([]byte
 	return content, nil
 }
 
+// ActiveFingerprintBankSelection returns the authoritative stored-bank id
+// selected for every instance. The database is the source of truth: a node may
+// apply the fingerprint sync topic before its options topic has reloaded.
+func ActiveFingerprintBankSelection(ctx context.Context) (int64, error) {
+	var option Option
+	err := DB.WithContext(ctx).Where("key = ?", FingerprintBankActiveOptionKey).Take(&option).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	value := strings.TrimSpace(option.Value)
+	if value == "" || value == "0" {
+		return 0, nil
+	}
+	id, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, ErrFingerprintBankNotFound
+	}
+	return id, nil
+}
+
 // ActiveFingerprintBank returns the stored bank the selection points at, or nil
 // for the built-in bank. A selection that names a removed bank reports
 // ErrFingerprintBankNotFound, so the caller keeps the built-in bank and can
 // show the reason instead of silently scoring with different data.
 func ActiveFingerprintBank(ctx context.Context) (*FingerprintBank, error) {
-	selection := strings.TrimSpace(common.OptionMap[FingerprintBankActiveOptionKey])
-	if selection == "" || selection == "0" {
-		return nil, nil
-	}
-	id, err := strconv.ParseInt(selection, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, ErrFingerprintBankNotFound
+	id, err := ActiveFingerprintBankSelection(ctx)
+	if err != nil || id == 0 {
+		return nil, err
 	}
 	bank, _, err := ReadFingerprintBank(ctx, id)
 	return bank, err

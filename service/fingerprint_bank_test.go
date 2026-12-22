@@ -144,6 +144,29 @@ func resetFingerprintBankState() {
 	fingerprintBankState.mu.Unlock()
 }
 
+// staleFingerprintBankOption rewrites this process's copy of the selection
+// option, the way a node that has not yet applied the options topic still holds
+// an older value. The database stays authoritative.
+func staleFingerprintBankOption(t *testing.T, value string) {
+	t.Helper()
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	previous, had := common.OptionMap[model.FingerprintBankActiveOptionKey]
+	common.OptionMap[model.FingerprintBankActiveOptionKey] = value
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		defer common.OptionMapRWMutex.Unlock()
+		if had {
+			common.OptionMap[model.FingerprintBankActiveOptionKey] = previous
+			return
+		}
+		delete(common.OptionMap, model.FingerprintBankActiveOptionKey)
+	})
+}
+
 // testFetcher builds the production fetcher semantics (bounded reads, no
 // redirects) against a local test server instead of the two fixed official
 // hosts.
@@ -347,18 +370,38 @@ func TestFingerprintBankSyncsAcrossInstances(t *testing.T) {
 	require.Equal(t, latest.builtAt, currentFingerprintBankStatus().BuiltAt)
 
 	// Instance B starts from its own in-memory state and applies the sync task.
+	// The fingerprint topic sorts before options, so the reload must resolve the
+	// selection from the database instead of waiting for this node's stale map.
 	resetFingerprintBankState()
-	previousOptions := common.OptionMap
-	common.OptionMap = map[string]string{}
-	t.Cleanup(func() { common.OptionMap = previousOptions })
-	require.Equal(t, "builtin", currentFingerprintBankStatus().Source)
-	require.NoError(t, model.LoadOptionsFromDatabase())
+	staleFingerprintBankOption(t, "")
 	require.True(t, syncNodeTopics(context.Background()))
 	assert.Equal(t, latest.builtAt, currentFingerprintBankStatus().BuiltAt)
 	assert.Equal(t, "official", currentFingerprintBankStatus().Source)
 	detector, err := loadFingerprintDetector(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, latest.builtAt, detector.Version())
+}
+
+// A node applies the fingerprint topic before the options topic, so a reload
+// must not depend on this node having reloaded common.OptionMap yet.
+func TestFingerprintBankReloadReadsSelectionFromDatabase(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	RegisterSyncTopic(model.SyncTopicFingerprintBank, func(ctx context.Context) error {
+		return fingerprintBankReload(ctx)
+	})
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := newPublishedBankServer(t, latest)
+	_, err := fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	require.NoError(t, err)
+
+	// This instance still holds an empty map it read before the update, and it
+	// applies the fingerprint topic before the options topic.
+	resetFingerprintBankState()
+	staleFingerprintBankOption(t, "")
+
+	require.True(t, syncNodeTopics(context.Background()))
+	assert.Equal(t, latest.builtAt, currentFingerprintBankStatus().BuiltAt)
+	assert.Equal(t, "official", currentFingerprintBankStatus().Source)
 }
 
 func TestFingerprintBankResetRestoresBuiltin(t *testing.T) {
@@ -408,8 +451,7 @@ func TestFingerprintBankFallsBackToBuiltinOnLoadError(t *testing.T) {
 	useFingerprintBankTestDB(t)
 	// A selection that names a missing bank keeps the built-in bank and reports
 	// the failure instead of failing every check.
-	common.OptionMap[model.FingerprintBankActiveOptionKey] = "424242"
-	defer delete(common.OptionMap, model.FingerprintBankActiveOptionKey)
+	require.NoError(t, model.SetActiveFingerprintBank(context.Background(), 424242))
 
 	detector, err := loadFingerprintDetector(context.Background())
 	require.NoError(t, err)
