@@ -2311,6 +2311,8 @@ test('renumbering channel priorities writes N down to 1 and its Undo restores th
       expect.anything()
     )
   )
+  expect(await screen.findByText('Channel priorities renumbered')).toBeVisible()
+  expect(screen.queryByText('Model priorities saved')).not.toBeInTheDocument()
   const undo = await screen.findByRole('button', { name: 'Undo' })
   await user.click(undo)
   await waitFor(() =>
@@ -2330,6 +2332,10 @@ test('renumbering channel priorities writes N down to 1 and its Undo restores th
       expect.anything()
     )
   )
+  expect(
+    await screen.findByText('Channel priority renumber undone')
+  ).toBeVisible()
+  expect(screen.queryByText('Model priorities saved')).not.toBeInTheDocument()
 })
 
 test('renumbering channel priorities follows the write permission', async () => {

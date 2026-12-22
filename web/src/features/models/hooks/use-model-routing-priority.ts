@@ -288,7 +288,12 @@ export function useModelRoutingPriority(props: {
       setLastMove(canUndo ? result : null)
       if (operation.kind === 'reset') {
         toast.success(t('Model priority scope reset'))
-      } else if (result.changes.length > 0) {
+      } else if (
+        operation.request.restore === undefined &&
+        result.changes.length > 0
+      ) {
+        // A restore is the renumber or undo write; its caller owns the only
+        // message for it, so the shared save notice would be a second toast.
         toast.success(t('Model priorities saved'))
       }
       refresh()
