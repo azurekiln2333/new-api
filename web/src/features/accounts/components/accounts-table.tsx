@@ -1412,25 +1412,48 @@ function AccountsTableContent() {
           bySource.set(item.source_id, list)
         }
         for (const [sourceId, authIndexes] of bySource) {
-          const result = await setCpaCredentialsDisabled(
-            sourceId,
-            authIndexes.map((authIndex) => ({
-              auth_index: authIndex,
-              disabled,
-            })),
-            owner.signal
+          const sourceRows = selectedRows.filter(
+            (candidate) =>
+              candidate.kind === 'cpa' && candidate.sourceId === sourceId
           )
-          for (const entry of result.items ?? []) {
-            if (entry.success) continue
-            const row = selectedRows.find(
-              (candidate) =>
-                candidate.kind === 'cpa' &&
-                candidate.sourceId === sourceId &&
-                candidate.credential.auth_index === entry.auth_index
+          const sourceFailure = (name: string | undefined, message: string) =>
+            `${name ?? t('CPA source')}: ${message}`
+          try {
+            const result = await setCpaCredentialsDisabled(
+              sourceId,
+              authIndexes.map((authIndex) => ({
+                auth_index: authIndex,
+                disabled,
+              })),
+              owner.signal
             )
-            failures.push(
-              `${row?.name ?? entry.auth_index}: ${entry.message ?? t('Failed')}`
-            )
+            for (const entry of result.items ?? []) {
+              if (entry.success) continue
+              const row = sourceRows.find(
+                (candidate) =>
+                  candidate.kind === 'cpa' &&
+                  candidate.credential.auth_index === entry.auth_index
+              )
+              failures.push(
+                sourceFailure(
+                  row?.name ?? entry.auth_index,
+                  entry.message ?? t('Failed')
+                )
+              )
+            }
+          } catch (error) {
+            const message =
+              error instanceof Error && error.message
+                ? error.message
+                : t('Failed')
+            for (const authIndex of authIndexes) {
+              const row = sourceRows.find(
+                (candidate) =>
+                  candidate.kind === 'cpa' &&
+                  candidate.credential.auth_index === authIndex
+              )
+              failures.push(sourceFailure(row?.name ?? authIndex, message))
+            }
           }
         }
         if (owner.isCurrent()) {
