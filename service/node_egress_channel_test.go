@@ -965,3 +965,60 @@ func TestChannelEgressWebSocketRejectsReplaySecondHopAndUnknownOrigin(t *testing
 	require.NoError(t, common.RDB.Set(t.Context(), "node-egress:nonce:relay-ws:"+hex.EncodeToString(digest[:]), "1", time.Minute).Err())
 	assert.Error(t, dial(replayed))
 }
+
+// TestChannelEgressProxyBranchLeavesDomainResolutionToProxy proves the receiver
+// does not resolve a channel host locally when a channel proxy is configured:
+// fake-ip DNS and unresolvable names are the proxy's business, while local IP
+// literals and localhost are still refused.
+func TestChannelEgressProxyBranchLeavesDomainResolutionToProxy(t *testing.T) {
+	for _, tc := range []struct {
+		host    string
+		allowed bool
+	}{
+		{host: "proxy-resolved.example", allowed: true},
+		{host: "198.18.0.10", allowed: true},
+		{host: "10.0.0.5"},
+		{host: "127.0.0.1"},
+		{host: "169.254.169.254"},
+		{host: "localhost"},
+		{host: "api.localhost"},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			target, err := url.Parse("https://" + tc.host + "/v1/models")
+			require.NoError(t, err)
+			assert.Equal(t, tc.allowed, nodeEgressProxyDestinationAllowed(target))
+		})
+	}
+}
+
+// TestChannelEgressSameHostPathsOutsideBase proves a channel's own host remains
+// allowed outside the base URL path prefix: billing, model lists, wham usage
+// and tests share that host. Media uploads on the other hand stay under base.
+func TestChannelEgressSameHostPathsOutsideBase(t *testing.T) {
+	s := dto.ChannelSettings{BaseURLs: []string{"https://api.openai.com/v1"}}
+	encoded, err := common.Marshal(s)
+	require.NoError(t, err)
+	setting := string(encoded)
+	baseURL := "https://api.openai.com/v1"
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &baseURL, Setting: &setting}
+	decision := &nodeEgressDecision{channel: channel, settings: s}
+	for _, tc := range []struct {
+		name    string
+		purpose ChannelEgressPurpose
+		method  string
+		raw     string
+		allowed bool
+	}{
+		{name: "balance outside base", purpose: ChannelEgressBalance, method: http.MethodGet, raw: "https://api.openai.com/dashboard/billing/credit_grants", allowed: true},
+		{name: "model list", purpose: ChannelEgressModelDiscovery, method: http.MethodGet, raw: "https://api.openai.com/v1/models", allowed: true},
+		{name: "codex wham usage", purpose: ChannelEgressUsage, method: http.MethodGet, raw: "https://api.openai.com/backend-api/wham/usage", allowed: true},
+		{name: "diagnostic test", purpose: ChannelEgressDiagnostic, method: http.MethodPost, raw: "https://api.openai.com/v1/chat/completions", allowed: true},
+		{name: "media upload under base", purpose: ChannelEgressMedia, method: http.MethodPost, raw: "https://api.openai.com/v1/files", allowed: true},
+		{name: "media outside base", purpose: ChannelEgressMedia, method: http.MethodGet, raw: "https://api.openai.com/dashboard/billing/credit_grants"},
+		{name: "path traversal still refused", purpose: ChannelEgressBalance, method: http.MethodGet, raw: "https://api.openai.com/dashboard/../admin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.allowed, ChannelEgressAllowedDestination(decision, tc.purpose, tc.method, tc.raw, ""))
+		})
+	}
+}

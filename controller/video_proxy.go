@@ -132,6 +132,26 @@ func VideoProxy(c *gin.Context) {
 	}
 }
 
+func taskMediaUpstreamError(err error) error {
+	if errors.Is(err, errTaskMediaRequestRejected) || errors.Is(err, service.ErrChannelEgressArtifactUnavailable) {
+		return &taskMediaProxyError{
+			status: http.StatusBadGateway, code: "artifact_request_rejected",
+			message: "Artifact redirect was rejected", err: err,
+		}
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout() {
+		return &taskMediaProxyError{
+			status: http.StatusGatewayTimeout, code: "artifact_upstream_timeout",
+			message: "Artifact upstream request timed out", err: err,
+		}
+	}
+	return &taskMediaProxyError{
+		status: http.StatusBadGateway, code: "artifact_upstream_error",
+		message: "Failed to fetch artifact content", err: err,
+	}
+}
+
 func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest) error {
 	if descriptor == nil {
 		return &taskMediaProxyError{
@@ -226,13 +246,30 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 
-	client, err := service.ChannelEgressClient(c.Request.Context(), service.ChannelEgressRequest{
-		ChannelID: channel.Id, Settings: setting, Purpose: service.ChannelEgressMedia,
-	})
-	if err != nil {
+	// Range and validators address the media, not a JSON reply carrying it.
+	clientHeaders := map[string]string{}
+	if len(descriptor.ContentPath) == 0 {
+		clientHeaders = taskArtifactClientHeaders(c.Request.Header)
+	}
+	artifactOnChannelHost := !service.ChannelEgressIsBound(setting) ||
+		service.ChannelEgressDestinationAllowed(channel.Id, setting, service.ChannelEgressMedia,
+			method, parsedURL.String(), parsedURL.Host)
+	var client *http.Client
+	var clientErr error
+	if artifactOnChannelHost {
+		client, clientErr = service.ChannelEgressClient(c.Request.Context(), service.ChannelEgressRequest{
+			ChannelID: channel.Id, Settings: setting, Purpose: service.ChannelEgressMedia,
+		})
+	} else {
+		client, clientErr = service.ChannelEgressArtifactClient(c.Request.Context(), service.ChannelEgressArtifactRequest{
+			ChannelID: channel.Id, Settings: setting, TaskIdentity: "task:" + task.TaskID,
+			Method: method, URL: parsedURL.String(),
+		})
+	}
+	if clientErr != nil {
 		return &taskMediaProxyError{
 			status: http.StatusServiceUnavailable, code: "artifact_channel_egress_unavailable",
-			message: "The channel's egress is unavailable", err: err,
+			message: "The channel's egress is unavailable", err: clientErr,
 		}
 	}
 
@@ -249,13 +286,31 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			message: "Artifact request headers were rejected", err: err,
 		}
 	}
-	// Range and validators address the media, not a JSON reply carrying it.
-	clientHeaders := map[string]string{}
-	if len(descriptor.ContentPath) == 0 {
-		clientHeaders = taskArtifactClientHeaders(c.Request.Header)
-	}
 	for name, value := range clientHeaders {
 		req.Header.Set(name, value)
+	}
+
+	if service.ChannelEgressIsBound(setting) && !artifactOnChannelHost {
+		// The bound node follows redirects itself, validating each hop and
+		// forwarding only the client's range and validator headers.
+		clientWithoutBodyTimeout := *client
+		clientWithoutBodyTimeout.Timeout = 0
+		resp, err := doTaskMediaRequest(&clientWithoutBodyTimeout, req, taskMediaResponseHeaderTimeout)
+		if err != nil {
+			return taskMediaUpstreamError(err)
+		}
+		defer resp.Body.Close()
+		copyTaskMediaResponseHeaders(c.Writer.Header(), resp.Header)
+		setTaskMediaResponseSecurityHeaders(c.Writer.Header())
+		c.Status(resp.StatusCode)
+		c.Writer.WriteHeaderNow()
+		if c.Request.Method == http.MethodHead || resp.StatusCode == http.StatusNotModified {
+			return nil
+		}
+		if _, err := io.Copy(c.Writer, resp.Body); err != nil {
+			logger.LogError(c.Request.Context(), common.LogText("Failed to stream task media: %v", err))
+		}
+		return nil
 	}
 
 	client = taskMediaRedirectClient(client, proxy, c, clientHeaders, descriptor.Credentialless)
@@ -263,23 +318,7 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	clientWithoutBodyTimeout.Timeout = 0
 	resp, err := doTaskMediaRequest(&clientWithoutBodyTimeout, req, taskMediaResponseHeaderTimeout)
 	if err != nil {
-		if errors.Is(err, errTaskMediaRequestRejected) {
-			return &taskMediaProxyError{
-				status: http.StatusBadGateway, code: "artifact_request_rejected",
-				message: "Artifact redirect was rejected", err: err,
-			}
-		}
-		var netErr net.Error
-		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout() {
-			return &taskMediaProxyError{
-				status: http.StatusGatewayTimeout, code: "artifact_upstream_timeout",
-				message: "Artifact upstream request timed out", err: err,
-			}
-		}
-		return &taskMediaProxyError{
-			status: http.StatusBadGateway, code: "artifact_upstream_error",
-			message: "Failed to fetch artifact content", err: err,
-		}
+		return taskMediaUpstreamError(err)
 	}
 	defer resp.Body.Close()
 

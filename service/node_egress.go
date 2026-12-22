@@ -2783,10 +2783,11 @@ func newNodeEgressUpstreamClient(settings dto.ChannelSettings, target *url.URL) 
 		if err != nil {
 			return nodeEgressFailingClient()
 		}
-		// A fixed upstream address must not become a private-network path just
-		// because the proxy performs the dial, and relay redirects stay
+		// Refuse only local destinations the proxy must not reach; a domain is
+		// resolved by the proxy itself, never by this node's DNS (which may be
+		// unavailable or return fake-ip addresses). Relay redirects stay
 		// unfollowed exactly as on the direct branch.
-		if err := pinNodeEgressUpstreamHost(client, target); err != nil {
+		if !nodeEgressProxyDestinationAllowed(target) {
 			return nodeEgressFailingClient()
 		}
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -2826,28 +2827,24 @@ func nodeEgressUpstreamTLSConfig(target *url.URL) *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: target.Hostname()}
 }
 
-// pinNodeEgressUpstreamHost keeps the fixed-upstream guarantee on a proxy
-// branch: when the destination host is an IP literal it must be a public
-// address, and when it is a name every resolved address must be public before
-// the proxy dials it. A proxy-side DNS answer cannot be inspected, so this is
-// the same pre-dial check the request path already relies on.
-func pinNodeEgressUpstreamHost(client *http.Client, target *url.URL) error {
-	host := target.Hostname()
+// nodeEgressProxyDestinationAllowed rejects a local target on a proxy branch
+// without doing local DNS: an administrator's channel proxy may be the only
+// working resolver, and fake-ip ranges like 198.18.0.0/15 must still reach it.
+func nodeEgressProxyDestinationAllowed(target *url.URL) bool {
+	host := strings.ToLower(strings.TrimSuffix(target.Hostname(), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil && v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+		// Benchmark/fake-ip range used by local proxy resolvers.
+		return true
+	}
 	protection := common.SSRFProtection{}
-	if ip := net.ParseIP(host); ip != nil {
-		if protection.IsIPAccessAllowed(ip) && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast() && !ip.IsMulticast() {
-			return nil
-		}
-		return ErrNodeEgressUnavailable
-	}
-	addresses, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
-	if err != nil || len(addresses) == 0 {
-		return ErrNodeEgressUnavailable
-	}
-	for _, address := range addresses {
-		if protection.ValidateResolvedIP(host, address.IP) != nil {
-			return ErrNodeEgressUnavailable
-		}
-	}
-	return nil
+	return protection.IsIPAccessAllowed(ip) && !ip.IsLoopback() && !ip.IsUnspecified() &&
+		!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsMulticast() &&
+		!(ip.To4() == nil && strings.HasPrefix(ip.String(), "64:ff9b:"))
 }

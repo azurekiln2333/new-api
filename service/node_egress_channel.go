@@ -326,46 +326,74 @@ func ChannelEgressAllowedDestination(decision *nodeEgressDecision, purpose Chann
 		return false
 	}
 	hostKey := hostPortKey(target)
-	if slices.Contains(channelEgressChannelHosts(decision), hostKey) {
-		return channelEgressPathUnderBase(decision, target)
-	}
-	if purpose == ChannelEgressRelayRequest && channelEgressAllowsAWSBedrock(decision, target) {
-		return true
-	}
 	if purpose == ChannelEgressMedia {
 		// An artifact on the channel's own base host keeps its method, headers
 		// and body; other hosts (CDNs, object storage) use the task-identity
 		// artifact channel instead.
-		return false
+		if slices.Contains(channelEgressChannelHosts(decision), hostKey) && channelEgressPathUnderBase(decision, target) {
+			return true
+		}
+		return slices.Contains(channelEgressOfficialHosts(decision.channel.Type, purpose), hostKey)
+	}
+	if slices.Contains(channelEgressChannelHosts(decision), hostKey) {
+		// The channel's credentials belong to this host: billing, model lists,
+		// wham usage and tests may all live outside the base URL's path prefix.
+		return true
+	}
+	if purpose == ChannelEgressRelayRequest && channelEgressAllowsAWSBedrock(decision, target) {
+		return true
 	}
 	return slices.Contains(channelEgressOfficialHosts(decision.channel.Type, purpose), hostKey)
 }
 
-// channelEgressPathUnderBase limits a general-branch request to the path prefix
-// of a base URL whose host:port matches the destination. A channel may declare
-// multiple base URLs (for example one per model), so any matching base prefix
-// authorizes the request.
+// channelEgressPathUnderBase limits a media request on the channel's own host
+// to a base URL's path. The bases are the ones the channel itself declares (the
+// same set the relay path check uses), so an explicit /v1 base really does
+// restrict a media fetch. A declared base host with no path allows that host.
 func channelEgressPathUnderBase(decision *nodeEgressDecision, target *url.URL) bool {
 	hostKey := hostPortKey(target)
 	bases := slices.Clone(decision.settings.BaseURLs)
-	if decision.channel.BaseURL != nil && *decision.channel.BaseURL != "" {
-		bases = append(bases, *decision.channel.BaseURL)
-	}
-	base := constant.GetChannelBaseURL(decision.channel.Type)
-	if base != "" {
-		bases = append(bases, base)
+	if len(bases) == 0 {
+		base := constant.GetChannelBaseURL(decision.channel.Type)
+		if decision.channel.BaseURL != nil && *decision.channel.BaseURL != "" {
+			base = *decision.channel.BaseURL
+		}
+		bases = []string{base}
 	}
 	for _, rawBase := range bases {
 		parsed, err := url.Parse(rawBase)
 		if err != nil || hostPortKey(parsed) != hostKey {
 			continue
 		}
+		if parsed.Path == "" || parsed.Path == "/" {
+			return true
+		}
 		prefix := strings.TrimRight(parsed.Path, "/") + "/"
-		if strings.HasPrefix(target.Path, prefix) {
+		if target.Path == parsed.Path || strings.HasPrefix(target.Path, prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+// ChannelEgressIsBound reports whether the settings send the channel's
+// upstream requests through a bound egress node.
+func ChannelEgressIsBound(settings dto.ChannelSettings) bool {
+	return ChannelEgressRequest{Settings: settings}.bound()
+}
+
+// ChannelEgressDestinationAllowed reports whether a bound node would accept this
+// destination for the purpose, judged from this instance's own channel snapshot.
+// A media request that targets the channel's own base host keeps its method and
+// headers; anything else must use the task-identity artifact channel. A policy
+// that cannot be resolved returns false so the caller never assumes a path the
+// node would refuse.
+func ChannelEgressDestinationAllowed(channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, method, raw, host string) bool {
+	decision, _, _, err := nodeEgressChannelDecision(ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: purpose})
+	if err != nil {
+		return false
+	}
+	return ChannelEgressAllowedDestination(decision, purpose, method, raw, host)
 }
 
 // nodeEgressUnsafePath rejects traversal and escaping forms so a permitted host

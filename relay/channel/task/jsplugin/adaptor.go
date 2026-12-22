@@ -1559,8 +1559,6 @@ func (a *TaskAdaptor) channelSetting() kitdto.ChannelSettings {
 // the plugin must address its own prefixed native routes there, and the
 // channel key is that gateway's token, so it is sent as a Bearer header for
 // every auth type instead of running the plugin's vendor auth scheme.
-// applyUpstreamCredentials sets ctx.upstream together with the credentials
-// every driver hook reads. A New API channel (type 60) is another gateway:
 func (a *TaskAdaptor) applyUpstreamCredentials(ctx map[string]any, channelType int, key, proxy string) error {
 	return a.applyUpstreamCredentialsForChannel(ctx, channelType, key, proxy, a.channelID(), a.channelSetting())
 }

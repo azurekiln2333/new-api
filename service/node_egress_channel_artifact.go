@@ -35,8 +35,13 @@ const (
 	nodeEgressArtifactMaxIdentity  = 256
 )
 
+// ErrChannelEgressArtifactUnavailable reports an artifact hop the receiver
+// refused, so a caller can map it to a rejected request instead of a transport
+// error.
+var ErrChannelEgressArtifactUnavailable = errors.New("channel egress artifact unavailable")
+
 var (
-	errChannelEgressArtifactUnavailable = errors.New("channel egress artifact unavailable")
+	errChannelEgressArtifactUnavailable = ErrChannelEgressArtifactUnavailable
 	// nodeEgressArtifactURLLookup resolves the stored artifact URL of one
 	// channel-owned task from the receiver's own database. Tests replace it only
 	// to avoid a second database.
@@ -428,17 +433,15 @@ func nodeEgressFollowArtifactRedirects(ctx context.Context, factory func(dto.Cha
 		if _, err := NodeRelayOrigin("https://" + current.Host); err != nil {
 			return nil, errChannelEgressArtifactUnavailable
 		}
-		if response.StatusCode == http.StatusSeeOther {
+		if response.StatusCode == http.StatusSeeOther && method != http.MethodHead {
 			method = http.MethodGet
 		}
 	}
 	return nil, errChannelEgressArtifactUnavailable
 }
 
-// nodeEgressArtifactInternalRequest reports whether r is the authenticated
-// internal artifact endpoint of the expected peer.
 // nodeEgressArtifactRequestHeaders keeps only the allowed client headers of the
-// artifact request, and refuses a header a caller tried to smuggle in.
+// artifact request and refuses a header a caller tried to smuggle in.
 func nodeEgressArtifactRequestHeaders(raw map[string]string) ([]nodeEgressHeader, error) {
 	entries := make([]nodeEgressHeader, 0, len(raw))
 	for name, value := range raw {

@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,6 +33,9 @@ func TestPricingSyncRefusesBoundChannelWithoutEgressPath(t *testing.T) {
 	require.NoError(t, model.DB.Create(channel).Error)
 	t.Cleanup(func() { require.NoError(t, model.DB.Delete(channel).Error) })
 	identity := newChannelBrowserIdentity(t, userID)
+	for _, table := range []any{&model.EgressEndpoint{}, &model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemInstance{}, &model.SystemTask{}, &model.SystemTaskLock{}, &model.Option{}} {
+		require.NoError(t, model.DB.AutoMigrate(table))
+	}
 	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "ratio-egress-node")
 	require.NoError(t, err)
 	boundSetting := fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":["member:%d"]}`, endpoint.Id)
@@ -42,6 +46,8 @@ func TestPricingSyncRefusesBoundChannelWithoutEgressPath(t *testing.T) {
 	stored, err := model.GetChannelById(channel.Id, true)
 	require.NoError(t, err)
 	require.JSONEq(t, boundSetting, *stored.Setting)
+	require.NoError(t, service.PublishNodeEgressRuntimeSnapshot(t.Context()))
+	require.NoError(t, service.MarkEgressTopicsAppliedForTest(0, 0))
 
 	var response struct {
 		Success bool `json:"success"`
@@ -60,5 +66,5 @@ func TestPricingSyncRefusesBoundChannelWithoutEgressPath(t *testing.T) {
 	assert.Zero(t, calls.Load(), "a bound channel's pricing sync must never dial from this instance")
 	require.Len(t, response.Data.TestResults, 1)
 	assert.Equal(t, "error", response.Data.TestResults[0].Status)
-	assert.Contains(t, response.Data.TestResults[0].Error, "configuration syncing")
+	assert.Contains(t, response.Data.TestResults[0].Error, "Upstream request failed")
 }
