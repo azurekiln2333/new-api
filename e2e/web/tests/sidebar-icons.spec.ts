@@ -89,10 +89,16 @@ for (const width of [1440, 390]) {
     const id = created.data?.ids[0]
     if (!id) throw new Error('The channel order fixture was not created')
     try {
+      await page.evaluate(() => {
+        localStorage.setItem('channels:view-mode', 'card')
+        localStorage.setItem('channel-status-filter', 'all')
+        localStorage.setItem('enable-tag-mode', 'false')
+      })
       await page.goto(`/channels/?filter=${channelName}`)
       const row = page.locator(`[data-sortable-id="channel:${id}"]`)
       await expect(row).toBeVisible()
-      await row.getByRole('button', { name: 'Edit', exact: true }).click()
+      await row.getByRole('button', { name: 'Open menu', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
       const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true })
       await editor.getByRole('tab', { name: /Other Settings/ }).click()
       const egress = editor.locator('[data-egress-policy]')
