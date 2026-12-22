@@ -663,6 +663,25 @@ func TestOrdinaryOptionsBatchSyncOrderingDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestFingerprintBankSelectionIsDedicatedOptionKey(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			optionTestDB(t, dialect)
+			for _, key := range []string{
+				FingerprintBankActiveOptionKey,
+				strings.ToUpper(FingerprintBankActiveOptionKey),
+				FingerprintBankActiveOptionKey + " ",
+			} {
+				require.Error(t, UpdateOption(key, "1"), key)
+				require.Error(t, UpdateOptionsBulk(map[string]string{key: "1"}), key)
+				require.Error(t, UpdateOrdinaryOptionsBatch(context.Background(), []Option{{Key: key, Value: "1"}}, AuditEventDraft{
+					EventId: common.NewRequestId(), Action: "option.fingerprint.test",
+				}), key)
+			}
+		})
+	}
+}
+
 func TestOrdinaryOptionsSyncAnchorIsInternal(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
