@@ -437,6 +437,15 @@ func GetCPASourceCredentialUsage(c *gin.Context) {
 	}
 	result, err := service.DefaultCPAClient.SourceCredentialUsage(c.Request.Context(), id, c.Param("auth_index"))
 	if err != nil {
+		// A provider refusal still has last-good numbers in the database; send
+		// them with the error instead of dropping the snapshot the list shows.
+		if snapshot, snapshotErr := service.DefaultCPAClient.SourceCredentialUsageSnapshot(c.Request.Context(), id, c.Param("auth_index")); snapshotErr == nil && snapshot != nil {
+			status, code, class, message := cpaErrorInfo(err)
+			common.ApiErrorStatus(c, status, common.NewMessage(message), gin.H{
+				"code": code, "error_class": class, "usage_snapshot": snapshot,
+			})
+			return
+		}
 		writeCPAError(c, err)
 		return
 	}

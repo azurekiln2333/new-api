@@ -486,6 +486,41 @@ func TestCPAMultiSourceCredentialsKeepEverySourceSnapshot(t *testing.T) {
 	assert.Len(t, upstream.calls(), 2)
 }
 
+func TestCPASourceUsageEndpointKeepsLastGoodSnapshotOnProviderFailure(t *testing.T) {
+	files := `{"files":[{"auth_index":"kimi-row","name":"Kimi","provider":"kimi","status":"active"}]}`
+	fixture, upstream := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{
+		"kimi-row": {http.StatusOK, `{"usage":{"limit":200,"remaining":150}}`},
+	})
+	sources, err := model.ListCPASources(t.Context(), fixture.database)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	sourceID := sources[0].Id
+
+	response := fixture.request(t, http.MethodPost, "/api/account/batch/refresh-usage", fixture.browser, "", map[string]any{
+		"cpa": []map[string]any{{"source_id": sourceID, "auth_index": "kimi-row"}},
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+
+	// A provider refusal still returns the persisted last-good numbers, labeled
+	// with the recorded error class, exactly like the credential list does.
+	upstream.set("kimi-row", http.StatusTooManyRequests, `{"error":"synthetic-upstream-body"}`)
+	response = fixture.request(t, http.MethodPost, fmt.Sprintf("/api/cpa/sources/%d/credentials/kimi-row/usage", sourceID), fixture.browser, "", nil)
+	var failed struct {
+		Success    bool                                    `json:"success"`
+		Code       string                                  `json:"code"`
+		ErrorClass string                                  `json:"error_class"`
+		Snapshot   *service.CPACredentialUsageSnapshotView `json:"usage_snapshot"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &failed))
+	assert.False(t, failed.Success, response.Body.String())
+	assert.Equal(t, "CPA_RATE_LIMITED", failed.Code)
+	assert.Equal(t, "rate_limit", failed.ErrorClass)
+	require.NotNil(t, failed.Snapshot, "the endpoint keeps the last-good usage on a provider failure")
+	assert.NotEmpty(t, failed.Snapshot.Usage)
+	assert.NotContains(t, response.Body.String(), "synthetic-upstream-body")
+	assert.NotContains(t, response.Body.String(), "synthetic-cpa-usage-key")
+}
+
 func mustMarshal(t *testing.T, value any) []byte {
 	t.Helper()
 	encoded, err := common.Marshal(value)

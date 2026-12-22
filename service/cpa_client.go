@@ -277,6 +277,24 @@ func (client *CPAClient) SourceCredentialUsage(ctx context.Context, sourceID int
 	return &result, nil
 }
 
+// SourceCredentialUsageSnapshot reads the persisted last-good usage for one
+// credential. The usage endpoint attaches it to provider failures so a 429
+// still shows the numbers the list would show.
+func (client *CPAClient) SourceCredentialUsageSnapshot(ctx context.Context, sourceID int, authIndex string) (*CPACredentialUsageSnapshotView, error) {
+	if sourceID <= 0 || authIndex == "" || len(authIndex) > 128 || strings.ContainsAny(authIndex, "/\\\x00\r\n") {
+		return nil, ErrCPACredentialNotFound
+	}
+	view, err := model.GetCPASource(ctx, sourceID, client.database())
+	if err != nil {
+		return nil, err
+	}
+	rows, err := client.UsageSnapshots(ctx, sourceID, view.Revision)
+	if err != nil {
+		return nil, err
+	}
+	return rows[authIndex], nil
+}
+
 func (client *CPAClient) ListAllSourceCredentials(ctx context.Context, filterSourceID int) ([]CPACredential, []CPASourceFailure, int64, error) {
 	sources, err := model.ListCPASources(ctx, client.database())
 	if err != nil {
