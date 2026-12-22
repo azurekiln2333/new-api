@@ -158,6 +158,10 @@ func main() {
 		// With Redis every node shares the plan cache.
 		service.RegisterSyncTopic(model.SyncTopicSubscriptionPlans, func(context.Context) error { return model.PurgeSubscriptionPlanCache() })
 	}
+	// The reference fingerprint bank lives in the database, so every instance
+	// loads the same verified release and a restart keeps it.
+	service.RegisterSyncTopic(model.SyncTopicFingerprintBank, service.ReloadFingerprintBank)
+	service.ReloadFingerprintBankStartup(context.Background())
 	service.StartNodeSync()
 	service.StartLocalMihomoManager(egressCtx)
 	if err := service.StartNodeEgressRelayServer(egressCtx); err != nil {

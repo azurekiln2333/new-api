@@ -945,6 +945,10 @@ export interface ChannelModelFingerprintSnapshot {
   error_code: string
   fresh: boolean
   revision: string
+  /** Bank identity the measurement was scored against; empty when unrecorded. */
+  bank_version?: string
+  bank_sha256?: string
+  detector_sha256?: string
 }
 
 /** The exact correction the server would save; it never mutates the channel. */

@@ -528,6 +528,8 @@ func migrateDB() error {
 		&OpsBackupSafetySnapshot{},
 		&AsyncReviewFinding{},
 		&ChannelModelFingerprint{},
+		&FingerprintBank{},
+		&FingerprintBankChunk{},
 	)
 	if err != nil {
 		return err

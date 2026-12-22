@@ -37,6 +37,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -3204,6 +3205,14 @@ func TestFingerprintPreviewRejectsInvalidKeyPayloadsWithoutSecrets(t *testing.T)
 }
 
 func TestFingerprintJobRouteOwnershipAndRequestLifetime(t *testing.T) {
+	// StartChannelFingerprint resolves the active bank selection from the
+	// database, so this direct-start test needs an options table.
+	previousDB := model.DB
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, database.AutoMigrate(&model.Option{}))
+	model.DB = database
+	t.Cleanup(func() { model.DB = previousDB })
 	parent, cancelParent := context.WithCancel(t.Context())
 	defer cancelParent()
 	started := make(chan struct{})
