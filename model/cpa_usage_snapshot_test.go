@@ -17,14 +17,40 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// cpaUsageTestStore opens the engine selected by TEST_TASK_DB_DIALECT with the
-// same chooseDB path production uses, so AutoMigrate runs on the real dialect.
+// cpaUsageTestDialect resolves the engine selector. TEST_CPA_DIALECT wins so a
+// caller that exports only that name (the router fixture convention) never
+// silently falls back to SQLite; TEST_TASK_DB_DIALECT stays supported for the
+// existing model matrix jobs.
+func cpaUsageTestDialect() string {
+	if dialect := os.Getenv("TEST_CPA_DIALECT"); dialect != "" {
+		return dialect
+	}
+	if dialect := os.Getenv("TEST_TASK_DB_DIALECT"); dialect != "" {
+		return dialect
+	}
+	return "sqlite"
+}
+
+// cpaUsageTestDSN returns the real database DSN for a dialect and reports
+// whether a non-SQLite selection has one. A selected dialect without its DSN
+// must fail the fixture instead of quietly using SQLite.
+func cpaUsageTestDSN(dialect string) (string, bool) {
+	switch dialect {
+	case "sqlite":
+		return "local", true
+	case "mysql":
+		dsn := os.Getenv("TEST_MYSQL_DSN")
+		return dsn, dsn != ""
+	case "postgres":
+		dsn := os.Getenv("TEST_POSTGRES_DSN")
+		return dsn, dsn != ""
+	}
+	return "", false
+}
+
 func cpaUsageTestStore(t *testing.T) *gorm.DB {
 	t.Helper()
-	dialect := os.Getenv("TEST_TASK_DB_DIALECT")
-	if dialect == "" {
-		dialect = "sqlite"
-	}
+	dialect := cpaUsageTestDialect()
 	t.Setenv("CRYPTO_SECRET", "synthetic-cpa-usage-snapshot-key")
 	var driver gorm.Dialector
 	switch dialect {
@@ -34,18 +60,22 @@ func cpaUsageTestStore(t *testing.T) *gorm.DB {
 		t.Cleanup(func() { common.SQLitePath = previousPath })
 		driver = sqlite.Open(common.SQLitePath)
 	case "mysql":
-		dsn := os.Getenv("TEST_MYSQL_DSN")
-		require.NotEmpty(t, dsn, "the selected real database is required")
+		dsn, ok := cpaUsageTestDSN(dialect)
+		require.True(t, ok, "TEST_CPA_DIALECT/TEST_TASK_DB_DIALECT requested mysql but TEST_MYSQL_DSN is unset")
 		driver = mysql.Open(dsn)
 	case "postgres":
-		dsn := os.Getenv("TEST_POSTGRES_DSN")
-		require.NotEmpty(t, dsn, "the selected real database is required")
+		dsn, ok := cpaUsageTestDSN(dialect)
+		require.True(t, ok, "TEST_CPA_DIALECT/TEST_TASK_DB_DIALECT requested postgres but TEST_POSTGRES_DSN is unset")
 		driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
 	default:
 		t.Fatalf("unsupported test dialect %q", dialect)
 	}
 	database, err := gorm.Open(driver, &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
+	// A dialect that was requested must actually be connected. Otherwise a
+	// missing driver or a stale connection could make the matrix pass on the
+	// wrong engine.
+	require.Equal(t, dialect, database.Dialector.Name(), "the requested test dialect must match the connected engine")
 	connection, err := database.DB()
 	require.NoError(t, err)
 	connection.SetMaxOpenConns(2)
@@ -63,6 +93,27 @@ func cpaUsageTestStore(t *testing.T) *gorm.DB {
 		assert.NoError(t, database.Migrator().DropTable(all...))
 	})
 	return database
+}
+
+func TestCPAUsageTestStoreRejectsMissingDialectDSN(t *testing.T) {
+	// A requested dialect must fail closed when its real database is absent;
+	// it must never quietly fall back to SQLite.
+	t.Setenv("TEST_MYSQL_DSN", "")
+	t.Setenv("TEST_POSTGRES_DSN", "")
+	t.Setenv("TEST_CPA_DIALECT", "mysql")
+	t.Setenv("TEST_TASK_DB_DIALECT", "postgres")
+	assert.Equal(t, "mysql", cpaUsageTestDialect(), "TEST_CPA_DIALECT wins over the older selector")
+	dsn, ok := cpaUsageTestDSN("mysql")
+	assert.False(t, ok, "a requested mysql dialect without TEST_MYSQL_DSN is not usable")
+	assert.Empty(t, dsn)
+	dsn, ok = cpaUsageTestDSN("postgres")
+	assert.False(t, ok, "a requested postgres dialect without TEST_POSTGRES_DSN is not usable")
+	assert.Empty(t, dsn)
+	dsn, ok = cpaUsageTestDSN("sqlite")
+	assert.True(t, ok, "the SQLite default needs no external DSN")
+	assert.Equal(t, "local", dsn)
+	t.Setenv("TEST_CPA_DIALECT", "")
+	assert.Equal(t, "postgres", cpaUsageTestDialect(), "the older selector is still honoured")
 }
 
 func TestCPAUsageSnapshotDatabaseMatrix(t *testing.T) {
