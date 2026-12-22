@@ -1103,8 +1103,16 @@ func recordNodeEgressProbe(instance *model.SystemInstance, info *SystemInstanceE
 			delete(nodeEgressProbes.observations, oldKey)
 		}
 	}
+	previousState := ""
+	if previous, exists := nodeEgressProbes.observations[key]; exists {
+		previousState = previous.State
+	}
 	nodeEgressProbes.observations[key] = observation
 	nodeEgressProbes.Unlock()
+	if previousState != observation.State {
+		logger.LogWarn(context.Background(), common.LogText("node egress probe state changed: target=%s state=%s reason=%s detail=%s observer=%s",
+			instance.NodeName, observation.State, observation.Reason, observation.FailureDetail, observation.ObservedBy))
+	}
 	if common.RedisEnabled && common.RDB != nil {
 		encoded, err := common.Marshal(observation)
 		if err == nil {
