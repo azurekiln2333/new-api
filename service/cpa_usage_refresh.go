@@ -99,6 +99,20 @@ func refreshCPAUsageSnapshots(ctx context.Context, client *CPAClient, cutoff tim
 		}
 		groups[candidate.SourceID] = append(groups[candidate.SourceID], candidate)
 	}
+	// Rotate every examined candidate to the back of the queue even when this
+	// cycle skips it or fails to touch the provider: otherwise a batch full of
+	// skipped rows would pin the head and starve every other source.
+	defer func() {
+		if len(candidates) == 0 || client.database() == nil {
+			return
+		}
+		// A cancelled cycle still rotates what it examined; the outcome of a
+		// probe that never ran must not pin the queue head.
+		touchCtx := context.WithoutCancel(ctx)
+		if touchErr := model.TouchCPAUsageRefreshAttempt(touchCtx, client.database(), candidates); touchErr != nil && common.DebugEnabled {
+			logger.LogDebug(touchCtx, "cpa usage refresh: could not rotate queue: %s", touchErr.Error())
+		}
+	}()
 	for _, sourceID := range order {
 		if ctx.Err() != nil {
 			return refreshed, failed, skipped, ctx.Err()

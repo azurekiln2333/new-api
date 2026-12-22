@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -358,6 +359,65 @@ type cpaUsageFailingTransport struct{}
 
 func (cpaUsageFailingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("synthetic transport failure")
+}
+
+func TestCPAUsageAutoRefreshRotatesPastSkippedSource(t *testing.T) {
+	database := newCPAUsageStore(t)
+	const key = "synthetic-cpa-usage-key"
+	// 201 credentials of one source are unsupported, so every cycle skips them
+	// without any provider request. The second source has one supported row.
+	files := `{"files":[`
+	for index := range 201 {
+		if index > 0 {
+			files += ","
+		}
+		files += fmt.Sprintf(`{"auth_index":"stuck-%03d","name":"stuck-%03d","provider":"vertex","status":"active"}`, index, index)
+	}
+	files += `]}`
+	upstream := newCPASnapshotUpstream(t, key, files, map[string]string{})
+	stuck := model.CPASource{Name: "stuck", BaseURL: upstream.server.URL, SealedKey: sealCPAUsageTestKey(t, key), Enabled: true, Revision: "rev-stuck", CreatedTime: 1, UpdatedTime: 1}
+	require.NoError(t, database.Create(&stuck).Error)
+
+	other := model.CPASource{Name: "other", BaseURL: upstream.server.URL, SealedKey: sealCPAUsageTestKey(t, key), Enabled: true, Revision: "rev-other", CreatedTime: 1, UpdatedTime: 1}
+	require.NoError(t, database.Create(&other).Error)
+	otherUpstream := newCPASnapshotUpstream(t, key, `{"files":[{"auth_index":"waiting","name":"waiting","provider":"kimi","status":"active"}]}`,
+		map[string]string{"waiting": `{"usage":{"limit":200,"remaining":150}}`})
+	require.NoError(t, database.Model(&model.CPASource{}).Where("id = ?", other.Id).Update("base_url", otherUpstream.server.URL).Error)
+
+	now := time.Now().Unix()
+	rows := make([]model.CPACredentialUsageSnapshot, 0, 201)
+	for index := range 201 {
+		authIndex := fmt.Sprintf("stuck-%03d", index)
+		rows = append(rows, model.CPACredentialUsageSnapshot{
+			SourceID: stuck.Id, AuthIndex: authIndex, AuthIndexHash: model.CPAUsageAuthIndexHash(authIndex),
+			SourceRevision: "rev-stuck", Provider: "vertex", FetchedAt: now - 7200, UpdatedAt: now - 7200,
+		})
+	}
+	require.NoError(t, database.CreateInBatches(&rows, 50).Error)
+	require.NoError(t, database.Create(&model.CPACredentialUsageSnapshot{
+		SourceID: other.Id, AuthIndex: "waiting", AuthIndexHash: model.CPAUsageAuthIndexHash("waiting"),
+		SourceRevision: "rev-other", Provider: "kimi", FetchedAt: now - 7200, UpdatedAt: now - 7200,
+	}).Error)
+
+	client := &CPAClient{Database: database}
+	cutoff := time.Now().Add(-30 * time.Minute)
+	// The first cycle only sees the stuck source's head and skips every row.
+	refreshed, _, skipped, err := refreshCPAUsageSnapshots(context.Background(), client, cutoff, 200)
+	require.NoError(t, err)
+	assert.Zero(t, refreshed)
+	assert.Equal(t, 200, skipped)
+	assert.Empty(t, otherUpstream.calls(), "the batch head is still the stuck source")
+
+	// The next cycle must reach the other source instead of repeating the
+	// same skipped rows forever.
+	refreshed, _, _, err = refreshCPAUsageSnapshots(context.Background(), client, cutoff, 200)
+	require.NoError(t, err)
+	assert.Equal(t, 1, refreshed, "the rotated cycle reaches the supported credential")
+	require.Len(t, otherUpstream.calls(), 1)
+	stored, err := model.GetCPAUsageSnapshots(context.Background(), database, other.Id, "rev-other")
+	require.NoError(t, err)
+	require.NotNil(t, stored["waiting"])
+	assert.Contains(t, stored["waiting"].UsageJSON, `"kimi-weekly"`)
 }
 
 func TestCPAUsageScheduledHandlerInterval(t *testing.T) {

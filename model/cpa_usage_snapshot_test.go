@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -122,9 +123,28 @@ func TestCPAUsageSnapshotDatabaseMatrix(t *testing.T) {
 	migrator := database.Session(&gorm.Session{Logger: recorder})
 	require.NoError(t, migrator.AutoMigrate(&CPASource{}, &CPACredentialUsageSnapshot{}))
 	assert.True(t, database.Migrator().HasIndex(&CPACredentialUsageSnapshot{}, "idx_cpa_credential_usage_identity"))
+	assert.True(t, database.Migrator().HasColumn(&CPACredentialUsageSnapshot{}, "last_attempt_at"))
 	recorder.reset()
 	require.NoError(t, migrator.AutoMigrate(&CPASource{}, &CPACredentialUsageSnapshot{}))
 	assert.Empty(t, recorder.schemaMutations(), "repeat migration performs no DDL")
+
+	// Upgrade a table created without the rotation column, then run migration
+	// again to prove the upgrade keeps data and stays idempotent.
+	legacy := CPACredentialUsageSnapshot{Id: 9999, SourceID: 1, AuthIndex: "legacy", AuthIndexHash: CPAUsageAuthIndexHash("legacy"),
+		SourceRevision: "rev-legacy", Provider: "kimi", UsageJSON: `{"legacy":true}`, FetchedAt: 42, UpdatedAt: 42}
+	require.NoError(t, database.Migrator().DropColumn(&CPACredentialUsageSnapshot{}, "last_attempt_at"))
+	require.NoError(t, database.Exec(
+		"INSERT INTO cpa_credential_usage_snapshot (id, source_id, auth_index, auth_index_hash, source_revision, provider, usage_json, fetched_at, error_code, error_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		legacy.Id, legacy.SourceID, legacy.AuthIndex, legacy.AuthIndexHash, legacy.SourceRevision, legacy.Provider,
+		legacy.UsageJSON, legacy.FetchedAt, "", int64(0), legacy.UpdatedAt,
+	).Error)
+	require.NoError(t, migrator.AutoMigrate(&CPACredentialUsageSnapshot{}))
+	assert.True(t, database.Migrator().HasColumn(&CPACredentialUsageSnapshot{}, "last_attempt_at"))
+	var upgraded CPACredentialUsageSnapshot
+	require.NoError(t, database.Where("id = ?", legacy.Id).First(&upgraded).Error)
+	assert.Equal(t, `{"legacy":true}`, upgraded.UsageJSON)
+	assert.Equal(t, int64(42), upgraded.FetchedAt)
+	assert.Zero(t, upgraded.LastAttemptAt)
 
 	now := time.Now().Unix()
 	source := CPASource{Name: "source", BaseURL: "https://cpa.example.test", Enabled: true, Revision: "rev-1", CreatedTime: now, UpdatedTime: now}
@@ -275,6 +295,66 @@ func TestCPAUsageSnapshotRefreshQueue(t *testing.T) {
 		assert.Equal(t, source.Id, candidate.SourceID)
 		assert.Equal(t, "rev-1", candidate.Revision)
 	}
+}
+
+func TestCPAUsageRefreshQueueRotatesSkippedCandidates(t *testing.T) {
+	database := cpaUsageTestStore(t)
+	require.NoError(t, database.AutoMigrate(&CPASource{}, &CPACredentialUsageSnapshot{}))
+	ctx := context.Background()
+	now := time.Now().Unix()
+
+	// One source holds 201 stale rows that every cycle skips (unsupported
+	// provider), and a second source holds one row that must still be reached.
+	stuck := CPASource{Name: "stuck", BaseURL: "https://cpa.example.test", Enabled: true, Revision: "rev-stuck", CreatedTime: now, UpdatedTime: now}
+	require.NoError(t, database.Create(&stuck).Error)
+	rows := make([]CPACredentialUsageSnapshot, 0, 201)
+	for index := range 201 {
+		authIndex := fmt.Sprintf("stuck-%03d", index)
+		rows = append(rows, CPACredentialUsageSnapshot{
+			SourceID: stuck.Id, AuthIndex: authIndex, AuthIndexHash: CPAUsageAuthIndexHash(authIndex),
+			SourceRevision: "rev-stuck", Provider: "vertex", FetchedAt: now - 7200, UpdatedAt: now - 7200,
+		})
+	}
+	require.NoError(t, database.CreateInBatches(&rows, 50).Error)
+	other := CPASource{Name: "other", BaseURL: "https://cpa2.example.test", Enabled: true, Revision: "rev-other", CreatedTime: now, UpdatedTime: now}
+	require.NoError(t, database.Create(&other).Error)
+	require.NoError(t, database.Create(&CPACredentialUsageSnapshot{
+		SourceID: other.Id, AuthIndex: "waiting", AuthIndexHash: CPAUsageAuthIndexHash("waiting"),
+		SourceRevision: "rev-other", Provider: "kimi", FetchedAt: now - 7200, UpdatedAt: now - 7200,
+	}).Error)
+
+	// A batch smaller than the stuck source must still make progress: after
+	// touching the processed rows, their attempt timestamp moves them behind
+	// the rows nobody examined yet.
+	first, err := ListCPAUsageRefreshCandidates(ctx, database, now-1800, 200)
+	require.NoError(t, err)
+	require.Len(t, first, 200)
+	for _, candidate := range first {
+		assert.Equal(t, stuck.Id, candidate.SourceID, "the oldest rows stay first while untouched")
+	}
+	require.NoError(t, TouchCPAUsageRefreshAttempt(ctx, database, first))
+
+	second, err := ListCPAUsageRefreshCandidates(ctx, database, now-1800, 200)
+	require.NoError(t, err)
+	require.Len(t, second, 200)
+	// The two rows nobody examined yet come first; the rotated rows follow.
+	assert.Equal(t, stuck.Id, second[0].SourceID)
+	assert.Equal(t, "stuck-200", second[0].AuthIndex)
+	assert.Equal(t, other.Id, second[1].SourceID, "the second source is reached once the first is rotated")
+	assert.Equal(t, "waiting", second[1].AuthIndex)
+	assert.Equal(t, "stuck-000", second[2].AuthIndex, "rotated rows follow the untouched ones")
+
+	// Rotation never changes what the browser displays.
+	stored, err := GetCPAUsageSnapshots(ctx, database, other.Id, "rev-other")
+	require.NoError(t, err)
+	require.NotNil(t, stored["waiting"])
+	assert.Equal(t, int64(now-7200), stored["waiting"].FetchedAt)
+	assert.Zero(t, stored["waiting"].ErrorAt)
+	assert.Empty(t, stored["waiting"].ErrorCode)
+	stored, err = GetCPAUsageSnapshots(ctx, database, stuck.Id, "rev-stuck")
+	require.NoError(t, err)
+	require.Len(t, stored, 201)
+	assert.Equal(t, int64(now-7200), stored["stuck-000"].FetchedAt)
 }
 
 func TestCPAUsageAuthIndexHash(t *testing.T) {

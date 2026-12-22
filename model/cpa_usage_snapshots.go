@@ -35,6 +35,11 @@ type CPACredentialUsageSnapshot struct {
 	ErrorCode      string `gorm:"type:varchar(64)" json:"error_code"`
 	ErrorAt        int64  `json:"error_at"`
 	UpdatedAt      int64  `json:"updated_at"`
+	// LastAttemptAt is when a refresh cycle last examined this row. It orders
+	// the refresh queue so a row whose cycle was skipped or failed rotates to
+	// the back instead of blocking the batch head forever. Display fields keep
+	// their own meaning: this column never changes usage, fetched_at or errors.
+	LastAttemptAt int64 `gorm:"not null;default:0;index" json:"-"`
 }
 
 func (CPACredentialUsageSnapshot) TableName() string { return "cpa_credential_usage_snapshot" }
@@ -192,8 +197,10 @@ func GetCPAUsageSnapshotsByRevision(ctx context.Context, database *gorm.DB, revi
 }
 
 // ListCPAUsageRefreshCandidates returns enabled-source rows that are stale,
-// errored, or have an older revision than their source. The latest revision
-// rows are ordered by updated_at so a bounded batch makes forward progress.
+// errored, or have an older revision than their source. Ordering by
+// last_attempt_at keeps a bounded batch moving: rows a cycle already examined
+// rotate behind rows nobody looked at yet, even when that cycle skipped them or
+// failed before writing anything.
 func ListCPAUsageRefreshCandidates(ctx context.Context, database *gorm.DB, cutoff int64, limit int) ([]CPAUsageRefreshCandidate, error) {
 	if database == nil {
 		return nil, ErrAccountStorage
@@ -215,7 +222,7 @@ func ListCPAUsageRefreshCandidates(ctx context.Context, database *gorm.DB, cutof
 		Select("s.source_id AS source_id, sr.revision AS revision, s.auth_index AS auth_index, s.provider AS provider, s.error_code AS error_code, s.error_at AS error_at, s.fetched_at AS fetched_at, s.source_revision AS source_revision").
 		Joins("JOIN cpa_sources AS sr ON sr.id = s.source_id").
 		Where("sr.enabled = ? AND (s.fetched_at < ? OR s.error_at >= ? OR s.source_revision <> sr.revision)", true, cutoff, cutoff).
-		Order("s.updated_at ASC, s.id ASC").Limit(limit).Scan(&rows).Error
+		Order("s.last_attempt_at ASC, s.id ASC").Limit(limit).Scan(&rows).Error
 	if err != nil {
 		return nil, ErrAccountStorage
 	}
@@ -236,6 +243,38 @@ func DeleteCPAUsageSnapshotsForSourceTx(tx *gorm.DB, sourceID int) error {
 		return ErrAccountInvalid
 	}
 	return tx.Where("source_id = ?", sourceID).Delete(&CPACredentialUsageSnapshot{}).Error
+}
+
+// TouchCPAUsageRefreshAttempt records that a refresh cycle examined these
+// candidates, whatever the outcome was. It touches only the rotation column, so
+// a skip or a management failure never disturbs the usage, fetched_at or error
+// fields the browser reads.
+func TouchCPAUsageRefreshAttempt(ctx context.Context, database *gorm.DB, candidates []CPAUsageRefreshCandidate) error {
+	if database == nil {
+		return ErrAccountStorage
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	now := time.Now().Unix()
+	bySource := make(map[int][]string, len(candidates))
+	for _, candidate := range candidates {
+		bySource[candidate.SourceID] = append(bySource[candidate.SourceID], CPAUsageAuthIndexHash(candidate.AuthIndex))
+	}
+	err := database.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		for sourceID, hashes := range bySource {
+			if err := tx.Model(&CPACredentialUsageSnapshot{}).
+				Where("source_id = ? AND auth_index_hash IN ?", sourceID, hashes).
+				UpdateColumn("last_attempt_at", now).Error; err != nil {
+				return ErrAccountStorage
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return ErrAccountStorage
+	}
+	return nil
 }
 
 // AccountPatch is the validated set of fields a batch edit may change. Only
