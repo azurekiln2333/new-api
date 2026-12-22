@@ -603,7 +603,9 @@ test('the real EgressManagement parent waits for the reload on 409 and discards 
       </ProxySessionContext.Provider>
     </QueryClientProvider>
   )
-  await screen.findByText('Hong Kong group')
+  await screen.findByRole('button', {
+    name: 'Edit group Hong Kong group',
+  })
   await user.click(
     screen.getByRole('button', { name: 'Edit group Hong Kong group' })
   )

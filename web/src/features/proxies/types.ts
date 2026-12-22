@@ -19,14 +19,7 @@ export type ProxyAction =
   | 'subscription_import'
   | 'node_enable'
   | 'mihomo_settings'
-  | 'mihomo_sync'
-  | 'test'
-  | 'quality'
-  | 'egress_group_create'
-  | 'egress_group_update'
   | 'egress_group_delete'
-  | 'egress_endpoint_test'
-  | 'egress_endpoint_domain'
   | 'mihomo_deploy'
 
 export interface ProxyView {

@@ -276,20 +276,17 @@ function MihomoSettingsForm(props: {
     props.onBusyChange(true)
     setError('')
     try {
-      const authorized = await session.authorize(
-        sync ? 'mihomo_sync' : 'mihomo_settings',
-        []
-      )
-      if (!authorized) return
+      const request = session.beginRequest()
       try {
         if (!session.isCurrent()) return
         if (sync) {
-          const result = await synchronizeMihomo(
-            authorized.proof,
-            authorized.request.signal
-          )
+          const result = await synchronizeMihomo(request.signal)
           if (session.isCurrent()) setSyncApplied(result.applied)
-        } else {
+          return
+        }
+        const authorized = await session.authorize('mihomo_settings', [])
+        if (!authorized) return
+        try {
           await saveMihomoSettings(
             {
               controller_url: controllerURL.trim(),
@@ -305,9 +302,11 @@ function MihomoSettingsForm(props: {
             setSecret('')
             props.onSaved()
           }
+        } finally {
+          authorized.request.finish()
         }
       } finally {
-        authorized.request.finish()
+        request.finish()
       }
     } catch (failure) {
       if (session.isCurrent()) {

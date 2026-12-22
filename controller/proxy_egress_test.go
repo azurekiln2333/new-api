@@ -104,11 +104,10 @@ func TestProxyEgressGroupHandlersCRUDAndStringEndpointIDs(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.True(t, result.Success, response.Body.String())
 
-	createProof := proxyEgressProof(t, identity, "egress_group_create", []int{})
 	response = adminUserRequest(http.MethodPost, "/api/proxy/egress/groups", fmt.Sprintf(
 		`{"name":"North","description":"region","enabled":true,"endpoint_ids":[%q,%q,%q]}`,
 		firstID, secondID, firstID,
-	), createProof, identity, common.RoleRootUser, nil, CreateEgressGroup)
+	), "", identity, common.RoleRootUser, nil, CreateEgressGroup)
 	result = decodeProxyEgressResponse(t, response)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.True(t, result.Success, response.Body.String())
@@ -117,10 +116,9 @@ func TestProxyEgressGroupHandlersCRUDAndStringEndpointIDs(t *testing.T) {
 	require.NotEmpty(t, created.ID)
 	assert.Equal(t, int64(1), created.Revision)
 	assert.Equal(t, []string{firstID, secondID}, created.EndpointIDs, "non-adjacent duplicate endpoint IDs collapse without changing endpoint identity")
-	duplicateProof := proxyEgressProof(t, identity, "egress_group_create", []int{})
 	response = adminUserRequest(http.MethodPost, "/api/proxy/egress/groups", fmt.Sprintf(
 		`{"name":"North","enabled":true,"endpoint_ids":[%q]}`, firstID,
-	), duplicateProof, identity, common.RoleRootUser, nil, CreateEgressGroup)
+	), "", identity, common.RoleRootUser, nil, CreateEgressGroup)
 	assert.Equal(t, http.StatusConflict, response.Code, response.Body.String(), "duplicate canonical group identity conflicts")
 	var memberCount int64
 	require.NoError(t, model.DB.Model(&model.EgressGroupMember{}).Where("group_id = ?", mustProxyEgressID(t, created.ID)).Count(&memberCount).Error)
@@ -133,7 +131,6 @@ func TestProxyEgressGroupHandlersCRUDAndStringEndpointIDs(t *testing.T) {
 	require.NoError(t, model.DB.Where("action = ?", "proxy.egress_group_create").First(&audit).Error)
 	assert.Equal(t, identity.UserID, audit.ActorUserId)
 	assert.True(t, audit.Success)
-	assert.NotContains(t, audit.ParamsJson, createProof)
 
 	response = adminUserRequest(http.MethodGet, "/api/proxy/egress/groups?p=1&page_size=20", "", "", identity, common.RoleRootUser, nil, GetEgressGroups)
 	result = decodeProxyEgressResponse(t, response)
@@ -146,9 +143,8 @@ func TestProxyEgressGroupHandlersCRUDAndStringEndpointIDs(t *testing.T) {
 	assert.Equal(t, created.ID, groupPage.Items[0].ID)
 	assert.Equal(t, []string{firstID, secondID}, groupPage.Items[0].EndpointIDs)
 
-	updateProof := proxyEgressProof(t, identity, "egress_group_update", []int{mustProxyEgressID(t, created.ID)})
 	response = adminUserRequest(http.MethodPut, "/api/proxy/egress/groups/"+created.ID,
-		`{"expected_revision":1,"description":"updated"}`, updateProof, identity, common.RoleRootUser, proxyEgressGroupParams(created.ID), UpdateEgressGroup)
+		`{"expected_revision":1,"description":"updated"}`, "", identity, common.RoleRootUser, proxyEgressGroupParams(created.ID), UpdateEgressGroup)
 	result = decodeProxyEgressResponse(t, response)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.True(t, result.Success, response.Body.String())
@@ -158,9 +154,8 @@ func TestProxyEgressGroupHandlersCRUDAndStringEndpointIDs(t *testing.T) {
 	assert.Equal(t, int64(2), updated.Revision)
 	assert.Equal(t, []string{firstID, secondID}, updated.EndpointIDs, "omitting endpoint_ids preserves the saved membership")
 
-	clearProof := proxyEgressProof(t, identity, "egress_group_update", []int{mustProxyEgressID(t, created.ID)})
 	response = adminUserRequest(http.MethodPut, "/api/proxy/egress/groups/"+created.ID,
-		fmt.Sprintf(`{"expected_revision":2,"endpoint_ids":[]}`), clearProof, identity, common.RoleRootUser, proxyEgressGroupParams(created.ID), UpdateEgressGroup)
+		fmt.Sprintf(`{"expected_revision":2,"endpoint_ids":[]}`), "", identity, common.RoleRootUser, proxyEgressGroupParams(created.ID), UpdateEgressGroup)
 	result = decodeProxyEgressResponse(t, response)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.True(t, result.Success, response.Body.String())
@@ -168,9 +163,8 @@ func TestProxyEgressGroupHandlersCRUDAndStringEndpointIDs(t *testing.T) {
 	assert.Empty(t, updated.EndpointIDs, "an explicit empty array clears membership")
 	assert.Equal(t, int64(3), updated.Revision)
 
-	staleProof := proxyEgressProof(t, identity, "egress_group_update", []int{mustProxyEgressID(t, created.ID)})
 	response = adminUserRequest(http.MethodPut, "/api/proxy/egress/groups/"+created.ID,
-		`{"expected_revision":2,"name":"stale"}`, staleProof, identity, common.RoleRootUser, proxyEgressGroupParams(created.ID), UpdateEgressGroup)
+		`{"expected_revision":2,"name":"stale"}`, "", identity, common.RoleRootUser, proxyEgressGroupParams(created.ID), UpdateEgressGroup)
 	assert.Equal(t, http.StatusConflict, response.Code, response.Body.String())
 	var stored model.EgressGroup
 	require.NoError(t, model.DB.First(&stored, mustProxyEgressID(t, created.ID)).Error)
@@ -207,8 +201,7 @@ func TestProxyEgressHandlersRejectInvalidIDsAndMalformedRequests(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 		})
 	}
-	unknownProof := proxyEgressProof(t, identity, "egress_group_create", []int{})
-	response := adminUserRequest(http.MethodPost, "/api/proxy/egress/groups", `{"name":"unknown","endpoint_ids":["999999999"]}`, unknownProof,
+	response := adminUserRequest(http.MethodPost, "/api/proxy/egress/groups", `{"name":"unknown","endpoint_ids":["999999999"]}`, "",
 		identity, common.RoleRootUser, nil, CreateEgressGroup)
 	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 	var groups int64
@@ -268,30 +261,29 @@ func TestProxyEgressProofBindsActionAndIsSingleUse(t *testing.T) {
 	require.NoError(t, model.DB.Create(group).Error)
 	require.NoError(t, model.DB.Create(otherGroup).Error)
 	id := fmt.Sprint(group.Id)
-	proof := proxyEgressProof(t, identity, "egress_group_update", []int{group.Id})
+	otherID := fmt.Sprint(otherGroup.Id)
+	// The proof is minted for the delete of one group; the still-proven delete
+	// action rejects it for another target and rejects its reuse.
+	proof := proxyEgressProof(t, identity, "egress_group_delete", []int{group.Id})
 
-	response := adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+id+"?expected_revision=1", "", proof,
-		identity, common.RoleRootUser, proxyEgressGroupParams(id), DeleteEgressGroup)
+	response := adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+otherID+"?expected_revision=1", "", proof,
+		identity, common.RoleRootUser, proxyEgressGroupParams(otherID), DeleteEgressGroup)
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
 	var stored model.EgressGroup
 	require.NoError(t, model.DB.First(&stored, group.Id).Error)
 
-	otherID := fmt.Sprint(otherGroup.Id)
-	response = adminUserRequest(http.MethodPut, "/api/proxy/egress/groups/"+otherID,
-		`{"expected_revision":1,"description":"wrong target"}`, proof, identity, common.RoleRootUser, proxyEgressGroupParams(otherID), UpdateEgressGroup)
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
+	// A now-session-only action cannot consume a proof minted for delete.
 	response = adminUserRequest(http.MethodPut, "/api/proxy/egress/groups/"+id,
 		`{"expected_revision":1,"description":"authorized"}`, proof, identity, common.RoleRootUser, proxyEgressGroupParams(id), UpdateEgressGroup)
 	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	response = adminUserRequest(http.MethodPut, "/api/proxy/egress/groups/"+id,
-		`{"expected_revision":2,"description":"replay"}`, proof, identity, common.RoleRootUser, proxyEgressGroupParams(id), UpdateEgressGroup)
+	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+id+"?expected_revision=2", "", proof,
+		identity, common.RoleRootUser, proxyEgressGroupParams(id), DeleteEgressGroup)
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+id+"?expected_revision=3", "", proof,
+		identity, common.RoleRootUser, proxyEgressGroupParams(id), DeleteEgressGroup)
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
-	require.NoError(t, model.DB.First(&stored, group.Id).Error)
-	assert.Equal(t, "authorized", stored.Description)
-	assert.Equal(t, int64(2), stored.Revision)
 }
 
 func TestProxyEgressBoundGroupsCannotBeDisabledEmptiedOrDeleted(t *testing.T) {
@@ -299,9 +291,8 @@ func TestProxyEgressBoundGroupsCannotBeDisabledEmptiedOrDeleted(t *testing.T) {
 	prepareProxyEgressHandlerTest(t)
 	endpoint := registerProxyEgressTestEndpoints(t, 1)[0]
 	endpointID := fmt.Sprint(endpoint.Id)
-	createProof := proxyEgressProof(t, identity, "egress_group_create", []int{})
 	response := adminUserRequest(http.MethodPost, "/api/proxy/egress/groups",
-		fmt.Sprintf(`{"name":"Bound","enabled":true,"endpoint_ids":[%q]}`, endpointID), createProof,
+		fmt.Sprintf(`{"name":"Bound","enabled":true,"endpoint_ids":[%q]}`, endpointID), "",
 		identity, common.RoleRootUser, nil, CreateEgressGroup)
 	result := decodeProxyEgressResponse(t, response)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -320,8 +311,7 @@ func TestProxyEgressBoundGroupsCannotBeDisabledEmptiedOrDeleted(t *testing.T) {
 		{name: "empty bound group", body: `{"expected_revision":1,"endpoint_ids":[]}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			proof := proxyEgressProof(t, identity, "egress_group_update", []int{groupID})
-			response := adminUserRequest(http.MethodPut, "/api/proxy/egress/groups/"+group.ID, test.body, proof,
+			response := adminUserRequest(http.MethodPut, "/api/proxy/egress/groups/"+group.ID, test.body, "",
 				identity, common.RoleRootUser, proxyEgressGroupParams(group.ID), UpdateEgressGroup)
 			assert.Equal(t, http.StatusConflict, response.Code, response.Body.String())
 		})
@@ -339,11 +329,10 @@ func TestProxyEgressBoundGroupsCannotBeDisabledEmptiedOrDeleted(t *testing.T) {
 	assert.Equal(t, []int{endpoint.Id}, members)
 }
 
-func TestProxyEgressGroupAuditFailureRollsBackMutationAndConsumesProof(t *testing.T) {
+func TestProxyEgressGroupAuditFailureRollsBackMutation(t *testing.T) {
 	_, identity, _ := setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
 	endpoint := registerProxyEgressTestEndpoints(t, 1)[0]
-	proof := proxyEgressProof(t, identity, "egress_group_create", []int{})
 	var beforeSyncCount int64
 	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("type = ?", model.SyncTaskType(model.SyncTopicEgress)).Count(&beforeSyncCount).Error)
 	const callback = "test:proxy-egress-audit-failure"
@@ -359,7 +348,7 @@ func TestProxyEgressGroupAuditFailureRollsBackMutationAndConsumesProof(t *testin
 		}
 	})
 	response := adminUserRequest(http.MethodPost, "/api/proxy/egress/groups",
-		fmt.Sprintf(`{"name":"must-rollback","enabled":true,"endpoint_ids":[%q]}`, fmt.Sprint(endpoint.Id)), proof,
+		fmt.Sprintf(`{"name":"must-rollback","enabled":true,"endpoint_ids":[%q]}`, fmt.Sprint(endpoint.Id)), "",
 		identity, common.RoleRootUser, nil, CreateEgressGroup)
 	assert.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
 	assert.NotContains(t, response.Body.String(), "private egress audit sink failure")
@@ -377,10 +366,9 @@ func TestProxyEgressGroupAuditFailureRollsBackMutationAndConsumesProof(t *testin
 	require.NoError(t, model.DB.Callback().Create().Remove(callback))
 	callbackRegistered = false
 	response = adminUserRequest(http.MethodPost, "/api/proxy/egress/groups",
-		fmt.Sprintf(`{"name":"must-rollback","enabled":true,"endpoint_ids":[%q]}`, fmt.Sprint(endpoint.Id)), proof,
+		fmt.Sprintf(`{"name":"must-rollback","enabled":true,"endpoint_ids":[%q]}`, fmt.Sprint(endpoint.Id)), "",
 		identity, common.RoleRootUser, nil, CreateEgressGroup)
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
 
 func mustProxyEgressID(t *testing.T, value string) int {
