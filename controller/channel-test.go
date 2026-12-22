@@ -51,6 +51,8 @@ type testResult struct {
 	// keyIndex is the key of a multi-key channel that served this test, or -1
 	// when it is unknown. It decides which key a failed test may disable.
 	keyIndex int
+	// keyName is the operator name of the allocation that served the test.
+	keyName string
 	// A caller that reads the reply, such as a model fingerprint probe, receives
 	// the response body and the usage the relay settled.
 	responseBody        []byte
@@ -262,6 +264,11 @@ type pinnedChannelTestKey struct {
 	entryID         int64
 	revision        int64
 	allowOutOfScope bool
+	// manualTest marks a key chosen automatically for a manual test. Such a
+	// selection may target an auto-disabled key or one recorded as unable to
+	// serve the model; a health check and a fingerprint probe never do.
+	manualTest   bool
+	probesHealth bool
 }
 
 // testChannel runs one manual test or fingerprint sample. A non-negative
@@ -288,19 +295,36 @@ func runChannelTest(ctx context.Context, channel *model.Channel, spec channelTes
 	if pinned != nil {
 		spec.keyIndex = pinned.index
 	}
+	// A manual test without a named key may fall back to a key that is
+	// auto-disabled or recorded as unable to serve the model, so an operator can
+	// find out whether the upstream serves it again. A named key, a health
+	// check and a fingerprint probe keep their existing selection untouched.
+	manualAutoSelect := pinned == nil && !spec.healthCheck && channelTestPromptFromContext(ctx) == nil
+	manualProbe := false
 	if pinned == nil {
-		key, index, apiErr := channel.GetNextEnabledKeyFor(channelTestModel(channel, spec.model), 0)
-		if apiErr != nil {
-			return testResult{localErr: apiErr, newAPIError: apiErr}
-		}
-		pinned = &pinnedChannelTestKey{index: index, value: key}
-		if channel.ChannelInfo.IsMultiKey {
-			if allocation, ok := channel.ChannelAllocationByPosition(index); ok {
-				pinned.entryID, pinned.revision = allocation.EntryID, allocation.Revision
+		if manualAutoSelect {
+			pinned, manualProbe, err = selectManualTestKey(channel, channelTestModel(channel, spec.model))
+			if err != nil {
+				return testResult{localErr: err, keyIndex: spec.keyIndex}
 			}
 		} else {
-			pinned.index = -1
+			key, index, apiErr := channel.GetNextEnabledKeyFor(channelTestModel(channel, spec.model), 0)
+			if apiErr != nil {
+				return testResult{localErr: apiErr, newAPIError: apiErr}
+			}
+			pinned = &pinnedChannelTestKey{index: index, value: key}
+			if channel.ChannelInfo.IsMultiKey {
+				if allocation, ok := channel.ChannelAllocationByPosition(index); ok {
+					pinned.entryID, pinned.revision = allocation.EntryID, allocation.Revision
+				}
+			} else {
+				pinned.index = -1
+			}
 		}
+	}
+	if pinned != nil && manualAutoSelect {
+		pinned.manualTest = true
+		pinned.probesHealth = manualProbe
 	}
 	allocation, err := service.DiagnosticChannelAllocation(channel, pinned.index, ctx)
 	if err != nil {
@@ -355,6 +379,145 @@ func channelTestModel(channel *model.Channel, requested string) string {
 		return strings.TrimSpace(models[0])
 	}
 	return "gpt-4o-mini"
+}
+
+// selectManualTestKey chooses the key of an automatically selected manual
+// test. A healthy key that serves the model always wins. When none is healthy,
+// a key that serves the model but was auto-disabled or recorded as unable to
+// serve it is selected and really sent upstream, so an operator can check
+// whether the upstream serves the model again. A key disabled by an
+// administrator is never selected automatically. When no key can be tested,
+// the returned error names every class and the keys in it, keeping the
+// existing key-scope error code.
+func selectManualTestKey(channel *model.Channel, modelName string) (*pinnedChannelTestKey, bool, error) {
+	key, index, apiErr := channel.GetNextEnabledKeyFor(modelName, 0)
+	if apiErr == nil {
+		pinned := &pinnedChannelTestKey{index: index, value: key}
+		if channel.ChannelInfo.IsMultiKey {
+			if allocation, ok := channel.ChannelAllocationByPosition(index); ok {
+				pinned.entryID, pinned.revision = allocation.EntryID, allocation.Revision
+			}
+		} else {
+			pinned.index = -1
+		}
+		return pinned, false, nil
+	}
+	keys := channel.GetKeys()
+	multiKey := channel.ChannelInfo.IsMultiKey
+	statusList := channel.ChannelInfo.MultiKeyStatusList
+	manualDisabled := map[int]bool{}
+	autoDisabled := map[int]bool{}
+	for i := range keys {
+		status, recorded := statusList[i]
+		if !multiKey || !recorded || status == common.ChannelStatusEnabled {
+			continue
+		}
+		if status == common.ChannelStatusManuallyDisabled {
+			manualDisabled[i] = true
+		} else if status == common.ChannelStatusAutoDisabled {
+			autoDisabled[i] = true
+		}
+	}
+	serves := make([]int, 0, len(keys))
+	for i := range keys {
+		if channel.KeyServesModel(i, modelName) && !manualDisabled[i] {
+			serves = append(serves, i)
+		}
+	}
+	// Prefer a key that was auto-disabled or recorded as unable to serve the
+	// model; both are really sent upstream. A key that is merely enabled is
+	// already handled by GetNextEnabledKeyFor above, so any remaining serving
+	// key is one of those.
+	probe := -1
+	for _, i := range serves {
+		if autoDisabled[i] {
+			probe = i
+			break
+		}
+	}
+	if probe < 0 {
+		for _, i := range serves {
+			if upstreamModel, ok := channel.RoutingUpstreamModelNameForKey(i, modelName); ok && upstreamModel != "" &&
+				slices.ContainsFunc(channel.ChannelInfo.ModelUnavailable, func(entry model.ChannelModelUnavailability) bool {
+					return entry.KeyFingerprint == model.ChannelKeyFingerprint(keys[i]) && entry.UpstreamModel == upstreamModel
+				}) {
+				probe = i
+				break
+			}
+		}
+	}
+	if probe < 0 {
+		for _, i := range serves {
+			if probe < 0 {
+				probe = i
+			}
+		}
+	}
+	if probe >= 0 {
+		pinned := &pinnedChannelTestKey{index: probe, value: keys[probe]}
+		if multiKey {
+			if allocation, ok := channel.ChannelAllocationByPosition(probe); ok {
+				pinned.entryID, pinned.revision = allocation.EntryID, allocation.Revision
+			}
+		} else {
+			pinned.index = -1
+		}
+		return pinned, true, nil
+	}
+	message := manualTestKeyFailure(channel, modelName, keys, manualDisabled)
+	return nil, false, &channelTestKeyError{message: message, code: types.ErrorCodeChannelKeyScopeUnsatisfied}
+}
+
+// manualTestKeyFailure lists, by class, why no key of the channel can be tested
+// for the model: no key allows it, keys an administrator disabled, keys whose
+// budget ran out, and keys with an invalid key model mapping.
+func manualTestKeyFailure(channel *model.Channel, modelName string, keys []string, manualDisabled map[int]bool) string {
+	if len(keys) == 0 {
+		return "no enabled key serves this request: the channel has no keys"
+	}
+	multiKey := channel.ChannelInfo.IsMultiKey
+	var notConfigured, manual, budget, mapping []string
+	for i := range keys {
+		label := fmt.Sprintf("key #%d", i+1)
+		if multiKey && manualDisabled[i] {
+			manual = append(manual, label+" (disabled by an administrator)")
+			continue
+		}
+		if _, err := channel.KeyModelMappingMode(i); err != nil {
+			mapping = append(mapping, label+" (invalid model mapping)")
+			continue
+		}
+		if !channel.KeyServesModel(i, modelName) {
+			notConfigured = append(notConfigured, label)
+			continue
+		}
+		if channel.ChannelInfo.IsMultiKey && channel.ChannelInfo.MultiKeyUsers[i] != 0 {
+			notConfigured = append(notConfigured, label+" (bound to another user)")
+			continue
+		}
+		if model.ChannelBudgetsEnabled() {
+			allowed, err := model.ChannelBudgetAllows(context.Background(), channel.Id, []int64{channel.ChannelKeyEntryID(i)})
+			if err != nil || !allowed[channel.ChannelKeyEntryID(i)] {
+				budget = append(budget, label+" (budget exhausted)")
+				continue
+			}
+		}
+		notConfigured = append(notConfigured, label)
+	}
+	parts := make([]string, 0, 4)
+	if len(notConfigured) > 0 {
+		parts = append(parts, fmt.Sprintf("keys that do not allow model %q: %s", modelName, strings.Join(notConfigured, ", ")))
+	}
+	if len(manual) > 0 {
+		parts = append(parts, "disabled by an administrator: "+strings.Join(manual, ", "))
+	}
+	if len(budget) > 0 {
+		parts = append(parts, "budget exhausted: "+strings.Join(budget, ", "))
+	}
+	if len(mapping) > 0 {
+		parts = append(parts, "invalid model mapping: "+strings.Join(mapping, ", "))
+	}
+	return "no enabled key serves this request (" + strings.Join(parts, "; ") + ")"
 }
 
 func channelTestModelConfigured(channel *model.Channel, name string) bool {
@@ -463,6 +626,12 @@ func runAdmittedChannelTest(ctx context.Context, lease *service.ChannelCapacityL
 	result := testChannelAttempt(lease.Context(), channel, spec, testModel, pinned, started)
 	result.channel = channel
 	result.elapsed = time.Since(started)
+	// A successful manual test proves the upstream serves the model again, so
+	// its recorded refusal for that key and upstream model is cleared. A
+	// failure keeps the record: the refused combination still does not serve.
+	if result.localErr == nil && result.newAPIError == nil && pinned != nil && pinned.probesHealth {
+		clearChannelTestModelUnavailability(channel, pinned, testModel)
+	}
 	if result.context != nil {
 		// Health processing runs after the lease is released, on the caller's
 		// context rather than an attempt context canceled by Release.
@@ -491,6 +660,22 @@ func runAdmittedChannelTest(ctx context.Context, lease *service.ChannelCapacityL
 	return result
 }
 
+// clearChannelTestModelUnavailability drops the recorded upstream refusal of
+// exactly the key and upstream model a successful manual test just served. A
+// single-key channel has no key position, so it uses the first allocation.
+func clearChannelTestModelUnavailability(channel *model.Channel, pinned *pinnedChannelTestKey, testModel string) {
+	if channel == nil || pinned == nil || len(channel.ChannelInfo.ModelUnavailable) == 0 {
+		return
+	}
+	upstreamModel, ok := channel.RoutingUpstreamModelNameForKey(max(pinned.index, 0), testModel)
+	if !ok || upstreamModel == "" {
+		return
+	}
+	if _, err := model.RestoreChannelModelUnavailability(channel.Id, upstreamModel, model.ChannelKeyFingerprint(pinned.value)); err != nil {
+		common.SysError(fmt.Sprintf("failed to clear model unavailability (channel #%d): %v", channel.Id, err))
+	}
+}
+
 func (key *pinnedChannelTestKey) matchesAllocation(channel *model.Channel) bool {
 	return key != nil && channel != nil && key.entryID > 0 && key.revision > 0 &&
 		key.index >= 0 && key.index < len(channel.KeyEntryIDs) &&
@@ -514,11 +699,16 @@ func (key *pinnedChannelTestKey) stillServes(channel *model.Channel, testModel s
 		}
 		status, recorded := channel.ChannelInfo.MultiKeyStatusList[key.index]
 		if !explicit && recorded && status != common.ChannelStatusEnabled {
-			return false
+			if !key.probesHealth {
+				return false
+			}
 		}
 	}
 	if explicit && !key.allowOutOfScope {
 		return true // named recovery tests deliberately bypass key health observations
+	}
+	if key.probesHealth {
+		return true // a manual test may probe a combination the upstream refused before
 	}
 	upstreamModel, _ := channel.RoutingUpstreamModelNameForKey(max(key.index, 0), testModel)
 	fingerprint := model.ChannelKeyFingerprint(key.value)
@@ -641,6 +831,11 @@ func testChannelAttempt(ctx context.Context, channel *model.Channel, spec channe
 	}
 	result := runChannelTestRequest(c, w, channel, testUserID, request, prompt, tik)
 	result.keyIndex = keyIndex
+	if keyIndex >= 0 && channel.ChannelInfo.IsMultiKey {
+		// The operator name of the allocation that served the attempt, so a
+		// manual test reports which key it used.
+		result.keyName = channel.KeyEntryNames[channel.ChannelKeyEntryID(keyIndex)]
+	}
 	return result
 }
 
@@ -1687,6 +1882,21 @@ func channelTestDiagnosticFields(result testResult) gin.H {
 	return fields
 }
 
+// channelTestKeyFields reports which key served a manual test, by number and by
+// the operator name of that allocation. A single-key channel has no key number.
+func channelTestKeyFields(result testResult, channel *model.Channel) gin.H {
+	fields := gin.H{"key_index": result.keyIndex}
+	if channel != nil && channel.ChannelInfo.IsMultiKey && result.keyIndex >= 0 {
+		entryID := channel.ChannelKeyEntryID(result.keyIndex)
+		name := channel.KeyEntryNames[entryID]
+		if name == "" && result.keyIndex < len(channel.GetKeys()) {
+			name = channel.GetKeys()[result.keyIndex]
+		}
+		fields["key_name"] = name
+	}
+	return fields
+}
+
 func TestChannel(c *gin.Context) {
 	channelId, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -1771,6 +1981,9 @@ func TestChannel(c *gin.Context) {
 	})
 	if result.localErr != nil {
 		resp := channelTestDiagnosticFields(result)
+		for name, value := range channelTestKeyFields(result, channel) {
+			resp[name] = value
+		}
 		resp["success"] = false
 		message := result.localErr.Error()
 		if result.diagnosticMessage != "" {
@@ -1796,6 +2009,9 @@ func TestChannel(c *gin.Context) {
 	consumedTime := result.elapsed.Seconds()
 	if result.newAPIError != nil {
 		resp := channelTestDiagnosticFields(result)
+		for name, value := range channelTestKeyFields(result, channel) {
+			resp[name] = value
+		}
 		resp["success"] = false
 		message := result.newAPIError.Error()
 		if result.diagnosticMessage != "" {
@@ -1808,6 +2024,9 @@ func TestChannel(c *gin.Context) {
 		return
 	}
 	resp := channelTestDiagnosticFields(result)
+	for name, value := range channelTestKeyFields(result, channel) {
+		resp[name] = value
+	}
 	resp["success"] = true
 	resp["message"] = ""
 	resp["time"] = consumedTime

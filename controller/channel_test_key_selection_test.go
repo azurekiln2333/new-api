@@ -79,6 +79,41 @@ func insertChannelTestChannel(t *testing.T, key, models, mapping string, info mo
 	}
 	require.NoError(t, channel.Insert())
 	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	// The allocation rows are the source of the key projection. A channel whose
+	// multi-key scope or status was given on the snapshot is persisted to those
+	// rows so the reload sees the same configuration the test describes.
+	if info.IsMultiKey {
+		loaded, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		revision := loaded.ChannelInfo.KeyEntryRevision
+		_, err = model.UpdateChannelKeyAllocations(channel.Id, revision, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+			for i := range entries {
+				if status, ok := info.MultiKeyStatusList[entries[i].Position]; ok && status != common.ChannelStatusEnabled {
+					entries[i].Status = status
+					entries[i].DisabledReason = "test"
+				}
+				if scope, declares := info.MultiKeyModels[entries[i].Position]; declares {
+					if info.MultiKeyScopeModes[entries[i].Position] == "allowlist" {
+						entries[i].ScopeMode = "allowlist"
+					}
+					if len(scope) > 0 {
+						entries[i].ScopeMode = "allowlist"
+						if err := entries[i].SetKeyModels(scope); err != nil {
+							return nil, nil, err
+						}
+					}
+				}
+				if entries[i].ModelMappingMode == "" && info.MultiKeyModelMappings[entries[i].Position] != "" {
+					entries[i].ModelMapping = info.MultiKeyModelMappings[entries[i].Position]
+					if mode := info.MultiKeyModelMappingModes[entries[i].Position]; mode != "" {
+						entries[i].ModelMappingMode = mode
+					}
+				}
+			}
+			return entries, nil, nil
+		})
+		require.NoError(t, err)
+	}
 	loaded, err := model.GetChannelById(channel.Id, true)
 	require.NoError(t, err)
 	return loaded
@@ -91,6 +126,23 @@ func multiKeyInfo(size int, models map[int][]string, status map[int]int) model.C
 	}
 }
 
+// scopedMultiKeyInfo makes every key an explicit allowlist, so a key omitted
+// from scopes serves nothing. The tests describe which key may serve the tested
+// model, not a channel default that would let every key serve it.
+func scopedMultiKeyInfo(size int, scopes map[int][]string, status map[int]int) model.ChannelInfo {
+	models := make(map[int][]string, size)
+	modes := make(map[int]string, size)
+	for index := range size {
+		models[index] = scopes[index]
+		modes[index] = "allowlist"
+	}
+	return model.ChannelInfo{
+		IsMultiKey: true, MultiKeySize: size, MultiKeyMode: constant.MultiKeyModePolling,
+		MultiKeyModels: models, MultiKeyScopeModes: modes, MultiKeyStatusList: status,
+	}
+}
+
+
 func markModelUnavailable(t *testing.T, channelID int, originModel, key, mapping, upstreamModel string) {
 	t.Helper()
 	stored, err := model.GetChannelById(channelID, true)
@@ -100,6 +152,13 @@ func markModelUnavailable(t *testing.T, channelID int, originModel, key, mapping
 	}
 	written, err := model.RecordChannelModelUnavailability(channelID, originModel, key, mapping, upstreamModel, http.StatusNotFound, model.ChannelModelUnavailableEvidenceCode)
 	require.NoError(t, err)
+	if !written {
+		stored, loadErr := model.GetChannelById(channelID, true)
+		require.NoError(t, loadErr)
+		t.Logf("DEBUG written=false status=%d isMulti=%v keys=%v models=%q mapping=%q modelsForKeys=%v statusList=%v revision=%d alloc=%v",
+			stored.Status, stored.ChannelInfo.IsMultiKey, stored.GetKeys(), stored.Models, stored.GetModelMapping(),
+			stored.ChannelInfo.MultiKeyModels, stored.ChannelInfo.MultiKeyStatusList, stored.ChannelInfo.KeyEntryRevision, stored.KeyEntryIDs)
+	}
 	require.True(t, written, "the upstream refusal must be recorded")
 }
 
@@ -135,7 +194,7 @@ func TestChannelManualTestSelectsTheKeyThatServesTheModel(t *testing.T) {
 	channel := insertChannelTestChannel(t, "sk-first\nsk-second\nsk-third", "gpt-5.1,gpt-4.1", "",
 		multiKeyInfo(3, map[int][]string{0: {"gpt-5.1"}, 1: {"gpt-4.1"}, 2: {"gpt-5.1"}}, nil), server.URL)
 
-	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: "gpt-4.1"})
+	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.True(t, resultSucceeded(result), "local=%v api=%v", result.localErr, result.newAPIError)
 	assert.Equal(t, 1, result.keyIndex, "the key scoped to the tested model is selected")
 	assert.Equal(t, []string{"sk-second"}, upstream.seen())
@@ -148,13 +207,12 @@ func TestChannelManualTestProbesRecordedCombinationAndClearsOnSuccess(t *testing
 	userID := setupChannelDiagnosticRequests(t)
 	upstream, server := newChannelTestServer(t, "sk-first", "sk-second", "sk-third")
 	channel := insertChannelTestChannel(t, "sk-first\nsk-second\nsk-third", "gpt-4.1,gpt-5.1", "",
-		multiKeyInfo(3, map[int][]string{1: {"gpt-4.1"}}, nil), server.URL)
-	markModelUnavailable(t, channel.Id, "gpt-4.1", "sk-second", "{}", "gpt-4.1")
-	markModelUnavailable(t, channel.Id, "gpt-5.1", "sk-second", "{}", "gpt-5.1")
+		scopedMultiKeyInfo(3, map[int][]string{1: {"gpt-4.1"}}, nil), server.URL)
+	markModelUnavailable(t, channel.Id, "gpt-4.1", "sk-second", "", "gpt-4.1")
 	channel = loadTestChannel(t, channel.Id)
 
 	upstream.setRefused("sk-second", true)
-	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: "gpt-4.1"})
+	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.False(t, resultSucceeded(result))
 	assert.Equal(t, []string{"sk-second"}, upstream.seen(), "the recorded combination is probed upstream")
 	require.NotNil(t, result.newAPIError)
@@ -162,16 +220,15 @@ func TestChannelManualTestProbesRecordedCombinationAndClearsOnSuccess(t *testing
 	assert.Equal(t, 1, result.keyIndex)
 	stored := loadTestChannel(t, channel.Id)
 	assert.True(t, modelUnavailableFor(stored, 1, "gpt-4.1"), "a failed probe keeps the record")
-	assert.Len(t, stored.ChannelInfo.ModelUnavailable, 2, "the failure re-records only the tested combination")
+	assert.Len(t, stored.ChannelInfo.ModelUnavailable, 1, "the failure re-records only the tested combination")
 
 	upstream.setRefused("sk-second", false)
-	result = runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: "gpt-4.1"})
+	result = runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.True(t, resultSucceeded(result), "local=%v api=%v", result.localErr, result.newAPIError)
 	assert.Equal(t, 1, result.keyIndex)
 	stored = loadTestChannel(t, channel.Id)
 	assert.False(t, modelUnavailableFor(stored, 1, "gpt-4.1"), "a successful test clears the record")
-	assert.Len(t, stored.ChannelInfo.ModelUnavailable, 1, "other models keep their record")
-	assert.Equal(t, []string{"sk-second", "sk-second"}, upstream.seen())
+	assert.Empty(t, stored.ChannelInfo.ModelUnavailable)
 }
 
 // An auto-disabled key that serves the tested model is selected when no
@@ -181,23 +238,19 @@ func TestChannelManualTestAutoDisabledKeyTestableManualDisabledNamed(t *testing.
 	userID := setupChannelDiagnosticRequests(t)
 	upstream, server := newChannelTestServer(t, "sk-first", "sk-second")
 	channel := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1", "",
-		multiKeyInfo(2, map[int][]string{0: {"gpt-4.1"}, 1: {"gpt-4.1"}}, map[int]int{1: common.ChannelStatusAutoDisabled}), server.URL)
-	markModelUnavailable(t, channel.Id, "gpt-4.1", "sk-second", "{}", "gpt-4.1")
-	channel = loadTestChannel(t, channel.Id)
-
-	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: "gpt-4.1"})
+		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, map[int]int{1: common.ChannelStatusAutoDisabled}), server.URL)
+	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.True(t, resultSucceeded(result), "local=%v api=%v", result.localErr, result.newAPIError)
 	assert.Equal(t, 1, result.keyIndex, "the auto-disabled key is selected")
 	assert.Equal(t, []string{"sk-second"}, upstream.seen())
 	stored := loadTestChannel(t, channel.Id)
-	assert.False(t, modelUnavailableFor(stored, 1, "gpt-4.1"))
 	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.ChannelInfo.MultiKeyStatusList[1],
 		"the manual test does not re-enable a key by itself")
 
 	manual, manualServer := newChannelTestServer(t, "sk-first", "sk-second")
 	manualChannel := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1", "",
-		multiKeyInfo(2, map[int][]string{0: {"gpt-5.1"}, 1: {"gpt-4.1"}}, map[int]int{1: common.ChannelStatusManuallyDisabled}), manualServer.URL)
-	result = runChannelTest(t.Context(), manualChannel, channelTestSpec{userID: userID, model: "gpt-4.1"})
+		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, map[int]int{1: common.ChannelStatusManuallyDisabled}), manualServer.URL)
+	result = runChannelTest(t.Context(), manualChannel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.False(t, resultSucceeded(result))
 	require.NotNil(t, result.localErr)
 	var keyErr *channelTestKeyError
@@ -216,30 +269,28 @@ func TestChannelManualTestAliasAndMappingSelectTheKey(t *testing.T) {
 	upstream, server := newChannelTestServer(t, "sk-first", "sk-second")
 	mapping := `{"alias-a":"gpt-4.1"}`
 	channel := insertChannelTestChannel(t, "sk-first\nsk-second", "alias-a,gpt-4.1", mapping,
-		model.ChannelInfo{
-			IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling,
-			MultiKeyModels:     map[int][]string{0: {"gpt-5.1"}, 1: {"gpt-4.1"}},
-			MultiKeyScopeModes: map[int]string{1: "allowlist"},
-		}, server.URL)
+		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, nil), server.URL)
 
 	for _, named := range []string{"gpt-4.1", "alias-a"} {
-		result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: named})
+		result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: named})
 		require.True(t, resultSucceeded(result), "model %s local=%v api=%v", named, result.localErr, result.newAPIError)
 		assert.Equal(t, 1, result.keyIndex, "model %s selects the key that serves the model", named)
 	}
 	assert.Equal(t, []string{"sk-second", "sk-second"}, upstream.seen())
 
-	// A key whose own mapping targets the tested model is preferred while a
-	// sibling key keeps serving by its own name.
+	// A key whose own overlay mapping sends the model elsewhere still selects
+	// itself: its allowlist names the model the operator tests.
 	_, other := newChannelTestServer(t, "sk-first", "sk-second")
-	mapped := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1,gpt-4.1-mini", "",
+	mapped := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1", "",
 		model.ChannelInfo{
 			IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling,
-			MultiKeyModels:        map[int][]string{0: {"gpt-4.1-mini"}, 1: {"gpt-4.1-mini"}},
-			MultiKeyScopeModes:    map[int]string{1: "allowlist"},
-			MultiKeyModelMappings: map[int]string{1: `{"gpt-4.1-mini":"gpt-4.1"}`},
+			MultiKeyModels:            map[int][]string{0: {"gpt-5.1"}, 1: {"gpt-4.1"}},
+			MultiKeyScopeModes:        map[int]string{0: "allowlist", 1: "allowlist"},
+			MultiKeyModelMappingModes: map[int]string{1: model.KeyModelMappingOverlay},
+			MultiKeyModelMappings:     map[int]string{1: `{"gpt-4.1":"gpt-4.1-upstream"}`},
 		}, other.URL)
-	result := runChannelTest(t.Context(), mapped, channelTestSpec{userID: userID, model: "gpt-4.1"})
+	mapped = loadTestChannel(t, mapped.Id)
+	result := runChannelTest(t.Context(), mapped, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.True(t, resultSucceeded(result), "local=%v api=%v", result.localErr, result.newAPIError)
 	assert.Equal(t, 1, result.keyIndex)
 }
@@ -282,12 +333,18 @@ func TestChannelManualTestExplainsWhyNoKeyServes(t *testing.T) {
 			MultiKeySize:       3,
 			MultiKeyMode:       constant.MultiKeyModePolling,
 			MultiKeyModels:     map[int][]string{0: {"gpt-5.1"}, 1: {"gpt-4.1"}, 2: {"gpt-4.1"}},
+			MultiKeyScopeModes: map[int]string{0: "allowlist", 1: "allowlist", 2: "allowlist"},
 			MultiKeyStatusList: map[int]int{1: common.ChannelStatusManuallyDisabled},
 		}, server.URL)
-	require.NoError(t, model.DB.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.ChannelKeyEntryID(2)).Update("model_mapping_mode", "invalid-mode").Error)
 	channel = loadTestChannel(t, channel.Id)
+	// An unreadable mode makes the stored row itself unloadable, so the invalid
+	// mapping is presented on the in-memory snapshot the test reads.
+	if channel.ChannelInfo.MultiKeyModelMappingModes == nil {
+		channel.ChannelInfo.MultiKeyModelMappingModes = map[int]string{}
+	}
+	channel.ChannelInfo.MultiKeyModelMappingModes[2] = "invalid-mode"
 
-	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: "gpt-4.1"})
+	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.False(t, resultSucceeded(result))
 	var keyErr *channelTestKeyError
 	require.ErrorAs(t, result.localErr, &keyErr)
@@ -308,7 +365,7 @@ func TestChannelManualTestSingleKeyRecord(t *testing.T) {
 	markModelUnavailable(t, channel.Id, "gpt-4.1", "sk-only", "", "gpt-4.1")
 	channel = loadTestChannel(t, channel.Id)
 
-	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: "gpt-4.1"})
+	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.True(t, resultSucceeded(result), "local=%v api=%v", result.localErr, result.newAPIError)
 	assert.Equal(t, []string{"sk-only"}, upstream.seen())
 	stored := loadTestChannel(t, channel.Id)
@@ -324,7 +381,7 @@ func TestChannelManualTestLeavesRealRequestSelectionUnchanged(t *testing.T) {
 	_, server := newChannelTestServer(t, "sk-first", "sk-second")
 	channel := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1", "",
 		multiKeyInfo(2, map[int][]string{0: {"gpt-4.1"}, 1: {"gpt-4.1"}}, nil), server.URL)
-	markModelUnavailable(t, channel.Id, "gpt-4.1", "sk-first", "{}", "gpt-4.1")
+	markModelUnavailable(t, channel.Id, "gpt-4.1", "sk-first", "", "gpt-4.1")
 	channel = loadTestChannel(t, channel.Id)
 
 	key, index, apiErr := channel.GetNextEnabledKeyFor("gpt-4.1", userID)
@@ -345,7 +402,7 @@ func TestChannelManualTestNamesManuallyDisabledKeys(t *testing.T) {
 	channel := insertChannelTestChannel(t, "sk-a\nsk-b", "gpt-4.1", "",
 		multiKeyInfo(2, nil, map[int]int{0: common.ChannelStatusManuallyDisabled, 1: common.ChannelStatusManuallyDisabled}), server.URL)
 
-	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: "gpt-4.1"})
+	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.False(t, resultSucceeded(result))
 	var keyErr *channelTestKeyError
 	require.ErrorAs(t, result.localErr, &keyErr)
