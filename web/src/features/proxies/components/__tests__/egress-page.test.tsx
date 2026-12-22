@@ -221,6 +221,16 @@ test('failed nodes are hidden by default and the all filter restores them', asyn
 
   await user.click(screen.getByRole('button', { name: /All/ }))
   expect(await screen.findByText('us-1')).toBeVisible()
+  // The Base UI toggle reports its state through aria-pressed, which the
+  // Playwright spec asserts after a reload.
+  expect(screen.getByRole('button', { name: /All/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(screen.getByRole('button', { name: /Online/ })).toHaveAttribute(
+    'aria-pressed',
+    'false'
+  )
 })
 
 test('the online/all choice is remembered across a reload', async () => {
