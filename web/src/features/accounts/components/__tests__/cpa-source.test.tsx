@@ -2599,3 +2599,41 @@ test('CPA-only batch refresh renders the typed items envelope after a reload', a
     within(reloaded).getByRole('progressbar', { name: '5h' })
   ).toHaveAttribute('aria-valuenow', '57')
 })
+
+test('a stored CPA usage error code renders its translated message instead of the raw code', async () => {
+  const now = Math.floor(Date.now() / 1000)
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([], [credOne], {
+        usage: {
+          [credOne.auth_index]: {
+            fetched_at: now - 60,
+            error_code: 'CPA_AUTH_FAILED',
+            error_at: now - 60,
+            usage: {
+              fetched_at: now - 120,
+              five_hour: { utilization: 42 },
+            },
+          },
+        },
+      })
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts('/accounts')
+  const row = await screen.findByRole('row', { name: /Synthetic CPA Claude/ })
+  expect(within(row).getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '42'
+  )
+  expect(within(row).getByRole('alert')).toHaveTextContent(
+    'CPA rejected the management key'
+  )
+  expect(within(row).queryByText('CPA_AUTH_FAILED')).not.toBeInTheDocument()
+})

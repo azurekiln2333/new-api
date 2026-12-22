@@ -148,6 +148,18 @@ function nativeStatusCode(
   return 'error'
 }
 
+/** True when an active local account is inside its rate-limit cooldown. */
+export function isNativeRateLimited(
+  account: { rate_limit_reset_at?: number; temp_unschedulable_until?: number },
+  now = Math.floor(Date.now() / 1000)
+): boolean {
+  const until = Math.max(
+    account.rate_limit_reset_at ?? 0,
+    account.temp_unschedulable_until ?? 0
+  )
+  return until > now
+}
+
 /**
  * Resolves the status shown on a row. Native accounts carry their stored state
  * plus error message; CPA credentials carry their own `status`/`disabled`/

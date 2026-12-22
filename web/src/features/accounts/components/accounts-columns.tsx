@@ -44,6 +44,7 @@ import {
 } from './account-platform'
 import { AccountStatusPill } from './account-status'
 import { AccountUsageMeter } from './account-usage-meter'
+import { cpaErrorMessageKey } from './cpa-source-utils'
 
 /**
  * Icon-only row action. Every row control is the same 32px square with an
@@ -427,7 +428,13 @@ export function useAccountsColumns(props: {
                 : original.credential.provider === 'claude' ||
                   original.credential.provider === 'codex'
             }
-            errorMessage={original.credential.usage_snapshot?.error_code}
+            errorMessage={
+              original.credential.usage_snapshot?.error_code
+                ? cpaErrorMessageKey(
+                    original.credential.usage_snapshot.error_code
+                  )
+                : undefined
+            }
             className={refreshing ? 'opacity-60' : undefined}
           />
         )
