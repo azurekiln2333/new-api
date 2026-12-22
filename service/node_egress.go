@@ -80,6 +80,10 @@ const (
 	// may be and still count as live. Cluster machines drift; a strict
 	// now >= LastSeenAt turns a one-second lead into an outage.
 	nodeEgressClockSkewSeconds int64 = 30
+
+	// NodeEgressClockSkewSeconds is the shared heartbeat tolerance used by the
+	// console and the relay path.
+	NodeEgressClockSkewSeconds = nodeEgressClockSkewSeconds
 )
 
 // How long a sender waits, before writing anything, for a refreshed runtime
