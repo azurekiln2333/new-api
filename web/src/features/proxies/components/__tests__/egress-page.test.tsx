@@ -478,6 +478,73 @@ test('region groups render as a responsive card grid below the node table', asyn
   ).toBeVisible()
 })
 
+test('region group cards keep the available node count and bound channel count', async () => {
+  mockCatalog(undefined, [{ ...group, eligible_count: 1, bound_channel_count: 4 }])
+  render(
+    <QueryClientProvider client={client()}>
+      <ProxySessionContext.Provider value={session()}>
+        <EgressManagement />
+      </ProxySessionContext.Provider>
+    </QueryClientProvider>
+  )
+  const card = (await screen.findByText('Hong Kong')).closest('article')
+  expect(card).not.toBeNull()
+  expect(
+    within(card as HTMLElement).getByText('1 / 2 nodes available')
+  ).toBeVisible()
+  expect(
+    within(card as HTMLElement).getByText('4 channels bound')
+  ).toBeVisible()
+})
+
+test('an inline domain save shows the new domain before the next poll', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  renderPanel([node({ relay_url: 'https://hk-1.example.invalid:8443/x' })])
+  await user.click(screen.getByRole('button', { name: 'Edit domain hk-1' }))
+  const input = screen.getByLabelText('Domain')
+  // The published port is part of the draft, so saving keeps it.
+  expect(input).toHaveValue('hk-1.example.invalid:8443')
+  await user.clear(input)
+  await user.type(input, 'hk-2.example.invalid:9443{Enter}')
+  expect(
+    await screen.findByRole('button', { name: 'Edit domain hk-1' })
+  ).toHaveTextContent('hk-2.example.invalid:9443')
+})
+
+test('a group card recomputes the available count from the live probe state', async () => {
+  mockCatalog()
+  render(
+    <QueryClientProvider client={client()}>
+      <ProxySessionContext.Provider value={session()}>
+        <EgressManagement />
+      </ProxySessionContext.Provider>
+    </QueryClientProvider>
+  )
+  const card = (await screen.findByText('Hong Kong')).closest('article')
+  expect(card).not.toBeNull()
+  // The stored eligible_count is stale: node 12 is online, node 13 failed.
+  expect(
+    within(card as HTMLElement).getByText('1 / 2 nodes available')
+  ).toBeVisible()
+})
+
+test('the status tooltip prints the translated reason, not the raw code', async () => {
+  writeEgressVisibility('all')
+  renderPanel([
+    node({
+      probe_state: 'failed',
+      failure_reason: 'timeout',
+      failure_detail: '',
+      unavailable_reason: 'unhealthy',
+    }),
+  ])
+  const status = screen.getByRole('button', { name: 'Probe status for hk-1' })
+  status.focus()
+  expect(await screen.findByText(/Reason: Timed out/)).toBeVisible()
+  expect(screen.queryByText(/Reason: timeout/)).not.toBeInTheDocument()
+})
+
 test('batch test walks the nodes one by one and keeps per-row reasons', async () => {
   const user = userEvent.setup()
   mockCatalog([node(), { ...node(), id: '14', source_key: 'jp-1', name: 'jp-1' }])

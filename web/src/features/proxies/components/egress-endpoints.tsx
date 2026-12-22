@@ -465,7 +465,9 @@ function ProbeStatusCell(props: { endpoint: EgressEndpoint }) {
   const lastChecked = egressLastChecked(endpoint)
   const tooltip = [
     endpoint.failure_reason
-      ? t('Reason: {{reason}}', { reason: endpoint.failure_reason })
+      ? t('Reason: {{reason}}', {
+          reason: egressFailureText(endpoint, t),
+        })
       : undefined,
     endpoint.failure_detail
       ? t('Detail: {{detail}}', { detail: endpoint.failure_detail })
@@ -558,15 +560,26 @@ function DomainCell(props: {
 }) {
   const { t } = useTranslation()
   const session = useProxySession()
-  const current = clusterEndpointDomain(props.endpoint)
+  // Once a save succeeds the API answer is shown right away; the next catalog
+  // refresh replaces it with the server's relay_url.
+  const [savedDomain, setSavedDomain] = useState<string | null>(null)
+  const current = savedDomain ?? clusterEndpointDomain(props.endpoint)
   const [value, setValue] = useState(current)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const startValue = useRef(current)
   const previousEndpointId = useRef(props.endpoint.id)
+  const previousRelayUrl = useRef(props.endpoint.relay_url)
   if (previousEndpointId.current !== props.endpoint.id) {
     previousEndpointId.current = props.endpoint.id
+    previousRelayUrl.current = props.endpoint.relay_url
     startValue.current = current
+    setSavedDomain(null)
+  } else if (previousRelayUrl.current !== props.endpoint.relay_url) {
+    // The catalog caught up with the save; drop the local override so later
+    // server-side changes are shown again.
+    previousRelayUrl.current = props.endpoint.relay_url
+    if (savedDomain !== null) setSavedDomain(null)
   }
 
   const startEdit = () => {
@@ -602,6 +615,7 @@ function DomainCell(props: {
           request.signal
         )
         if (!session.isCurrent()) return
+        setSavedDomain(checked.domain)
         props.onEditingChange(false)
         props.onSaved(checked.domain)
       } finally {

@@ -398,7 +398,26 @@ function testFailureReason(
     )
   }
   if (result.unavailable_reason) {
-    return t(result.unavailable_reason)
+    return egressFailureText(
+      {
+        id: '',
+        kind: 'cluster_node',
+        source_key: '',
+        name: '',
+        group_ids: [],
+        enabled: true,
+        online: false,
+        eligible: false,
+        unavailable_reason: result.unavailable_reason,
+        relay_url: '',
+        exit_ip: null,
+        region: null,
+        latency_ms: result.latency_ms,
+        checked_at: result.checked_at,
+        bound_channel_count: 0,
+      },
+      t as never
+    )
   }
   return t('Probe failed')
 }
@@ -466,6 +485,14 @@ export function EgressGroupsPanel(props: {
             const endpoint = endpointsById.get(id)
             return endpoint !== undefined && !egressProbeFailed(endpoint)
           }).length
+          // The API reports the available count at load time; a live probe
+          // refresh can move it, so the row follows the loaded members and
+          // only falls back to the reported count when they are unknown.
+          const eligibleCount = group.endpoint_ids.some((id) =>
+            endpointsById.has(id)
+          )
+            ? onlineCount
+            : group.eligible_count
           return (
             <article
               key={group.id}
@@ -533,6 +560,20 @@ export function EgressGroupsPanel(props: {
                   </dd>
                 </div>
               </dl>
+              <p className='text-muted-foreground flex flex-wrap gap-x-1 text-xs'>
+                <span>
+                  {t('{{eligible}} / {{total}} nodes available', {
+                    eligible: formatNumber(eligibleCount, locale),
+                    total: formatNumber(group.endpoint_ids.length, locale),
+                  })}
+                </span>
+                <span aria-hidden='true'>·</span>
+                <span>
+                  {t('{{count}} channels bound', {
+                    count: formatNumber(group.bound_channel_count, locale),
+                  })}
+                </span>
+              </p>
               <div className='flex flex-wrap items-center gap-1'>
                 {group.endpoint_ids.length === 0 ? (
                   <span className='text-muted-foreground text-xs'>-</span>

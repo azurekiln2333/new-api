@@ -53,7 +53,7 @@ export function clusterEndpointDomain(
 ): string {
   if (!endpoint.relay_url) return ''
   try {
-    return new URL(endpoint.relay_url).hostname
+    return new URL(endpoint.relay_url).host
   } catch {
     return ''
   }

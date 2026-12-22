@@ -242,9 +242,14 @@ test('cluster relay domains accept a host and a host with port while still rejec
 })
 
 test('cluster endpoint domain draft comes from the relay host name', () => {
+  // A published port is part of the domain: dropping it would silently
+  // rewrite https://hk-1.example.invalid:8443 on the next save.
   expect(
     clusterEndpointDomain({ relay_url: 'https://hk-1.example.invalid:8443/x' })
-  ).toBe('hk-1.example.invalid')
+  ).toBe('hk-1.example.invalid:8443')
+  expect(clusterEndpointDomain({ relay_url: 'https://hk-1.example.invalid' })).toBe(
+    'hk-1.example.invalid'
+  )
   expect(clusterEndpointDomain({ relay_url: '' })).toBe('')
   expect(clusterEndpointDomain({ relay_url: 'not a url' })).toBe('')
 })

@@ -63,9 +63,9 @@ func TestProxyRelaxedProofActionsRequireBrowserSessionButNoProof(t *testing.T) {
 
 	// Ordinary administrator and missing browser session are still forbidden.
 	for _, test := range []struct {
-		name    string
-		role    int
-		call    func(string, service.AuthIdentity, int) *httptest.ResponseRecorder
+		name string
+		role int
+		call func(string, service.AuthIdentity, int) *httptest.ResponseRecorder
 	}{
 		{
 			name: "admin creates an egress group", role: common.RoleAdminUser,
