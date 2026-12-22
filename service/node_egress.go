@@ -1065,8 +1065,8 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 	if domainMode {
 		info = &SystemInstanceEgressInfo{RelayURL: domainOrigin, Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
 	}
-	if info == nil {
-		info = &SystemInstanceEgressInfo{}
+	if info == nil || (!domainMode && instance.NodeName != common.GetNodeIdentity().Name && info.RelayURL == "") {
+		return NodeEgressProbeObservation{Reason: "missing_relay_url", FailureReason: "missing_relay_url", State: NodeEgressProbeStateUnknown}
 	}
 	checkedAt := common.GetTimestamp()
 	result.CheckedAt = &checkedAt

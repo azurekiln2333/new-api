@@ -174,6 +174,42 @@ func TestProxyEgressLocalProbeMemoryMultiInstanceNoRedis(t *testing.T) {
 	assertProxyEgressManualMatchesList(t, fixture.identity, fixture.endpointID)
 }
 
+// TestProxyEgressRemoteWithoutRelayAddressKeepsMissingRelayUrl proves a remote
+// node with neither a domain nor a relay URL reports missing_relay_url in both
+// the manual test and the reason, while the list keeps its unknown state
+// instead of recording a failed observation.
+func TestProxyEgressRemoteWithoutRelayAddressKeepsMissingRelayUrl(t *testing.T) {
+	_, identity, _ := setupAdminUserTest(t)
+	prepareProxyEgressHandlerTest(t)
+	previousRDB, previousEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = nil, false
+	service.ClearNodeEgressProbeMemoryForTest()
+	t.Cleanup(func() {
+		common.RDB, common.RedisEnabled = previousRDB, previousEnabled
+		service.ClearNodeEgressProbeMemoryForTest()
+	})
+
+	now := common.GetTimestamp()
+	remoteName := "egress-probe-no-address"
+	remote := &model.SystemInstance{NodeName: remoteName, StartedAt: 1700000001, LastSeenAt: now}
+	require.NoError(t, model.DB.Create(remote).Error)
+	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, remoteName)
+	require.NoError(t, err)
+	endpointID := fmt.Sprint(endpoint.Id)
+
+	manual := testProxyEgressEndpoint(t, identity, endpointID)
+	assert.Equal(t, false, manual["eligible"])
+	assert.Equal(t, "missing_relay_url", manual["unavailable_reason"])
+	assert.Equal(t, "missing_relay_url", manual["failure_reason"])
+	assert.Equal(t, "unknown", manual["probe_state"])
+	assert.Nil(t, manual["last_checked_at"])
+
+	listed := getProxyEgressProbeItem(t, identity, endpointID)
+	assert.Equal(t, service.NodeEgressProbeStateUnknown, listed.ProbeState)
+	assert.Empty(t, listed.FailureReason)
+	assert.Nil(t, listed.LastCheckedAt)
+}
+
 // TestProxyEgressProbeStatesVisibleInList proves the list no longer overwrites
 // a recorded failed or syncing observation with unknown. The manual test returns
 // this round's real result, so it agrees on a single failure and on recovery;
