@@ -24,11 +24,11 @@ type channelEgressCoverageRow struct {
 
 var channelEgressCoverageMatrix = []channelEgressCoverageRow{
 	{"single channel test", "controller/channel-test.go testChannelAttempt", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", ""},
-	{"batch channel test", "controller/channel-test.go TestChannels", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", ""},
-	{"scheduled channel test", "controller/channel-test.go scheduled run", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", ""},
-	{"per-key channel test", "controller/channel-test.go pinned key", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", ""},
-	{"per-model channel test", "controller/channel-test.go all models", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", ""},
-	{"streaming channel test", "controller/channel-test.go stream attempt", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", ""},
+	{"batch channel test", "controller/channel-test.go TestChannels", "unified entry", "bound node or refused", "TestChannelDiagnosticBoundChannelFailsClosed", ""},
+	{"scheduled channel test", "controller/channel-test.go scheduled run", "unified entry", "code wired", "", "not tested: no two-instance assertion for the scheduled trigger"},
+	{"per-key channel test", "controller/channel-test.go pinned key", "unified entry", "code wired", "", "not tested: no two-instance assertion for a pinned key attempt"},
+	{"per-model channel test", "controller/channel-test.go all models", "unified entry", "code wired", "", "not tested: no two-instance assertion for an all-model attempt"},
+	{"streaming channel test", "controller/channel-test.go stream attempt", "unified entry", "bound node or refused", "TestChannelDiagnosticBoundChannelFailsClosed", ""},
 	{"disabled channel test", "controller/channel-test.go IsChannelTest", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", ""},
 	{"draft channel test", "ChannelEgressClient channelID <= 0", "unified entry", "refused", "TestChannelEgressBoundNodeOfflineFailsWithoutDirectDial", ""},
 	{"playground relay", "controller/playground.go Playground", "unified entry", "bound node or refused", "TestPlaygroundRefusesBoundChannelWithoutEgressPath", ""},
