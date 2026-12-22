@@ -1,0 +1,283 @@
+package model
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+// cpaUsageTestStore opens the engine selected by TEST_TASK_DB_DIALECT with the
+// same chooseDB path production uses, so AutoMigrate runs on the real dialect.
+func cpaUsageTestStore(t *testing.T) *gorm.DB {
+	t.Helper()
+	dialect := os.Getenv("TEST_TASK_DB_DIALECT")
+	if dialect == "" {
+		dialect = "sqlite"
+	}
+	t.Setenv("CRYPTO_SECRET", "synthetic-cpa-usage-snapshot-key")
+	var driver gorm.Dialector
+	switch dialect {
+	case "sqlite":
+		previousPath := common.SQLitePath
+		common.SQLitePath = filepath.Join(t.TempDir(), "cpa-usage.db") + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)"
+		t.Cleanup(func() { common.SQLitePath = previousPath })
+		driver = sqlite.Open(common.SQLitePath)
+	case "mysql":
+		dsn := os.Getenv("TEST_MYSQL_DSN")
+		require.NotEmpty(t, dsn, "the selected real database is required")
+		driver = mysql.Open(dsn)
+	case "postgres":
+		dsn := os.Getenv("TEST_POSTGRES_DSN")
+		require.NotEmpty(t, dsn, "the selected real database is required")
+		driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+	default:
+		t.Fatalf("unsupported test dialect %q", dialect)
+	}
+	database, err := gorm.Open(driver, &gorm.Config{Logger: logger.Discard})
+	require.NoError(t, err)
+	connection, err := database.DB()
+	require.NoError(t, err)
+	connection.SetMaxOpenConns(2)
+	previousDB, previousType := DB, common.MainDatabaseType()
+	DB = database
+	common.SetMainDatabaseType(common.DatabaseType(dialect))
+	t.Cleanup(func() {
+		DB = previousDB
+		common.SetMainDatabaseType(previousType)
+		assert.NoError(t, connection.Close())
+	})
+	all := []any{&Account{}, &Proxy{}, &CPASource{}, &CPACredentialUsageSnapshot{}}
+	require.NoError(t, database.Migrator().DropTable(all...))
+	t.Cleanup(func() {
+		assert.NoError(t, database.Migrator().DropTable(all...))
+	})
+	return database
+}
+
+func TestCPAUsageSnapshotDatabaseMatrix(t *testing.T) {
+	database := cpaUsageTestStore(t)
+	recorder := &migrationSQLRecorder{}
+	migrator := database.Session(&gorm.Session{Logger: recorder})
+	require.NoError(t, migrator.AutoMigrate(&CPASource{}, &CPACredentialUsageSnapshot{}))
+	assert.True(t, database.Migrator().HasIndex(&CPACredentialUsageSnapshot{}, "idx_cpa_credential_usage_identity"))
+	recorder.reset()
+	require.NoError(t, migrator.AutoMigrate(&CPASource{}, &CPACredentialUsageSnapshot{}))
+	assert.Empty(t, recorder.schemaMutations(), "repeat migration performs no DDL")
+
+	now := time.Now().Unix()
+	source := CPASource{Name: "source", BaseURL: "https://cpa.example.test", Enabled: true, Revision: "rev-1", CreatedTime: now, UpdatedTime: now}
+	require.NoError(t, database.Create(&source).Error)
+	other := CPASource{Name: "other", BaseURL: "https://cpa2.example.test", Enabled: true, Revision: "rev-1", CreatedTime: now, UpdatedTime: now}
+	require.NoError(t, database.Create(&other).Error)
+
+	ctx := context.Background()
+	usage := `{"quota_buckets":[{"id":"five-hour","kind":"rolling_percent","unit":"percent","state":"known","utilization":12.5}]}`
+
+	written, err := SaveCPAUsageSnapshot(ctx, database, CPAUsageSnapshotWrite{
+		SourceID: source.Id, AuthIndex: "index-a", Provider: "kimi", Revision: "rev-1", UsageJSON: usage, FetchedAt: 1000,
+	})
+	require.NoError(t, err)
+	require.True(t, written)
+
+	stored, err := GetCPAUsageSnapshots(ctx, database, source.Id, "rev-1")
+	require.NoError(t, err)
+	require.NotNil(t, stored["index-a"])
+	assert.Equal(t, usage, stored["index-a"].UsageJSON)
+	assert.Equal(t, int64(1000), stored["index-a"].FetchedAt)
+	assert.Empty(t, stored["index-a"].ErrorCode)
+
+	// A failure records only the error; the last successful usage survives.
+	written, err = SaveCPAUsageSnapshot(ctx, database, CPAUsageSnapshotWrite{
+		SourceID: source.Id, AuthIndex: "index-a", Provider: "kimi", Revision: "rev-1", ErrorCode: "rate_limit", ErrorAt: 2000,
+	})
+	require.NoError(t, err)
+	require.True(t, written)
+	stored, err = GetCPAUsageSnapshots(ctx, database, source.Id, "rev-1")
+	require.NoError(t, err)
+	assert.Equal(t, usage, stored["index-a"].UsageJSON)
+	assert.Equal(t, int64(1000), stored["index-a"].FetchedAt)
+	assert.Equal(t, "rate_limit", stored["index-a"].ErrorCode)
+	assert.Equal(t, int64(2000), stored["index-a"].ErrorAt)
+
+	updated := `{"quota_buckets":[{"id":"weekly","kind":"rolling_percent","unit":"percent","state":"known","utilization":40}]}`
+	written, err = SaveCPAUsageSnapshot(ctx, database, CPAUsageSnapshotWrite{
+		SourceID: source.Id, AuthIndex: "index-a", Provider: "kimi", Revision: "rev-1", UsageJSON: updated, FetchedAt: 3000,
+	})
+	require.NoError(t, err)
+	require.True(t, written)
+	stored, err = GetCPAUsageSnapshots(ctx, database, source.Id, "rev-1")
+	require.NoError(t, err)
+	assert.Equal(t, updated, stored["index-a"].UsageJSON)
+	assert.Equal(t, int64(3000), stored["index-a"].FetchedAt)
+	assert.Empty(t, stored["index-a"].ErrorCode)
+	assert.Zero(t, stored["index-a"].ErrorAt)
+
+	// A superseded revision can no longer write.
+	written, err = SaveCPAUsageSnapshot(ctx, database, CPAUsageSnapshotWrite{
+		SourceID: source.Id, AuthIndex: "index-a", Provider: "kimi", Revision: "rev-0", UsageJSON: `{"stale":true}`, FetchedAt: 4000,
+	})
+	require.NoError(t, err)
+	assert.False(t, written)
+	stored, err = GetCPAUsageSnapshots(ctx, database, source.Id, "rev-1")
+	require.NoError(t, err)
+	assert.Equal(t, updated, stored["index-a"].UsageJSON, "stale revision must not overwrite")
+
+	// A settings/source revision bump supersedes every older snapshot.
+	require.NoError(t, database.Model(&CPASource{}).Where("id = ?", source.Id).Update("revision", "rev-2").Error)
+	written, err = SaveCPAUsageSnapshot(ctx, database, CPAUsageSnapshotWrite{
+		SourceID: source.Id, AuthIndex: "index-a", Provider: "kimi", Revision: "rev-2", UsageJSON: updated, FetchedAt: 5000,
+	})
+	require.NoError(t, err)
+	require.True(t, written)
+	stored, err = GetCPAUsageSnapshots(ctx, database, source.Id, "rev-2")
+	require.NoError(t, err)
+	assert.Equal(t, int64(5000), stored["index-a"].FetchedAt)
+	old, err := GetCPAUsageSnapshots(ctx, database, source.Id, "rev-1")
+	require.NoError(t, err)
+	assert.Empty(t, old, "snapshots from a superseded revision are not served")
+
+	written, err = SaveCPAUsageSnapshot(ctx, database, CPAUsageSnapshotWrite{
+		SourceID: source.Id, AuthIndex: "index-a", Provider: "kimi", Revision: "rev-1", UsageJSON: `{"late":true}`, FetchedAt: 6000,
+	})
+	require.NoError(t, err)
+	assert.False(t, written)
+
+	// One auth index can appear under multiple sources with independent rows.
+	written, err = SaveCPAUsageSnapshot(ctx, database, CPAUsageSnapshotWrite{
+		SourceID: other.Id, AuthIndex: "index-a", Provider: "kimi", Revision: "rev-1", UsageJSON: usage, FetchedAt: 7000,
+	})
+	require.NoError(t, err)
+	require.True(t, written)
+	otherStored, err := GetCPAUsageSnapshots(ctx, database, other.Id, "rev-1")
+	require.NoError(t, err)
+	require.Len(t, otherStored, 1)
+
+	require.NoError(t, DeleteCPAUsageSnapshotsForSourceTx(database, source.Id))
+	var remaining int64
+	require.NoError(t, database.Model(&CPACredentialUsageSnapshot{}).Where("source_id = ?", source.Id).Count(&remaining).Error)
+	assert.Zero(t, remaining)
+	otherStored, err = GetCPAUsageSnapshots(ctx, database, other.Id, "rev-1")
+	require.NoError(t, err)
+	assert.Len(t, otherStored, 1, "deleting one source must not touch another source's snapshots")
+
+	duplicate := CPACredentialUsageSnapshot{SourceID: other.Id, AuthIndex: "index-a", AuthIndexHash: CPAUsageAuthIndexHash("index-a")}
+	assert.Error(t, database.Create(&duplicate).Error, "identity is unique per source")
+}
+
+func TestCPAUsageSnapshotRefreshQueue(t *testing.T) {
+	database := cpaUsageTestStore(t)
+	require.NoError(t, database.AutoMigrate(&CPASource{}, &CPACredentialUsageSnapshot{}))
+
+	now := time.Now().Unix()
+	source := CPASource{Name: "source", BaseURL: "https://cpa.example.test", Enabled: true, Revision: "rev-1", CreatedTime: now, UpdatedTime: now}
+	require.NoError(t, database.Create(&source).Error)
+	ctx := context.Background()
+
+	for _, row := range []struct {
+		authIndex string
+		fetchedAt int64
+		errorAt   int64
+	}{
+		{"fresh", now, 0},
+		{"stale", now - 3600, 0},
+		{"errored", 0, now - 60},
+	} {
+		require.NoError(t, database.Create(&CPACredentialUsageSnapshot{
+			SourceID: source.Id, AuthIndex: row.authIndex, AuthIndexHash: CPAUsageAuthIndexHash(row.authIndex),
+			SourceRevision: "rev-1", Provider: "kimi", UsageJSON: `{"ok":true}`, FetchedAt: row.fetchedAt, ErrorAt: row.errorAt, UpdatedAt: now,
+		}).Error)
+	}
+	// A row written under an older source revision is not served and is queued
+	// for a fresh fetch even when its timestamps look fresh.
+	require.NoError(t, database.Create(&CPACredentialUsageSnapshot{
+		SourceID: source.Id, AuthIndex: "superseded", AuthIndexHash: CPAUsageAuthIndexHash("superseded"),
+		SourceRevision: "rev-0", Provider: "kimi", UsageJSON: `{"stale":true}`, FetchedAt: now, UpdatedAt: now,
+	}).Error)
+
+	candidates, err := ListCPAUsageRefreshCandidates(ctx, database, now-1800, 10)
+	require.NoError(t, err)
+	indexes := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		indexes = append(indexes, candidate.AuthIndex)
+	}
+	assert.ElementsMatch(t, []string{"stale", "errored", "superseded"}, indexes)
+	stored, err := GetCPAUsageSnapshots(ctx, database, source.Id, "rev-1")
+	require.NoError(t, err)
+	assert.NotContains(t, stored, "superseded")
+	for _, candidate := range candidates {
+		assert.Equal(t, source.Id, candidate.SourceID)
+		assert.Equal(t, "rev-1", candidate.Revision)
+	}
+}
+
+func TestCPAUsageAuthIndexHash(t *testing.T) {
+	digest := CPAUsageAuthIndexHash("index-a")
+	assert.Len(t, digest, 64)
+	assert.Equal(t, digest, CPAUsageAuthIndexHash("index-a"))
+	assert.NotEqual(t, digest, CPAUsageAuthIndexHash("INDEX-A"), "identity hashes exact bytes")
+}
+
+func TestBatchUpdateAccounts(t *testing.T) {
+	database := cpaUsageTestStore(t)
+	require.NoError(t, database.AutoMigrate(&Account{}, &Proxy{}))
+
+	now := time.Now().Unix()
+	account := Account{Name: "one", Platform: "anthropic", Type: "oauth", Status: "active", Concurrency: 3, Priority: 50, Weight: 1,
+		RateMultiplier: 1, CreatedTime: now, UpdatedTime: now, Extra: "{}"}
+	require.NoError(t, database.Create(&account).Error)
+	proxy := Proxy{Name: "proxy", Protocol: "http", Host: "127.0.0.1", Port: 8080, Status: "active"}
+	require.NoError(t, database.Create(&proxy).Error)
+
+	status, priority, weight, concurrency, rate, proxyID := "disabled", 7, uint(5), 9, 0.5, proxy.Id
+	results, err := BatchUpdateAccounts(context.Background(), []int{account.Id, 99999}, AccountPatch{
+		Status: &status, Priority: &priority, Weight: &weight, Concurrency: &concurrency, RateMultiplier: &rate, ProxyID: &proxyID,
+	})
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+	assert.True(t, results[0].Success)
+	assert.False(t, results[1].Success)
+	assert.Equal(t, 99999, results[1].ID)
+
+	var stored Account
+	require.NoError(t, database.First(&stored, account.Id).Error)
+	assert.Equal(t, "disabled", stored.Status)
+	assert.Equal(t, 7, stored.Priority)
+	assert.Equal(t, uint(5), stored.Weight)
+	assert.Equal(t, 9, stored.Concurrency)
+	assert.Equal(t, 0.5, stored.RateMultiplier)
+	require.NotNil(t, stored.ProxyId)
+	assert.Equal(t, proxy.Id, *stored.ProxyId)
+	assert.Equal(t, "one", stored.Name, "fields outside the patch are untouched")
+
+	invalid, badWeight := "active", uint(MaxAccountWeight+1)
+	results, err = BatchUpdateAccounts(context.Background(), []int{account.Id}, AccountPatch{Status: &invalid, Weight: &badWeight})
+	require.Error(t, err)
+	assert.Nil(t, results, "an invalid patch fails before touching any account")
+
+	zero := 0
+	results, err = BatchUpdateAccounts(context.Background(), []int{account.Id}, AccountPatch{ProxyID: &zero})
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.True(t, results[0].Success)
+	require.NoError(t, database.First(&stored, account.Id).Error)
+	assert.Nil(t, stored.ProxyId, "proxy_id 0 unbinds like the single-edit API")
+
+	results, err = BatchUpdateAccounts(context.Background(), []int{99999, account.Id}, AccountPatch{Status: &invalid})
+	require.NoError(t, err)
+	require.Len(t, results, 2)
+	assert.False(t, results[0].Success)
+	assert.True(t, results[1].Success)
+	require.NoError(t, database.First(&stored, account.Id).Error)
+	assert.Equal(t, "active", stored.Status)
+}

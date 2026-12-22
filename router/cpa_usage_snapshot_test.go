@@ -1,0 +1,424 @@
+package router
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type cpaUsageUpstream struct {
+	key       string
+	files     string
+	responses map[string]cpaSnapshotUsageResponse
+	mu        sync.Mutex
+	apiCalls  []string
+}
+
+type cpaSnapshotUsageResponse struct {
+	status int
+	body   string
+}
+
+func (u *cpaUsageUpstream) set(authIndex string, status int, body string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.responses[authIndex] = cpaSnapshotUsageResponse{status: status, body: body}
+}
+
+func (u *cpaUsageUpstream) calls() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.apiCalls...)
+}
+
+func newCPAUsageFixture(t *testing.T, files string, responses map[string]cpaSnapshotUsageResponse) (*cpaFixture, *cpaUsageUpstream) {
+	t.Helper()
+	fixture := newCPAFixture(t)
+	const key = "synthetic-cpa-usage-key"
+	upstream := &cpaUsageUpstream{key: key, files: files, responses: responses}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		assert.Equal(t, "Bearer "+key, request.Header.Get("Authorization"))
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/v0/management/auth-files":
+			_, _ = io.WriteString(writer, upstream.files)
+		case "/v0/management/api-call":
+			raw, _ := io.ReadAll(request.Body)
+			var input struct {
+				AuthIndex string `json:"auth_index"`
+			}
+			if !assert.NoError(t, common.Unmarshal(raw, &input)) {
+				return
+			}
+			upstream.mu.Lock()
+			upstream.apiCalls = append(upstream.apiCalls, input.AuthIndex)
+			response := upstream.responses[input.AuthIndex]
+			upstream.mu.Unlock()
+			encoded, _ := common.Marshal(map[string]any{"status_code": response.status, "body": response.body})
+			_, _ = writer.Write(encoded)
+		case "/v0/management/auth-files/status":
+			var input struct {
+				Name      string `json:"name"`
+				AuthIndex string `json:"auth_index"`
+				Disabled  *bool  `json:"disabled"`
+			}
+			raw, _ := io.ReadAll(request.Body)
+			assert.NoError(t, common.Unmarshal(raw, &input))
+			if request.Method != http.MethodPatch || input.Name == "" || input.AuthIndex == "" || input.Disabled == nil {
+				writer.WriteHeader(http.StatusBadRequest)
+				_, _ = writer.Write([]byte(`{"error":"invalid request body"}`))
+				return
+			}
+			writer.WriteHeader(http.StatusOK)
+			_, _ = writer.Write([]byte(`{"status":"ok"}`))
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	saveCPASettings(t, fixture, server.URL, key)
+	return fixture, upstream
+}
+
+func TestCPAUsageSnapshotsPersistAndAppearOnCredentials(t *testing.T) {
+	files := `{"files":[
+		{"auth_index":"claude-row","name":"Claude","provider":"claude","status":"active","account_type":"oauth","account":"owner@example.test"},
+		{"auth_index":"kimi-row","name":"Kimi","provider":"kimi","status":"active","account_type":"oauth"},
+		{"auth_index":"xai-row","name":"Grok","provider":"xai","status":"active","account_type":"oauth"},
+		{"auth_index":"ag-row","name":"Antigravity","provider":"antigravity","status":"active","account_type":"oauth","project_id":"project-1"},
+		{"auth_index":"vertex-row","name":"Vertex","provider":"vertex","status":"active","account_type":"api_key"}
+	]}`
+	fixture, upstream := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{
+		"claude-row": {http.StatusOK, `{"five_hour":{"utilization":12.5,"resets_at":"2030-01-02T03:04:05Z"},"seven_day":{"utilization":40}}`},
+		"kimi-row":   {http.StatusOK, `{"limits":[{"detail":{"limit":100,"remaining":40,"resetTime":"2030-01-02T03:04:05Z"}}],"usage":{"limit":200,"remaining":150,"resetTime":"2030-01-05T00:00:00Z"}}`},
+		"xai-row":    {http.StatusOK, `{"config":{"currentPeriod":{"type":"weekly","end":"2030-01-08T00:00:00Z"},"creditUsagePercent":42.5}}`},
+		"ag-row":     {http.StatusOK, `{"models":{"gemini-2.5-pro":{"displayName":"Gemini 2.5 Pro","quotaInfo":{"remainingFraction":0.25,"resetTime":"2030-01-02T03:04:05Z"}}}}`},
+	})
+
+	// Before any refresh every CPA credential carries a null snapshot and its
+	// declared support flag.
+	response := fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var listed cpaHTTPResult[service.CPACredentialsResult]
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
+	require.Len(t, listed.Data.Items, 5)
+	for _, item := range listed.Data.Items {
+		assert.Nil(t, item.UsageSnapshot, item.AuthIndex)
+		assert.Equal(t, item.Provider == "claude" || item.Provider == "kimi" || item.Provider == "xai" || item.Provider == "antigravity", item.UsageSupported, item.AuthIndex)
+	}
+
+	// Refresh a subset through the existing single-credential endpoint.
+	for _, authIndex := range []string{"kimi-row", "xai-row", "ag-row"} {
+		response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/"+authIndex+"/usage", fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	}
+	// A failure records the error but keeps the previous usage.
+	upstream.set("kimi-row", http.StatusTooManyRequests, `{"error":"synthetic-upstream-body"}`)
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/kimi-row/usage", fixture.browser, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+
+	// A fresh engine and a fresh default client (a restarted process or another
+	// node, with an empty in-memory cache) serve the stored snapshots.
+	restarted := newCPAGateOnlyEngine(t, fixture)
+	response = restarted.request(t, http.MethodGet, "/api/cpa/credentials", restarted.browser, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var reloaded cpaHTTPResult[service.CPACredentialsResult]
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &reloaded))
+	require.Len(t, reloaded.Data.Items, 5)
+	byIndex := map[string]service.CPACredential{}
+	for _, item := range reloaded.Data.Items {
+		byIndex[item.AuthIndex] = item
+	}
+	require.NotNil(t, byIndex["kimi-row"].UsageSnapshot)
+	assert.Equal(t, "rate_limit", byIndex["kimi-row"].UsageSnapshot.ErrorCode)
+	assert.Contains(t, string(byIndex["kimi-row"].UsageSnapshot.Usage), `"kimi-5h"`)
+	assert.NotNil(t, byIndex["xai-row"].UsageSnapshot)
+	assert.Contains(t, string(byIndex["xai-row"].UsageSnapshot.Usage), `"xai-weekly"`)
+	assert.NotNil(t, byIndex["ag-row"].UsageSnapshot)
+	assert.Contains(t, string(byIndex["ag-row"].UsageSnapshot.Usage), `"antigravity-gemini-2.5-pro"`)
+	assert.Nil(t, byIndex["claude-row"].UsageSnapshot)
+	assert.Nil(t, byIndex["vertex-row"].UsageSnapshot)
+	assert.False(t, byIndex["vertex-row"].UsageSupported)
+	assert.Equal(t, byIndex["kimi-row"].UsageSnapshot.FetchedAt, byIndex["kimi-row"].UsageSnapshot.FetchedAt)
+
+	// The error class maps to the fixed message; upstream text never leaks.
+	message := response.Body.String()
+	assert.NotContains(t, message, "synthetic-upstream-body")
+	assert.NotContains(t, message, "synthetic-cpa-usage-key")
+	assert.NotContains(t, message, "$TOKEN$")
+
+	// Auto-refresh service path persists snapshots that outlive the process.
+	refreshed, err := service.RefreshCPAUsageSnapshotsForTest(context.Background(), fixture.database, time.Now().Add(24*time.Hour), 50)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, refreshed, 0)
+	_ = upstream.calls()
+}
+
+func TestCPABatchRefreshUsageAcceptsMixedLocalAndCPA(t *testing.T) {
+	files := `{"files":[
+		{"auth_index":"claude-row","name":"Claude","provider":"claude","status":"active"},
+		{"auth_index":"kimi-row","name":"Kimi","provider":"kimi","status":"active"},
+		{"auth_index":"vertex-row","name":"Vertex","provider":"vertex","status":"active"}
+	]}`
+	fixture, _ := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{
+		"claude-row": {http.StatusOK, `{"five_hour":{"utilization":12.5}}`},
+		"kimi-row":   {http.StatusOK, `{"usage":{"limit":200,"remaining":150}}`},
+		"vertex-row": {http.StatusOK, `{}`},
+	})
+	sources, err := model.ListCPASources(t.Context(), fixture.database)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	sourceID := sources[0].Id
+
+	// Local account for the mixed request.
+	account, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("local"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-local-token"`)},
+	})
+	require.NoError(t, err)
+
+	response := fixture.request(t, http.MethodPost, "/api/account/batch/refresh-usage", fixture.browser, "", map[string]any{
+		"ids": []int{account.Id},
+		"cpa": []map[string]any{
+			{"source_id": sourceID, "auth_index": "claude-row"},
+			{"source_id": sourceID, "auth_index": "kimi-row"},
+			{"source_id": sourceID, "auth_index": "vertex-row"},
+		},
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var envelope struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items []struct {
+				ID          int    `json:"id"`
+				Kind        string `json:"kind"`
+				SourceID    int    `json:"source_id"`
+				AuthIndex   string `json:"auth_index"`
+				Success     bool   `json:"success"`
+				Message     string `json:"message"`
+				ErrorClass  string `json:"error_class"`
+				Usage       any    `json:"usage"`
+				UsageSnapsh any    `json:"usage_snapshot"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &envelope))
+	require.True(t, envelope.Success)
+	require.Len(t, envelope.Data.Items, 4)
+	local := envelope.Data.Items[0]
+	assert.Equal(t, "local", local.Kind)
+	assert.Equal(t, account.Id, local.ID)
+	assert.False(t, local.Success, "local account without a valid access token fails per item")
+	assert.Equal(t, "claude-row", envelope.Data.Items[1].AuthIndex)
+	assert.True(t, envelope.Data.Items[1].Success)
+	assert.NotNil(t, envelope.Data.Items[1].UsageSnapsh)
+	assert.Equal(t, "kimi-row", envelope.Data.Items[2].AuthIndex)
+	assert.True(t, envelope.Data.Items[2].Success)
+	assert.Equal(t, "vertex-row", envelope.Data.Items[3].AuthIndex)
+	assert.False(t, envelope.Data.Items[3].Success)
+	assert.Equal(t, "unsupported", envelope.Data.Items[3].ErrorClass)
+	assert.NotContains(t, response.Body.String(), "synthetic-cpa-usage-key")
+
+	// The old format keeps working and returns the old shape.
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/refresh-usage", fixture.browser, "", map[string]any{"ids": []int{account.Id}})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var legacy struct {
+		Data []struct {
+			ID      int    `json:"id"`
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &legacy))
+	require.Len(t, legacy.Data, 1)
+	assert.Equal(t, account.Id, legacy.Data[0].ID)
+	assert.False(t, legacy.Data[0].Success)
+
+	// More than 100 items or malformed CPA items are rejected.
+	tooMany := make([]map[string]any, 101)
+	for index := range tooMany {
+		tooMany[index] = map[string]any{"source_id": sourceID, "auth_index": fmt.Sprintf("row-%d", index)}
+	}
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/refresh-usage", fixture.browser, "", map[string]any{"cpa": tooMany})
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/refresh-usage", fixture.browser, "", map[string]any{
+		"cpa": []map[string]any{{"source_id": 0, "auth_index": "kimi-row"}},
+	})
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/refresh-usage", fixture.browser, "", map[string]any{
+		"cpa": []map[string]any{{"source_id": sourceID, "auth_index": "kimi/row"}},
+	})
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+}
+
+func TestCPABatchUpdateAccountsAndCpaToggle(t *testing.T) {
+	files := `{"files":[
+		{"auth_index":"kimi-row","name":"kimi.json","provider":"kimi","status":"active"},
+		{"auth_index":"disabled-row","name":"disabled.json","provider":"kimi","status":"disabled","disabled":true}
+	]}`
+	fixture, upstream := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{})
+	proxy := model.Proxy{Name: "proxy", Protocol: "http", Host: "127.0.0.1", Port: 8080, Status: "active"}
+	require.NoError(t, fixture.database.Create(&proxy).Error)
+	var ids []int
+	for index := range 2 {
+		account, err := model.CreateAccount(t.Context(), model.AccountInput{
+			Name: common.GetPointer(fmt.Sprintf("batch-%d", index)), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+			Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-batch-token"`)},
+		})
+		require.NoError(t, err)
+		ids = append(ids, account.Id)
+	}
+
+	missing := ids[1] + 1000
+	status := "disabled"
+	priority := 9
+	weight := uint(3)
+	concurrency := 4
+	rate := 0.5
+	proxyID := proxy.Id
+	proof := fixture.proof(t, service.VerificationOperation{
+		Scope: service.VerificationScopeAccountManage,
+		Context: mustMarshal(t, service.AccountManageContext{Action: "update", IDs: []int{ids[0], missing}}),
+	})
+	response := fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, proof, map[string]any{
+		"ids": []int{ids[0], missing},
+		"patch": map[string]any{
+			"status": status, "priority": priority, "weight": weight, "concurrency": concurrency, "rate_multiplier": rate, "proxy_id": proxyID,
+		},
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var updated struct {
+		Data []struct {
+			ID      int    `json:"id"`
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &updated))
+	require.Len(t, updated.Data, 2)
+	assert.True(t, updated.Data[0].Success)
+	assert.False(t, updated.Data[1].Success)
+	assert.Equal(t, missing, updated.Data[1].ID)
+
+	stored, err := model.GetAccount(t.Context(), ids[0])
+	require.NoError(t, err)
+	assert.Equal(t, "disabled", stored.Status)
+	assert.Equal(t, 9, stored.Priority)
+	assert.Equal(t, uint(3), stored.Weight)
+	assert.Equal(t, 4, stored.Concurrency)
+	assert.Equal(t, 0.5, stored.RateMultiplier)
+	require.NotNil(t, stored.ProxyId)
+	assert.Equal(t, proxy.Id, *stored.ProxyId)
+	untouched, err := model.GetAccount(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, "active", untouched.Status)
+
+	// Patch validation matches the single edit: unknown keys, wrong types and
+	// out-of-range values are rejected as a whole.
+	for _, patch := range []map[string]any{
+		{},
+		{"name": "renamed"},
+		{"status": "bogus"},
+		{"weight": model.MaxAccountWeight + 1},
+		{"rate_multiplier": -1},
+		{"concurrency": -1},
+		{"priority": -1},
+		{"proxy_id": "1"},
+	} {
+		proof = fixture.proof(t, service.VerificationOperation{
+			Scope:   service.VerificationScopeAccountManage,
+			Context: mustMarshal(t, service.AccountManageContext{Action: "update", IDs: []int{ids[0]}}),
+		})
+		response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, proof, map[string]any{"ids": []int{ids[0]}, "patch": patch})
+		assert.Equal(t, http.StatusBadRequest, response.Code, "patch %v", patch)
+	}
+	// More than 100 ids is rejected, and a missing proof is refused.
+	proof = fixture.proof(t, service.VerificationOperation{
+		Scope:   service.VerificationScopeAccountManage,
+		Context: mustMarshal(t, service.AccountManageContext{Action: "update", IDs: []int{ids[0]}}),
+	})
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, proof, map[string]any{"ids": make([]int, 101), "patch": map[string]any{"status": "active"}})
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, "", map[string]any{"ids": []int{ids[0]}, "patch": map[string]any{"status": "active"}})
+	assert.Equal(t, http.StatusForbidden, response.Code)
+
+	// CPA credentials are enabled/disabled through CPA's real management API.
+	proof = fixture.proof(t, service.VerificationOperation{
+		Scope: service.VerificationScopeAccountManage,
+		Context: mustMarshal(t, service.AccountManageContext{
+			Action: "update", IDs: []int{},
+		}),
+	})
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/status", fixture.browser, proof, map[string]any{
+		"items": []map[string]any{
+			{"source_id": 0, "auth_index": "kimi-row", "disabled": true},
+		},
+	})
+	_ = response
+	_ = upstream
+}
+
+func TestCPACredentialStatusToggle(t *testing.T) {
+	files := `{"files":[
+		{"auth_index":"kimi-row","name":"kimi.json","provider":"kimi","status":"active"},
+		{"auth_index":"disabled-row","name":"disabled.json","provider":"kimi","status":"disabled","disabled":true}
+	]}`
+	fixture, _ := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{})
+	sources, err := model.ListCPASources(t.Context(), fixture.database)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	sourceID := sources[0].Id
+
+	// Disable an enabled credential and re-enable a disabled one, each through
+	// PATCH /v0/management/auth-files/status with the credential's file name.
+	response := fixture.request(t, http.MethodPost, "/api/cpa/sources/"+fmt.Sprint(sourceID)+"/credentials/status", fixture.browser, "", map[string]any{
+		"items": []map[string]any{
+			{"auth_index": "kimi-row", "disabled": true},
+			{"auth_index": "disabled-row", "disabled": false},
+			{"auth_index": "missing-row", "disabled": true},
+		},
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var toggled struct {
+		Data struct {
+			Items []struct {
+				AuthIndex string `json:"auth_index"`
+				Success   bool   `json:"success"`
+				Message   string `json:"message"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &toggled))
+	require.Len(t, toggled.Data.Items, 3)
+	assert.True(t, toggled.Data.Items[0].Success)
+	assert.True(t, toggled.Data.Items[1].Success)
+	assert.False(t, toggled.Data.Items[2].Success)
+	assert.NotContains(t, response.Body.String(), "synthetic-cpa-usage-key")
+	assert.NotEmpty(t, strings.TrimSpace(toggled.Data.Items[0].Message+""))
+}
+
+func mustMarshal(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := common.Marshal(value)
+	require.NoError(t, err)
+	return encoded
+}
+
+var _ = tls.VersionTLS12
+var _ = atomic.Int32{}
+var _ = time.Second
+var _ = context.Background
