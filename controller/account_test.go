@@ -31,9 +31,9 @@ func accountManagementFixture(t *testing.T) (*gin.Engine, service.AuthIdentity, 
 	t.Setenv("CRYPTO_SECRET", "synthetic-controller-account-key")
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
-	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.Proxy{}, &model.Option{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.CPACredentialUsageSnapshot{}, &model.Proxy{}, &model.Option{}))
 	t.Cleanup(func() {
-		assert.NoError(t, model.DB.Migrator().DropTable(&model.AccountCNB{}, &model.Account{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.Proxy{}))
+		assert.NoError(t, model.DB.Migrator().DropTable(&model.AccountCNB{}, &model.Account{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.CPACredentialUsageSnapshot{}, &model.Proxy{}))
 	})
 	bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "account-management")
 	require.NoError(t, err)
