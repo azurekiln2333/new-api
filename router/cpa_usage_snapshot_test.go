@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -303,11 +304,9 @@ func TestCPABatchUpdateAccountsAndCpaToggle(t *testing.T) {
 	concurrency := 4
 	rate := 0.5
 	proxyID := proxy.Id
-	proof := fixture.proof(t, service.VerificationOperation{
-		Scope:   service.VerificationScopeAccountManage,
-		Context: mustMarshal(t, service.AccountManageContext{Action: "update", IDs: []int{ids[0], missing}}),
-	})
-	response := fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, proof, map[string]any{
+	// Contract: batch update requires only the root browser session plus a
+	// durable audit, never a one-time security proof.
+	response := fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, "", map[string]any{
 		"ids": []int{ids[0], missing},
 		"patch": map[string]any{
 			"status": status, "priority": priority, "weight": weight, "concurrency": concurrency, "rate_multiplier": rate, "proxy_id": proxyID,
@@ -326,6 +325,10 @@ func TestCPABatchUpdateAccountsAndCpaToggle(t *testing.T) {
 	assert.True(t, updated.Data[0].Success)
 	assert.False(t, updated.Data[1].Success)
 	assert.Equal(t, missing, updated.Data[1].ID)
+
+	var auditCount int64
+	require.NoError(t, fixture.database.Model(&model.AuditEventOutbox{}).Where("action = ?", "account.authorization").Count(&auditCount).Error)
+	assert.Positive(t, auditCount, "batch update writes the same durable authorization audit as a single edit")
 
 	stored, err := model.GetAccount(t.Context(), ids[0])
 	require.NoError(t, err)
@@ -352,22 +355,21 @@ func TestCPABatchUpdateAccountsAndCpaToggle(t *testing.T) {
 		{"priority": -1},
 		{"proxy_id": "1"},
 	} {
-		proof = fixture.proof(t, service.VerificationOperation{
-			Scope:   service.VerificationScopeAccountManage,
-			Context: mustMarshal(t, service.AccountManageContext{Action: "update", IDs: []int{ids[0]}}),
-		})
-		response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, proof, map[string]any{"ids": []int{ids[0]}, "patch": patch})
+		response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, "", map[string]any{"ids": []int{ids[0]}, "patch": patch})
 		assert.Equal(t, http.StatusBadRequest, response.Code, "patch %v", patch)
 	}
-	// More than 100 ids is rejected, and a missing proof is refused.
-	proof = fixture.proof(t, service.VerificationOperation{
-		Scope:   service.VerificationScopeAccountManage,
-		Context: mustMarshal(t, service.AccountManageContext{Action: "update", IDs: []int{ids[0]}}),
-	})
-	response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, proof, map[string]any{"ids": make([]int, 101), "patch": map[string]any{"status": "active"}})
+	// More than 100 ids is rejected. PAT and anonymous callers stay forbidden.
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, "", map[string]any{"ids": make([]int, 101), "patch": map[string]any{"status": "active"}})
 	assert.Equal(t, http.StatusBadRequest, response.Code)
-	response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, "", map[string]any{"ids": []int{ids[0]}, "patch": map[string]any{"status": "active"}})
+	// A stale or unrelated proof is ignored entirely: the route has no proof
+	// contract to consume.
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, "synthetic-stale-proof", map[string]any{"ids": []int{ids[0]}, "patch": map[string]any{"status": "active"}})
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	rootPAT := createAdminSurfacePAT(t, fixture.root.Id, authz.UpstreamAccountWrite)
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/update", rootPAT, "", map[string]any{"ids": []int{ids[0]}, "patch": map[string]any{"status": "active"}})
 	assert.Equal(t, http.StatusForbidden, response.Code)
+	response = fixture.request(t, http.MethodPost, "/api/account/batch/update", "", "", map[string]any{"ids": []int{ids[0]}, "patch": map[string]any{"status": "active"}})
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
 
 	// CPA credentials are enabled/disabled through CPA's real management API;
 	// TestCPACredentialStatusToggle owns that coverage.

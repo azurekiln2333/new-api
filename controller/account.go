@@ -346,7 +346,7 @@ func BatchUpdateAccounts(c *gin.Context) {
 		accountError(c, model.ErrAccountInvalid)
 		return
 	}
-	if !accountProof(c, "update", ids) {
+	if !accountMutationAudit(c, "update", ids) {
 		return
 	}
 	results, err := model.BatchUpdateAccounts(c.Request.Context(), ids, patch)
