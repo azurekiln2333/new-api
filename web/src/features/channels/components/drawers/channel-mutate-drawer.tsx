@@ -6079,7 +6079,6 @@ export function ChannelMutateDrawer({
               >
                 {taskPollingFields}
                 <ChannelRequestLimits disabled={sensitiveLocked} />
-                {proxyFields}
                 <FormField
                   control={form.control}
                   name='egress_node_mode'
@@ -6107,6 +6106,7 @@ export function ChannelMutateDrawer({
                     />
                   )}
                 />
+                {proxyFields}
                 {httpProtocolFields}
                 {httpShardsFields}
                 {tlsInsecureSkipVerifyFields}
