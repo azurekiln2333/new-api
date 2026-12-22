@@ -36,7 +36,7 @@ import { cn } from '@/lib/utils'
 import { cnbStatusPresentation } from '../cnb-presentation'
 import { resolveAccountStatus } from '../lib/account-status'
 import type { Account, UnifiedAccountRow } from '../types'
-import { formatPlatformLabel, platformIconKey } from './account-platform'
+import { formatPlatformLabel, platformIconKey, canonicalPlatform } from './account-platform'
 import { AccountStatusPill } from './account-status'
 import { AccountUsageMeter } from './account-usage-meter'
 
@@ -188,6 +188,21 @@ export function useAccountsColumns(props: {
       id: 'sort',
       header: t('Sort'),
       enableHiding: false,
+    },
+    // Platform and type are shown as the account icon and subtitle rather than
+    // their own columns, but the toolbar filters still bind to these
+    // filter-only columns.
+    {
+      id: 'platform',
+      header: t('Platform'),
+      enableHiding: false,
+      accessorFn: (row) => canonicalPlatform(row.platform ?? ''),
+    },
+    {
+      id: 'type',
+      header: t('Type'),
+      enableHiding: false,
+      accessorFn: (row) => (row.type ?? '').toLowerCase(),
     },
     {
       id: 'select',

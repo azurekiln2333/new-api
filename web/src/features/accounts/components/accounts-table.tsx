@@ -125,6 +125,8 @@ const REFRESH_BATCH_SIZE = 100
 // Filter-only columns stay hidden; they only bind toolbar faceted filters.
 const hiddenFilterColumns: Record<string, boolean> = {
   group_name: false,
+  platform: false,
+  type: false,
   pinned: false,
   visibility: false,
   sort: false,
