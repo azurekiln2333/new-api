@@ -20,16 +20,22 @@ import {
   Activity,
   Archive,
   Box,
+  CircleAlert,
   ClipboardList,
   CreditCard,
   FileText,
   Fingerprint,
   FlaskConical,
   Gauge,
+  Gift,
+  House,
   Image,
   Key,
+  KeyRound,
   LayoutDashboard,
   ListTodo,
+  LockKeyhole,
+  Logs,
   PlugZap,
   Radio,
   ServerCog,
@@ -37,8 +43,11 @@ import {
   ShieldCheck,
   Ticket,
   User,
+  UserCog,
+  UserPlus,
   Users,
   Wallet,
+  Waypoints,
   Workflow,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -98,7 +107,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           {
             title: t('Overview'),
             url: '/dashboard/overview',
-            icon: Activity,
+            icon: House,
           },
           {
             title: t('Dashboard'),
@@ -117,7 +126,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           },
           {
             title: t('Logs'),
-            icon: FileText,
+            icon: Logs,
             items: [
               {
                 title: t('Usage Logs'),
@@ -129,7 +138,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                     {
                       title: t('Error Monitor'),
                       url: '/usage-logs/errors',
-                      icon: Activity,
+                      icon: CircleAlert,
                     },
                   ]
                 : []),
@@ -174,7 +183,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           {
             title: t('Security & Access'),
             url: '/security',
-            icon: ShieldCheck,
+            icon: LockKeyhole,
           },
         ],
       },
@@ -218,7 +227,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                 {
                   title: t('Accounts'),
                   url: '/accounts',
-                  icon: Users,
+                  icon: KeyRound,
                 },
               ]
             : []),
@@ -242,7 +251,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                 {
                   title: t('Roles and Permissions'),
                   url: '/roles',
-                  icon: ShieldCheck,
+                  icon: UserCog,
                 },
               ]
             : []),
@@ -258,7 +267,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                           {
                             title: t('Invitation codes'),
                             url: '/invitation-codes',
-                            icon: Ticket,
+                            icon: UserPlus,
                             requiredRole: ROLE.ADMIN,
                           },
                         ]
@@ -268,7 +277,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                           {
                             title: t('Redemption Codes'),
                             url: '/redemption-codes',
-                            icon: Ticket,
+                            icon: Gift,
                           },
                         ]
                       : []),
@@ -299,7 +308,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                 {
                   title: t('Proxies'),
                   url: '/proxies',
-                  icon: ServerCog,
+                  icon: Waypoints,
                 },
                 {
                   title: t('Backup & Restore'),
