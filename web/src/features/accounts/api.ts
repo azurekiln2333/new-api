@@ -1,8 +1,11 @@
 import { api } from '@/lib/api'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 
+import type { CpaUsageItem } from './cpa-types'
 import type {
   Account,
+  AccountBatchUpdatePatch,
+  AccountBatchUpdateResult,
   AccountCredentialsParams,
   AccountCredentialListResponse,
   AccountCredentialIdentity,
@@ -13,8 +16,8 @@ import type {
   AccountMetadataPatch,
   AccountMetadataPatchResponse,
   AccountUsage,
+  AccountUsageBatchItem,
 } from './types'
-
 export async function getAccounts(
   params: AccountListParams,
   signal?: AbortSignal
@@ -110,6 +113,62 @@ export async function clearAccountErrors(ids: number[], signal?: AbortSignal) {
 export async function refreshAccountUsage(id: number, signal?: AbortSignal) {
   return authResult<AccountUsage>(
     api.post(`/api/account/${id}/usage`, {}, { signal })
+  )
+}
+
+// Mixed batch refresh: one request carries up to 100 items, splitting local
+// account ids (`ids`) from CPA `{source_id, auth_index}` pairs (`cpa`). A
+// local-only request answers with a bare array (legacy shape); any CPA item
+// switches the response to an `{items}` envelope. Both shapes are reduced to
+// the same per-item list so callers never branch on the transport.
+export async function batchRefreshAccountUsage(
+  items: (number | CpaUsageItem)[],
+  signal?: AbortSignal
+): Promise<AccountUsageBatchItem[]> {
+  const ids = items.flatMap((item) => (typeof item === 'number' ? [item] : []))
+  const cpa = items.flatMap((item) => (typeof item === 'number' ? [] : [item]))
+  const result = await authResult<
+    AccountUsageBatchItem[] | { items: AccountUsageBatchItem[] }
+  >(
+    api.post(
+      '/api/account/batch/refresh-usage',
+      cpa.length ? { ids, cpa } : { ids },
+      { signal }
+    )
+  )
+  if (Array.isArray(result)) return result
+  return Array.isArray(result?.items) ? result.items : []
+}
+
+// Local-account batch edit. Only explicitly checked fields are sent; the server
+// validates each account and answers per item.
+export async function batchUpdateAccounts(
+  ids: number[],
+  patch: AccountBatchUpdatePatch,
+  signal?: AbortSignal
+) {
+  return authResult<AccountBatchUpdateResult[]>(
+    api.post('/api/account/batch/update', { ids, patch }, { signal })
+  )
+}
+
+// Enables or disables local accounts through the batch status patch. CPA
+// credentials are toggled per source with their own endpoint; see
+// `setCpaCredentialsDisabled` in `cpa-api.ts`.
+export async function setAccountEnabled(
+  ids: number[],
+  disabled: boolean,
+  signal?: AbortSignal
+) {
+  return authResult<{ id?: number; success: boolean; message?: string }[]>(
+    api.post(
+      '/api/account/batch/update',
+      {
+        ids,
+        patch: { status: disabled ? 'disabled' : 'active' },
+      },
+      { signal }
+    )
   )
 }
 

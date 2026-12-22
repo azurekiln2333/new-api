@@ -2,6 +2,13 @@ import { expect, test, type Page, type Request } from '@playwright/test'
 
 import { loginAsRoot } from './helpers/auth'
 
+// Refresh usage and Create account stay in the header; CPA sources, Import and
+// Export live behind the header More menu. Once rows are selected the bulk
+// toolbar also renders a More button, and the header comes first in the DOM.
+async function openHeaderMore(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'More', exact: true }).first().click()
+}
+
 async function verifyCpaSave(
   page: Page,
   verificationRequests: Request[],
@@ -70,7 +77,7 @@ async function verifyCpaSave(
   return verifyBody.data.method
 }
 
-for (const width of [1440, 375]) {
+for (const width of [1440, 390]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`unified accounts multi-CPA sources draft probe and usage at ${width} in ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1000 })
@@ -250,24 +257,18 @@ for (const width of [1440, 375]) {
           await route.fulfill({ json: { success: true, data: { items, errors: [], fetched_at: 100 } } })
           return
         }
-          if (path.endsWith('/usage') && request.method() === 'POST') {
-          if (stopped) {
-            await route.fulfill({ status: 503, json: { success: false, code: 'CPA_OUTCOME_UNKNOWN', error_class: 'uncertain', message: 'Please try again later.' } })
-          } else {
-            await route.fulfill({
-              json: {
-                success: true,
-                data: {
-                  source_id: 1,
-                  auth_index: credPrimary.auth_index,
-                  usage: { fetched_at: 101, five_hour: { utilization, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 73 } },
-                },
-              },
-            })
-          }
-          return
-        }
         await route.abort()
+      })
+      await page.route(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/, async (route) => {
+        const body = route.request().postDataJSON() as { cpa?: { source_id: number; auth_index: string }[] }
+        const cpa = body.cpa ?? []
+        const items = cpa.map((item) => {
+          if (stopped) {
+            return { ...item, kind: 'cpa', success: false, error_class: 'uncertain', message: 'Please try again later.' }
+          }
+          return { ...item, kind: 'cpa', success: true, usage_snapshot: { usage: { fetched_at: 101, five_hour: { utilization, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 73 } }, fetched_at: 101 } }
+        })
+        await route.fulfill({ json: { success: true, data: { items } } })
       })
 
       await page.goto('/accounts')
@@ -276,7 +277,7 @@ for (const width of [1440, 375]) {
       await expect(page.getByRole('tab', { name: 'CPA', exact: true })).toHaveCount(0)
       await expect(page.getByRole('tab', { name: 'new-api accounts', exact: true })).toHaveCount(0)
 
-      const rowRole = width === 375 ? 'group' : 'row'
+      const rowRole = width === 390 ? 'group' : 'row'
       const row = page.getByRole(rowRole, { name: /Synthetic CPA Claude/ })
       await expect(row).toBeVisible()
       await expect(row.getByText('CPA · Primary CPA', { exact: true })).toBeVisible()
@@ -290,7 +291,8 @@ for (const width of [1440, 375]) {
       // Open CPA sources dialog, add a SECOND CPA source, and test BEFORE saving
       // without step-up. Saving the first management key requires a password
       // proof; the completed session method then covers later saves.
-      await page.getByRole('button', { name: 'CPA sources (1)', exact: true }).click()
+      await openHeaderMore(page)
+      await page.getByRole('menuitem', { name: 'CPA sources (1)', exact: true }).click()
       let dialog = page.getByRole('dialog', { name: 'CPA sources', exact: true })
       await dialog.getByRole('button', { name: 'Add CPA source', exact: true }).click()
       dialog = page.getByRole('dialog', { name: 'Add CPA source', exact: true })
@@ -340,6 +342,9 @@ for (const width of [1440, 375]) {
       await expect(secondRow).toBeVisible()
 
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      // The document must fit its own viewport at both widths, so a 390px run
+      // cannot pass by relying on the desktop layout.
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain('synthetic-second-cpa-key')
     })
   }

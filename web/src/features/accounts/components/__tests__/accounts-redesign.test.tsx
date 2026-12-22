@@ -1,0 +1,478 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
+
+import type { CpaCredential, CpaSource } from '../../cpa-types'
+import { Accounts } from '../../index'
+import type { Account } from '../../types'
+
+const clients: QueryClient[] = []
+
+const localAccount: Account = {
+  id: 17,
+  name: 'Local Claude',
+  notes: '',
+  platform: 'anthropic',
+  type: 'oauth',
+  credentials_masked: { access_token: 'set' },
+  extra: {},
+  proxy_id: null,
+  proxy_pending: false,
+  concurrency: 2,
+  priority: 10,
+  rate_multiplier: 1,
+  status: 'active',
+  error_message: '',
+  schedulable: true,
+  expires_at: 0,
+  auto_pause_on_expired: true,
+  usage_snapshot: null,
+  usage_fetched_at: 0,
+  created_time: 1,
+  updated_time: 1,
+}
+
+const sourceOne: CpaSource = {
+  id: 1,
+  name: 'Primary CPA',
+  base_url: 'https://cpa-one.example.test',
+  key_configured: true,
+  enabled: true,
+  auth_failed_at: 0,
+  revision: 'rev-1',
+  created_time: 10,
+  updated_time: 10,
+}
+
+// Stored server snapshot: this is what must render after a page reload with no
+// browser-memory state and no extra usage request.
+const cpaCredential: CpaCredential = {
+  source_id: 1,
+  source_name: 'Primary CPA',
+  auth_index: 'synthetic-claude-index',
+  name: 'cpa-record.json',
+  provider: 'claude',
+  status: 'active',
+  disabled: false,
+  unavailable: false,
+  account_type: 'oauth',
+  email: 'cpa-user@example.test',
+  plan_type: 'pro',
+  last_refresh: '2030-01-02T03:04:05Z',
+  quota: { signals: {} },
+  success: 0,
+  failed: 0,
+  usage_supported: true,
+  usage_snapshot: {
+    fetched_at: Math.floor(Date.now() / 1000) - 120,
+    usage: {
+      fetched_at: Math.floor(Date.now() / 1000) - 120,
+      five_hour: { utilization: 42 },
+      seven_day: { utilization: 88 },
+    },
+  },
+}
+
+function credentialRow(credential: CpaCredential) {
+  return {
+    kind: 'cpa',
+    row_id: `cpa:${credential.source_id}:${credential.auth_index}`,
+    source_key: `cpa:${credential.source_id}`,
+    source_id: credential.source_id,
+    source_name: credential.source_name,
+    source_label: `CPA · ${credential.source_name}`,
+    name: credential.name,
+    platform: credential.provider,
+    type: 'oauth',
+    status: 'active',
+    pinned: false,
+    hidden: false,
+    group_name: '',
+    tags: [],
+    credential,
+  }
+}
+
+function localRow(account: Account) {
+  return {
+    kind: 'local',
+    row_id: `local:${account.id}`,
+    source_key: 'local',
+    source_label: 'Local',
+    name: account.name,
+    platform: account.platform,
+    type: account.type,
+    status: account.status,
+    pinned: false,
+    hidden: false,
+    group_name: '',
+    tags: [],
+    account,
+  }
+}
+
+function credentialsResponse(items: unknown[]) {
+  return {
+    data: {
+      success: true,
+      data: {
+        items,
+        total: items.length,
+        page: 1,
+        page_size: 20,
+        groups: [],
+        errors: [],
+      },
+    },
+  }
+}
+
+async function mountAccounts() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  const root = createRootRoute()
+  const authenticated = createRoute({
+    getParentRoute: () => root,
+    id: '_authenticated',
+  })
+  const accounts = createRoute({
+    getParentRoute: () => authenticated,
+    path: 'accounts/',
+    component: Accounts,
+    validateSearch: (search: Record<string, unknown>) => search,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([authenticated.addChildren([accounts])]),
+    history: createMemoryHistory({ initialEntries: ['/accounts'] }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  await screen.findByRole('heading', { name: 'Accounts' })
+  return client
+}
+
+beforeEach(() => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
+})
+
+afterEach(() => {
+  cleanup()
+  clients.splice(0).forEach((client) => client.clear())
+  useAuthStore.getState().auth.reset()
+  localStorage.clear()
+  vi.restoreAllMocks()
+})
+
+test('stored CPA usage renders from the list payload without a browser-memory fetch', async () => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([credentialRow(cpaCredential)])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: {} },
+  })
+
+  await mountAccounts()
+
+  const row = await screen.findByRole('row', {
+    name: /cpa-user@example\.test/,
+  })
+  // Title is the account identity (email), subtitle the credential file name.
+  expect(within(row).getByText('cpa-user@example.test')).toBeVisible()
+  expect(within(row).getByText(/cpa-record\.json/)).toBeVisible()
+  // Both windows render from `usage_snapshot`, including the threshold colour.
+  expect(within(row).getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '42'
+  )
+  expect(within(row).getByRole('progressbar', { name: '7d' })).toHaveAttribute(
+    'aria-valuenow',
+    '88'
+  )
+  expect(within(row).getByText('42%')).toBeVisible()
+  expect(within(row).getByText('88%')).toBeVisible()
+  // Freshness line instead of "usage has not been fetched".
+  expect(within(row).getByText(/Updated/)).toBeVisible()
+  expect(
+    within(row).queryByText('Usage has not been fetched')
+  ).not.toBeInTheDocument()
+  // No per-row usage request; the snapshot came with the list.
+  const usagePosts = post.mock.calls.filter(([url]) =>
+    String(url).includes('/usage')
+  )
+  expect(usagePosts).toHaveLength(0)
+  expect(get).toHaveBeenCalled()
+})
+
+test('server expiry, not last refresh, drives the CPA expiry column', async () => {
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([
+        credentialRow({
+          ...cpaCredential,
+          access_token_expires_at: '2031-05-06T07:08:09Z',
+        }),
+      ])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+
+  await mountAccounts()
+  const row = await screen.findByRole('row', {
+    name: /cpa-user@example\.test/,
+  })
+  expect(within(row).getByText(/2031-05-06/)).toBeVisible()
+  expect(within(row).queryByText(/2030-01-02/)).not.toBeInTheDocument()
+})
+
+test('batch edit submits only the checked local fields for a mixed selection', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([
+        localRow(localAccount),
+        credentialRow(cpaCredential),
+      ])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/account/batch/update') {
+      return { data: { success: true, data: [{ id: 17, success: true }] } }
+    }
+    return { data: { success: true, data: [] } }
+  })
+
+  await mountAccounts()
+  const localRowElement = await screen.findByRole('row', {
+    name: /Local Claude/,
+  })
+  const cpaRowElement = await screen.findByRole('row', {
+    name: /cpa-user@example\.test/,
+  })
+  await user.click(within(localRowElement).getByRole('checkbox'))
+  await user.click(within(cpaRowElement).getByRole('checkbox'))
+
+  const bulk = screen.getByRole('toolbar', { name: /Bulk actions/ })
+  await user.click(within(bulk).getByRole('button', { name: 'Batch edit' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Batch edit' })
+  // The mixed selection explains the local-only scope.
+  expect(
+    within(dialog).getByText('Applies only to 1 local accounts')
+  ).toBeVisible()
+
+  await user.click(within(dialog).getByRole('checkbox', { name: 'Priority' }))
+  await user.type(within(dialog).getByLabelText('Priority value'), '7')
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+
+  await waitFor(() => {
+    const updateCall = post.mock.calls.find(([url]) =>
+      String(url).includes('/api/account/batch/update')
+    )
+    expect(updateCall).toBeDefined()
+    expect(updateCall?.[1]).toEqual({ ids: [17], patch: { priority: 7 } })
+  })
+  // Unchecked fields never travel: metadata stayed untouched.
+  expect(
+    post.mock.calls.some(([url]) =>
+      String(url).includes('/credentials/metadata')
+    )
+  ).toBe(false)
+})
+
+test('partial batch failure keeps failed rows selected and names each reason', async () => {
+  const user = userEvent.setup()
+  const secondAccount: Account = {
+    ...localAccount,
+    id: 18,
+    name: 'Second Claude',
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([
+        localRow(localAccount),
+        localRow(secondAccount),
+      ])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/account/batch/update') {
+      return {
+        data: {
+          success: true,
+          data: [
+            { id: 17, success: true },
+            {
+              id: 18,
+              success: false,
+              message: 'Account changed; reload and try again',
+            },
+          ],
+        },
+      }
+    }
+    return { data: { success: true, data: [] } }
+  })
+
+  await mountAccounts()
+  const first = await screen.findByRole('row', { name: /Local Claude/ })
+  const second = await screen.findByRole('row', { name: /Second Claude/ })
+  await user.click(within(first).getByRole('checkbox'))
+  await user.click(within(second).getByRole('checkbox'))
+
+  const bulk = screen.getByRole('toolbar', { name: /Bulk actions/ })
+  await user.click(within(bulk).getByRole('button', { name: 'Batch edit' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Batch edit' })
+  await user.click(
+    within(dialog).getByRole('checkbox', { name: 'Concurrency' })
+  )
+  await user.type(within(dialog).getByLabelText('Concurrency value'), '4')
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+
+  const stillOpen = await screen.findByRole('dialog', { name: 'Batch edit' })
+  expect(
+    within(stillOpen).getByText('Account changed; reload and try again')
+  ).toBeVisible()
+  // Close the dialog: the failed row must stay selected so the operator can
+  // retry just that one, while the successful row is released.
+  await user.click(within(stillOpen).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => {
+    expect(
+      screen.queryByRole('dialog', { name: 'Batch edit' })
+    ).not.toBeInTheDocument()
+  })
+  const secondAgain = await screen.findByRole('row', {
+    name: /Second Claude/,
+  })
+  const firstAgain = await screen.findByRole('row', { name: /Local Claude/ })
+  expect(within(secondAgain).getByRole('checkbox')).toBeChecked()
+  expect(within(firstAgain).getByRole('checkbox')).not.toBeChecked()
+})
+
+test('both views render every row without duplicating group and pin markers', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([
+        {
+          ...localRow(localAccount),
+          pinned: true,
+          group_name: 'Team Alpha',
+          tags: ['prod'],
+        },
+        credentialRow(cpaCredential),
+      ])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+
+  await mountAccounts()
+  await screen.findByRole('row', { name: /Local Claude/ })
+
+  await user.click(screen.getByRole('button', { name: 'Card view' }))
+  const cards = await screen.findAllByText('Local Claude')
+  expect(cards.length).toBeGreaterThan(0)
+  // The group appears once (footer); tags are not repeated on the card.
+  expect(screen.getAllByText('Team Alpha')).toHaveLength(1)
+  expect(screen.queryByText('prod')).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'Table view' }))
+  expect(await screen.findByRole('row', { name: /Local Claude/ })).toBeVisible()
+})
+
+test('stat chips filter the list and exclude hidden rows from "All"', async () => {
+  const user = userEvent.setup()
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([localRow(localAccount)])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+
+  await mountAccounts()
+  await screen.findByRole('row', { name: /Local Claude/ })
+
+  const all = screen.getByRole('button', { name: /^All/ })
+  expect(all).toHaveAttribute('aria-pressed', 'true')
+  await user.click(screen.getByRole('button', { name: /^Hidden/ }))
+  await waitFor(() => {
+    const last = get.mock.calls
+      .filter(([url]) => url === '/api/account/credentials')
+      .at(-1)
+    expect(last?.[1]?.params).toMatchObject({ visibility: 'hidden' })
+  })
+  // Re-clicking the active chip clears it back to the unfiltered list.
+  await user.click(screen.getByRole('button', { name: /^Hidden/ }))
+  await waitFor(() => {
+    const last = get.mock.calls
+      .filter(([url]) => url === '/api/account/credentials')
+      .at(-1)
+    expect(last?.[1]?.params).toMatchObject({ visibility: 'visible' })
+  })
+  expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+})

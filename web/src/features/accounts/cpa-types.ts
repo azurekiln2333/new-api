@@ -1,5 +1,13 @@
 import type { AccountUsage } from './types'
 
+export interface CpaCredentialStatusResult {
+  auth_index: string
+  success: boolean
+  message?: string
+  code?: string
+  error_class?: string
+}
+
 export interface CpaSettings {
   base_url: string
   key_configured: boolean
@@ -46,6 +54,16 @@ export interface CpaQuotaObservation {
   signals: Record<string, string>
 }
 
+// Server-persisted usage result for one CPA credential. A failed refresh keeps
+// the previous `usage` and only moves `error_code`/`error_at`, so a reload shows
+// the last usable snapshot instead of an empty cell.
+export interface CpaUsageSnapshot {
+  usage?: AccountUsage | null
+  fetched_at: number
+  error_code?: string
+  error_at?: number
+}
+
 export interface CpaCredential {
   source_id?: number
   source_name?: string
@@ -66,10 +84,18 @@ export interface CpaCredential {
   prefix?: string
   last_refresh?: string
   next_retry_after?: string
+  /** Real credential expiry reported by CPA; absent means "no expiry known". */
+  expires_at?: string | number
+  access_token_expires_at?: string
+  siwc_expires_at?: string
   quota: CpaQuotaObservation
   model_quotas?: Record<string, CpaQuotaObservation>
   success: number
   failed: number
+  /** Present once the backend persists CPA usage; absent on older servers. */
+  usage_snapshot?: CpaUsageSnapshot | null
+  /** False when the provider has no usage endpoint this gateway can query. */
+  usage_supported?: boolean
 }
 
 export interface CpaCredentialsResult {
@@ -89,6 +115,11 @@ export interface CpaAggregatedCredentialsResult {
   items: CpaCredential[]
   errors: CpaSourceFetchError[]
   fetched_at: number
+}
+
+export interface CpaUsageItem {
+  source_id: number
+  auth_index: string
 }
 
 export interface CpaUsageResult {
