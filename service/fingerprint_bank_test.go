@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -328,6 +329,37 @@ func TestFingerprintBankUpdateRejectsOversizedResponses(t *testing.T) {
 	assert.Equal(t, "builtin", currentFingerprintBankStatus().Source)
 }
 
+func TestFingerprintBankUpdateRejectsOversizedDecompressedFrame(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	// A small frame that really expands to 64 MiB, four times the detector limit.
+	// The header alone must reject it: decoding first would allocate the whole
+	// declared size from a download that passed every size check.
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	require.NoError(t, err)
+	frame := encoder.EncodeAll(make([]byte, 64<<20), nil)
+	encoder.Close()
+	require.Less(t, len(frame), fingerprintBankMaxPartBytes)
+
+	latest.parts = map[string][]byte{latest.partNames[0]: frame}
+	latest.partNames = latest.partNames[:1]
+	latest.bundle = bundleJSONFor(t, latest.builtAt, latest.parts, latest.partNames, latest.detector, nil)
+	server := newPublishedBankServer(t, latest)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err = fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	runtime.ReadMemStats(&after)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "decompressed size exceeds configured limit",
+		"the decoder must reject the declared size from the frame header")
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20),
+		"the declared 64 MiB must never be materialized")
+	assert.Equal(t, "builtin", currentFingerprintBankStatus().Source)
+}
+
 func TestFingerprintBankUpdateKeepsCurrentOnLoadFailure(t *testing.T) {
 	useFingerprintBankTestDB(t)
 	require.NoError(t, fingerprintBankAdoptForTest(t, newPublishedBankFixture(t, "2026-12-22T02:55:47Z", nil)))
@@ -402,6 +434,27 @@ func TestFingerprintBankReloadReadsSelectionFromDatabase(t *testing.T) {
 	require.True(t, syncNodeTopics(context.Background()))
 	assert.Equal(t, latest.builtAt, currentFingerprintBankStatus().BuiltAt)
 	assert.Equal(t, "official", currentFingerprintBankStatus().Source)
+}
+
+func TestFingerprintBankKeepsLoadedDetectorOnSelectionReadError(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	require.NoError(t, fingerprintBankAdoptForTest(t, newPublishedBankFixture(t, "2026-12-22T02:55:47Z", nil)))
+
+	// A transient database error must not silently switch scoring back to the
+	// built-in bank; the loaded bank stays and the reason is reported.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	detector, status := loadFingerprintBankDetector(cancelled)
+	require.NotNil(t, detector, "the last successfully loaded bank keeps scoring")
+	assert.Equal(t, "2026-12-22T02:55:47Z", detector.Version())
+	assert.Equal(t, FingerprintBankSourceOfficial, status.Source)
+	assert.NotEmpty(t, status.LastError)
+
+	// A later successful read still reports the same bank with no error.
+	detector, status = loadFingerprintBankDetector(context.Background())
+	require.NotNil(t, detector)
+	assert.Equal(t, FingerprintBankSourceOfficial, status.Source)
+	assert.Empty(t, status.LastError)
 }
 
 func TestFingerprintBankResetRestoresBuiltin(t *testing.T) {

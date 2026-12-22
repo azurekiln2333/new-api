@@ -101,7 +101,10 @@ func (f *fingerprintBankFetcher) fetchDetector(ctx context.Context, source strin
 			return nil, fmt.Errorf("the detector parts exceed the %d byte download limit", fingerprintBankMaxCompressedBytes)
 		}
 	}
-	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	decoder, err := zstd.NewReader(nil,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxMemory(uint64(fingerprintBankMaxDetectorBytes)),
+	)
 	if err != nil {
 		return nil, err
 	}
