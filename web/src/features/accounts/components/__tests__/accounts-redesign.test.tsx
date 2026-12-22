@@ -367,11 +367,22 @@ test('partial batch failure keeps failed rows selected and names each reason', a
   expect(
     within(stillOpen).getByText('Account changed; reload and try again')
   ).toBeVisible()
-  // The failed row stays selected so the operator can retry just that one.
+  // Close the dialog: the failed row must stay selected so the operator can
+  // retry just that one, while the successful row is released.
+  await user.click(
+    within(stillOpen).getByRole('button', { name: 'Cancel' })
+  )
   await waitFor(() => {
-    expect(within(second).getByRole('checkbox')).toBeChecked()
+    expect(
+      screen.queryByRole('dialog', { name: 'Batch edit' })
+    ).not.toBeInTheDocument()
   })
-  expect(within(first).getByRole('checkbox')).not.toBeChecked()
+  const secondAgain = await screen.findByRole('row', {
+    name: /Second Claude/,
+  })
+  const firstAgain = await screen.findByRole('row', { name: /Local Claude/ })
+  expect(within(secondAgain).getByRole('checkbox')).toBeChecked()
+  expect(within(firstAgain).getByRole('checkbox')).not.toBeChecked()
 })
 
 test('both views render every row without duplicating group and pin markers', async () => {

@@ -590,10 +590,13 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
                 count: props.failures.length,
               })}
             </p>
-            <ul className='text-destructive list-inside list-disc space-y-0.5 text-xs'>
+            <ul className='text-destructive space-y-1 text-xs'>
               {props.failures.map((failure) => (
                 <li key={`${failure.rowId}:${failure.message}`}>
-                  {failure.name || failure.rowId}: {failure.message}
+                  <span className='font-medium'>
+                    {failure.name || failure.rowId}
+                  </span>
+                  <span className='block break-words'>{failure.message}</span>
                 </li>
               ))}
             </ul>

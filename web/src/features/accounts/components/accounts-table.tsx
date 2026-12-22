@@ -1134,23 +1134,22 @@ function AccountsTableContent() {
         }
       }
       if (!owner.isCurrent()) return
-      await client.invalidateQueries({ queryKey: scope.queryKey })
-      if (failures.length === 0) {
+      // Report failures before the list refetch: the refetch rebuilds rows and
+      // must never wait for, or swallow, the per-item reasons.
+      if (failures.length > 0) {
+        setBatchFailures(failures)
+        const failedIds = new Set(
+          failures.map((entry) => entry.rowId).filter(Boolean)
+        )
+        table.setRowSelection(
+          Object.fromEntries([...failedIds].map((id) => [id, true]))
+        )
+      } else {
         setBatchEdit(null)
         setBatchFailures([])
         table.resetRowSelection()
-        return
       }
-      setBatchFailures(failures)
-      const failedIds = new Set(failures.map((entry) => entry.rowId))
-      table.setRowSelection((previous) => {
-        const next: RowSelectionState = {}
-        for (const id of failedIds) {
-          if (id) next[id] = true
-        }
-        void previous
-        return next
-      })
+      await client.invalidateQueries({ queryKey: scope.queryKey })
     } finally {
       owner.finish()
     }
