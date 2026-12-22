@@ -224,9 +224,9 @@ func TestChannelManualTestProbesRecordedCombinationAndClearsOnSuccess(t *testing
 	assert.Empty(t, stored.ChannelInfo.ModelUnavailable)
 }
 
-// An auto-disabled key that serves the tested model is selected when no
-// healthy key does. A key an administrator disabled by hand is never chosen
-// automatically: the reply names that key and the reason and sends nothing.
+// A binding exclusion at the polling cursor falls through to the next healthy
+// key and neither advances the saved cursor nor writes the channel, because a
+// manual test must not change real-request routing.
 func TestChannelManualTestSkipsIneligiblePollingKeyWithoutAdvancingCursor(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	upstream, server := newChannelTestServer(t, "sk-first", "sk-second")
@@ -247,6 +247,9 @@ func TestChannelManualTestSkipsIneligiblePollingKeyWithoutAdvancingCursor(t *tes
 		"a manual test must not advance the real request polling cursor")
 }
 
+// An auto-disabled key that serves the tested model is selected when no
+// healthy key does. A key an administrator disabled by hand is never chosen
+// automatically: the reply names that key and the reason and sends nothing.
 func TestChannelManualTestAutoDisabledKeyTestableManualDisabledNamed(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	upstream, server := newChannelTestServer(t, "sk-first", "sk-second")
@@ -636,8 +639,8 @@ func TestChannelManualTestReportsBudgetReadFailure(t *testing.T) {
 	assert.NotContains(t, failure.message, "budget exhausted")
 }
 
-// A class list is never printed empty: when nothing classifies, the message
-// keeps the plain sentence without parentheses.
+// The no-keys reason serializes an empty key list, so the console's structured
+// reason filter keeps it and shows the translated sentence.
 func TestChannelManualTestNoKeysReasonSurvivesJSONRoundTrip(t *testing.T) {
 	reason := manualTestKeyReason{Code: manualTestKeyReasonNoKeys, Keys: []int{}}
 	encoded, err := common.Marshal(reason)
@@ -651,6 +654,8 @@ func TestChannelManualTestNoKeysReasonSurvivesJSONRoundTrip(t *testing.T) {
 	assert.Empty(t, keys)
 }
 
+// A class list is never printed empty: when nothing classifies, the message
+// keeps the plain sentence without parentheses.
 func TestChannelManualTestNeverPrintsEmptyReasonList(t *testing.T) {
 	keys := []string{"sk-first"}
 	channel := &model.Channel{
@@ -670,15 +675,23 @@ func TestChannelManualTestNeverPrintsEmptyReasonList(t *testing.T) {
 }
 
 // A manual test never probes a key that was disabled by an administrator,
-// even if that key's serving model was previously refused upstream. A stored
-// key can be manually disabled first, then the refusal recorded on the
-// in-memory snapshot to exercise the combined status.
+// even if that key's serving model was previously refused upstream. The
+// refusal is persisted while the key is enabled, then the key is disabled by
+// hand so the admission reload sees both facts.
 func TestChannelManualTestNeverProbesManuallyDisabledRecordedKey(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	upstream, server := newChannelTestServer(t, "sk-first", "sk-manual")
 	channel := insertChannelTestChannel(t, "sk-first\nsk-manual", "gpt-4.1", "",
-		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, map[int]int{1: common.ChannelStatusManuallyDisabled}), server.URL)
+		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, nil), server.URL)
+	markModelUnavailable(t, channel.Id, "gpt-4.1", "sk-manual", "", "gpt-4.1")
+	_, err := model.UpdateChannelLocked(channel.Id, func(channel *model.Channel) error {
+		channel.ChannelInfo.MultiKeyStatusList = map[int]int{1: common.ChannelStatusManuallyDisabled}
+		return nil
+	})
+	require.NoError(t, err)
 	channel = loadTestChannel(t, channel.Id)
+	require.True(t, modelUnavailableFor(channel, 1, "gpt-4.1"))
+	require.Equal(t, common.ChannelStatusManuallyDisabled, channel.ChannelInfo.MultiKeyStatusList[1])
 
 	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.False(t, resultSucceeded(result))
