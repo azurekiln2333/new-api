@@ -53,8 +53,8 @@ import {
 import { ChannelPriorityDropHint } from '@/features/channels/components/channel-priority-drop-hint'
 import { ChannelTypeLogo } from '@/features/channels/components/channel-type-badge'
 import { useChannelConcurrency } from '@/features/channels/hooks/use-channel-concurrency'
-import type { PriorityChange } from '@/features/channels/lib/channel-priority-order'
 import { useChannelPriorityDrag } from '@/features/channels/hooks/use-channel-priority-drag'
+import type { PriorityChange } from '@/features/channels/lib/channel-priority-order'
 import {
   getChannelStatusBadge,
   getChannelTypeLabel,
@@ -214,12 +214,9 @@ export function ModelRoutingPriorityList(props: {
     resetRevision === null &&
     order.snapshot.items.length > 0
 
-    function handleRenumber() {
+  function handleRenumber() {
     if (!canRenumber || !order.snapshot) return
-    const plan = planChannelPriorityRenumber(
-      order.snapshot.items,
-      props.group
-    )
+    const plan = planChannelPriorityRenumber(order.snapshot.items, props.group)
     if (plan.length === 0) return
     // `restore` is the server's nullable-state write: previous is the stored
     // override and priority is the new one, so undo sends the two swapped and

@@ -223,8 +223,7 @@ describe('planKeyRoutePriorityChanges', () => {
           }
           const moved = applied(items, changes)
           expect(
-            moved.find((item) => item.entry_id === movingId)
-              ?.effective_priority
+            moved.find((item) => item.entry_id === movingId)?.effective_priority
           ).not.toBe(0)
         }
       }

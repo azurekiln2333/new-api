@@ -56,10 +56,7 @@ describe('planChannelPriorityRenumber', () => {
   })
 
   test('uses the all-groups override for the empty-group scope and the group override otherwise', () => {
-    const items = [
-      channel(10, 5, 9, 9),
-      channel(20, 4, null, 4),
-    ]
+    const items = [channel(10, 5, 9, 9), channel(20, 4, null, 4)]
     expect(planChannelPriorityRenumber(items, '')).toEqual([
       { id: 10, previous: 5, priority: 2 },
       { id: 20, previous: 4, priority: 1 },
@@ -80,10 +77,7 @@ describe('planChannelPriorityRenumber', () => {
   })
 
   test('keeps weights and channel IDs untouched and returns no weight field', () => {
-    const items = [
-      channel(10, null, null, 0),
-      channel(20, null, null, 0),
-    ]
+    const items = [channel(10, null, null, 0), channel(20, null, null, 0)]
     const changes = planChannelPriorityRenumber(items, 'default')
     expect(changes.map((change) => Object.keys(change).sort())).toEqual([
       ['id', 'previous', 'priority'],

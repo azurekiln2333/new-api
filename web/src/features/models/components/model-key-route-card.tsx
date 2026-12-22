@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { ChevronDown } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
@@ -52,8 +53,6 @@ import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
-
-import { toast } from 'sonner'
 
 import type { ModelConcurrencyReading } from '../hooks/use-model-concurrency'
 import { useModelKeyRouteGlobalApply } from '../hooks/use-model-key-route-global-apply'
@@ -171,10 +170,12 @@ export function ModelKeyRouteCard(props: {
     if (!snapshot || !canRenumber) return
     const changes = planKeyRouteRenumber(snapshot.items)
     if (changes.length === 0) return
-    const undoChanges: ModelKeyRoutePriorityChange[] = changes.map((change) => ({
-      entry_id: change.entryId,
-      priority: change.previous,
-    }))
+    const undoChanges: ModelKeyRoutePriorityChange[] = changes.map(
+      (change) => ({
+        entry_id: change.entryId,
+        priority: change.previous,
+      })
+    )
     void order
       .renumber(
         snapshot.items.map((item) => item.entry_id),

@@ -192,7 +192,9 @@ export function useModelKeyRouteOrder(props: {
     )
   }
 
-  async function persist(operation: RouteWrite): Promise<ModelKeyRouteOrder | null> {
+  async function persist(
+    operation: RouteWrite
+  ): Promise<ModelKeyRouteOrder | null> {
     if (!snapshot || busy.current || !props.identity.canWrite) return null
     if (!isCurrent()) return null
     busy.current = true
@@ -230,8 +232,7 @@ export function useModelKeyRouteOrder(props: {
                     ...item,
                     priority_override: priority,
                     // A null override falls back to the Key's own priority.
-                    effective_priority:
-                      priority ?? item.entry_priority ?? 0,
+                    effective_priority: priority ?? item.entry_priority ?? 0,
                   },
             ]
           }),

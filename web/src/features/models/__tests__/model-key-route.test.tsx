@@ -969,8 +969,7 @@ function renderModelsPage(
           return {
             ...item,
             priority_override: priority,
-            effective_priority:
-              priority ?? item.entry_priority ?? 0,
+            effective_priority: priority ?? item.entry_priority ?? 0,
           }
         }),
       }
@@ -2174,11 +2173,7 @@ test('renumbering keys writes N down to 1 and its undo restores the previous ove
         model: 'model-alpha',
         group: 'default',
         revision: 'alpha-default-v1',
-        entry_ids: [
-          '9007199254740993',
-          '9007199254740995',
-          '9007199254740997',
-        ],
+        entry_ids: ['9007199254740993', '9007199254740995', '9007199254740997'],
         priority_changes: [
           { entry_id: '9007199254740995', priority: 2 },
           { entry_id: '9007199254740997', priority: 1 },
@@ -2196,11 +2191,7 @@ test('renumbering keys writes N down to 1 and its undo restores the previous ove
         model: 'model-alpha',
         group: 'default',
         revision: 'alpha-default-v2',
-        entry_ids: [
-          '9007199254740993',
-          '9007199254740995',
-          '9007199254740997',
-        ],
+        entry_ids: ['9007199254740993', '9007199254740995', '9007199254740997'],
         // Undo writes back the overrides the renumber replaced, null included.
         priority_changes: [
           { entry_id: '9007199254740995', priority: null },

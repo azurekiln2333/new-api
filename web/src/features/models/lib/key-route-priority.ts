@@ -87,8 +87,12 @@ function splitTierValues(
         renumbered.get(item.effective_priority) ?? item.effective_priority
     )
   }
-  return applyTierSplit(movingId, rest, slot, priority, (item) =>
-    item.effective_priority
+  return applyTierSplit(
+    movingId,
+    rest,
+    slot,
+    priority,
+    (item) => item.effective_priority
   )
 }
 
