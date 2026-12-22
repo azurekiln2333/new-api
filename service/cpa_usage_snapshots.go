@@ -12,23 +12,25 @@ import (
 // usage caches only avoid upstream requests; a browser response always reflects
 // what the database holds so a restart or another node sees the same numbers.
 
-// attachUsageSnapshots reads one bulk snapshot query and overlays it onto the
-// matching credentials of this source. Credentials of other sources keep
-// whatever snapshot their own overlay already attached, so a multi-source list
-// shows every source's numbers.
-func (client *CPAClient) attachUsageSnapshots(ctx context.Context, sourceID int, revision string, items []CPACredential) error {
+// attachUsageSnapshots overlays persisted usage onto the matching credentials
+// of this source. Usage is display-only: a snapshot query failure leaves the
+// snapshots empty and keeps the credential list available, with one log line.
+// Credentials of other sources keep whatever snapshot their own overlay already
+// attached, so a multi-source list shows every source's numbers.
+func (client *CPAClient) attachUsageSnapshots(ctx context.Context, sourceID int, revision string, items []CPACredential) {
 	if len(items) == 0 {
-		return nil
+		return
 	}
 	for index := range items {
 		items[index].UsageSupported = CPAUsageSupported(items[index].Provider)
 	}
 	if sourceID <= 0 {
-		return nil
+		return
 	}
 	snapshots, err := model.GetCPAUsageSnapshots(ctx, client.database(), sourceID, revision)
 	if err != nil {
-		return err
+		common.SysError(common.LogText("failed to load CPA usage snapshots: %s", err.Error()))
+		return
 	}
 	for index := range items {
 		if items[index].SourceID != sourceID {
@@ -41,7 +43,6 @@ func (client *CPAClient) attachUsageSnapshots(ctx context.Context, sourceID int,
 		}
 		items[index].UsageSnapshot = cpaUsageSnapshotView(row)
 	}
-	return nil
 }
 
 // cpaUsageSnapshotView projects a stored row for the browser. Only the

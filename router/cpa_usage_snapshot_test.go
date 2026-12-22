@@ -493,6 +493,50 @@ func TestCPAMultiSourceCredentialsKeepEverySourceSnapshot(t *testing.T) {
 	assert.Len(t, upstream.calls(), 2)
 }
 
+func TestCPAListCredentialsSurvivesUnreadableSnapshotTable(t *testing.T) {
+	files := `{"files":[
+		{"auth_index":"first-row","name":"first.json","provider":"kimi","status":"active"},
+		{"auth_index":"second-row","name":"second.json","provider":"codex","status":"active"}
+	]}`
+	fixture, _ := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{})
+	// Drop the snapshot table so every overlay read fails, simulating a
+	// snapshot query outage. Usage is display data and must not take down the
+	// credential list.
+	require.NoError(t, fixture.database.Migrator().DropTable(&model.CPACredentialUsageSnapshot{}))
+
+	response := fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var legacy cpaHTTPResult[service.CPACredentialsResult]
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &legacy))
+	require.Len(t, legacy.Data.Items, 2)
+	for _, item := range legacy.Data.Items {
+		assert.Nil(t, item.UsageSnapshot, item.AuthIndex)
+		assert.True(t, item.UsageSupported, item.AuthIndex)
+	}
+
+	response = fixture.request(t, http.MethodGet, "/api/cpa/sources/credentials", fixture.browser, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var unified cpaHTTPResult[service.CPACredentialsResult]
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &unified))
+	require.Len(t, unified.Data.Items, 2)
+	for _, item := range unified.Data.Items {
+		assert.Nil(t, item.UsageSnapshot, item.AuthIndex)
+		assert.True(t, item.UsageSupported, item.AuthIndex)
+	}
+
+	// Single-source list goes through the same overlay path.
+	sources, err := model.ListCPASources(t.Context(), fixture.database)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	client := &service.CPAClient{Database: fixture.database}
+	listed, err := client.ListSourceCredentials(t.Context(), sources[0].Id)
+	require.NoError(t, err)
+	require.Len(t, listed.Items, 2)
+	for _, item := range listed.Items {
+		assert.Nil(t, item.UsageSnapshot, item.AuthIndex)
+	}
+}
+
 func TestCPASourceUsageEndpointKeepsLastGoodSnapshotOnProviderFailure(t *testing.T) {
 	files := `{"files":[{"auth_index":"kimi-row","name":"Kimi","provider":"kimi","status":"active"}]}`
 	fixture, upstream := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{

@@ -205,7 +205,8 @@ func (client *CPAClient) ListCredentials(ctx context.Context) (*CPACredentialsRe
 	}
 	snapshots, err := model.GetCPAUsageSnapshotsByRevision(ctx, client.database(), settings.Revision)
 	if err != nil {
-		return nil, err
+		common.SysError(common.LogText("failed to load CPA usage snapshots: %s", err.Error()))
+		snapshots = nil
 	}
 	for index := range result.Items {
 		result.Items[index].UsageSupported = CPAUsageSupported(result.Items[index].Provider)
@@ -249,9 +250,7 @@ func (client *CPAClient) ListSourceCredentials(ctx context.Context, sourceID int
 	if err != nil {
 		return nil, err
 	}
-	if err := client.attachUsageSnapshots(ctx, sourceID, view.Revision, result.Items); err != nil {
-		return nil, err
-	}
+	client.attachUsageSnapshots(ctx, sourceID, view.Revision, result.Items)
 	return &result, nil
 }
 
@@ -368,9 +367,7 @@ func (client *CPAClient) ListAllSourceCredentials(ctx context.Context, filterSou
 	// One bulk query per source, appended after the cached lists so persisted
 	// refreshes from any node are visible without stale display cache hits.
 	for _, source := range targets {
-		if err := client.attachUsageSnapshots(ctx, source.Id, source.Revision, items); err != nil {
-			return nil, nil, 0, err
-		}
+		client.attachUsageSnapshots(ctx, source.Id, source.Revision, items)
 	}
 	return items, failures, fetchedAt, nil
 }
