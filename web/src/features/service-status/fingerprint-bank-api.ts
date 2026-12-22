@@ -32,7 +32,6 @@ export interface FingerprintBankStatus {
   disabled_reason?: string
   last_error?: string
   stored_bank_id?: number
-  stored_available: boolean
 }
 
 export interface FingerprintBankCheck extends FingerprintBankStatus {

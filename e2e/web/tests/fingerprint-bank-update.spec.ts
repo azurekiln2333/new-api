@@ -11,7 +11,7 @@ type BankStatus = {
   directory_override: boolean
   disabled_reason?: string
   last_error?: string
-  stored_available: boolean
+  stored_bank_id?: number
 }
 
 type BankCheck = BankStatus & {
@@ -28,7 +28,6 @@ const builtin: BankStatus = {
   bank_sha256: 'a'.repeat(64),
   detector_sha256: 'b'.repeat(64),
   directory_override: false,
-  stored_available: true,
 }
 
 const official: BankStatus = {
@@ -38,7 +37,6 @@ const official: BankStatus = {
   bank_sha256: 'c'.repeat(64),
   detector_sha256: 'd'.repeat(64),
   directory_override: false,
-  stored_available: true,
 }
 
 /** The console renders timestamps in the viewer's local time zone. */

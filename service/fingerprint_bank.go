@@ -30,16 +30,16 @@ var (
 // FingerprintBankStatus is the bank identity the console and the channel
 // details show. It never carries the detector bytes.
 type FingerprintBankStatus struct {
-	Source          string `json:"source"`
-	BuiltAt         string `json:"built_at"`
-	ModelCount      int    `json:"model_count"`
-	BankSHA256      string `json:"bank_sha256"`
-	DetectorSHA256  string `json:"detector_sha256"`
-	DirectoryOver   bool   `json:"directory_override"`
-	DisabledReason  string `json:"disabled_reason,omitempty"`
-	LastError       string `json:"last_error,omitempty"`
-	StoredBankID    int64  `json:"stored_bank_id,omitempty"`
-	StoredAvailable bool   `json:"stored_available"`
+	Source         string `json:"source"`
+	BuiltAt        string `json:"built_at"`
+	ModelCount     int    `json:"model_count"`
+	BankSHA256     string `json:"bank_sha256"`
+	DetectorSHA256 string `json:"detector_sha256"`
+	DirectoryOver  bool   `json:"directory_override"`
+	DisabledReason string `json:"disabled_reason,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+	// StoredBankID is the stored row scoring now uses; 0 means the built-in bank.
+	StoredBankID int64 `json:"stored_bank_id,omitempty"`
 }
 
 // FingerprintBankCheck reports the comparison with the published release.
@@ -141,7 +141,6 @@ func loadFingerprintBankDetector(ctx context.Context) (*lmfp.Detector, Fingerpri
 	fingerprintBankState.loadedSelection = selection
 	fingerprintBankState.status = fingerprintBankStatusFromDetector(detector)
 	fingerprintBankState.status.StoredBankID = bankID
-	fingerprintBankState.status.StoredAvailable = true
 	fingerprintBankState.lastError = ""
 	return detector, fingerprintBankState.status
 }

@@ -97,7 +97,6 @@ const builtinStatus: FingerprintBankStatus = {
   bank_sha256: 'a'.repeat(64),
   detector_sha256: 'b'.repeat(64),
   directory_override: false,
-  stored_available: true,
 }
 
 const officialStatus: FingerprintBankStatus = {
@@ -107,7 +106,6 @@ const officialStatus: FingerprintBankStatus = {
   bank_sha256: 'c'.repeat(64),
   detector_sha256: 'd'.repeat(64),
   directory_override: false,
-  stored_available: true,
 }
 
 const newerCheck: FingerprintBankCheck = {
