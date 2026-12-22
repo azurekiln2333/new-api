@@ -41,7 +41,7 @@ var nodeEgressUngovernedClients = map[string]string{
 	// channel request to its bound node, they are not channel requests.
 	"service/node_egress.go|RoundTrip|GetHttpClientWithProxySettings(":                      "egress transport: local-candidate direct dial through the channel proxy",
 	"service/node_egress.go|newNodeEgressClient|&http.Client{":                              "egress transport: mTLS client to a bound egress node",
-	"service/node_egress.go|withNodeEgressPurposeTransport|GetHttpClientWithProxySettings(": "egress transport: direct channel keeps its proxy client",
+	"service/node_egress.go|withNodeEgressRequestTransport|GetHttpClientWithProxySettings(": "egress transport: direct channel keeps its proxy client",
 	"service/node_egress_channel.go|ChannelEgressClient|&http.Client{":                      "egress entry point: wraps the resolved transport",
 	"service/node_egress_channel.go|ChannelEgressClient|GetHttpClientWithProxySettings(":    "egress entry point: an unbound channel keeps its proxy client",
 	"service/node_egress_channel.go|ChannelEgressTransport|GetHttpClientWithProxySettings(": "egress entry point: unbound channel keeps its proxy client",
@@ -215,6 +215,7 @@ func TestChannelEgressGuardCoversEveryChannelEntryPoint(t *testing.T) {
 		"relay/mjproxy_handler.go",
 		"controller/midjourney.go",
 		"controller/video_proxy.go",
+		"service/channel_checkin_site.go",
 		"service/channel_management_request.go",
 		"service/codex_models.go",
 		"service/codex_oauth.go",
