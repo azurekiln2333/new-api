@@ -159,7 +159,7 @@ func ChannelEgressTransport(ctx context.Context, request ChannelEgressRequest, n
 		// policy is refused instead of silently leaving the process directly.
 		return nil, channelEgressReasonError(channelEgressReasonDraftChannel)
 	}
-	return withNodeEgressPurposeTransport(ctx, request.ChannelID, request.Settings, request.Purpose, next)
+	return withNodeEgressRequestTransport(ctx, request, next)
 }
 
 // Failure reasons a bound channel reports instead of dialing directly.

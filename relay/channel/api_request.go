@@ -764,14 +764,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// All HTTP/form/task callers have finished upstream signing here. Bind to
 	// this attempt, never an ingress context's earlier selected channel.
 	if info.ChannelMeta != nil {
-		if info.ChannelMeta != nil {
-			relayClient.Transport, err = service.ChannelEgressTransport(req.Context(), service.ChannelEgressRequest{
-				ChannelID: info.ChannelMeta.ChannelId, Settings: info.ChannelMeta.ChannelSetting, Purpose: service.ChannelEgressRelayRequest,
-				AllowDisabled: info.IsChannelTest,
-			}, relayClient.Transport)
-			if err != nil {
-				return nil, err
-			}
+		relayClient.Transport, err = service.ChannelEgressTransport(req.Context(), service.ChannelEgressRequest{
+			ChannelID: info.ChannelMeta.ChannelId, Settings: info.ChannelMeta.ChannelSetting, Purpose: service.ChannelEgressRelayRequest,
+			AllowDisabled: info.IsChannelTest,
+		}, relayClient.Transport)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if common2.DebugEnabled && req != nil && req.URL != nil {

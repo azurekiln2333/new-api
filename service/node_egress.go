@@ -1776,12 +1776,18 @@ func nodeEgressInstanceApplied(instance *model.SystemInstance, egressRevision, c
 // WithNodeEgressTransport composes only the attempt's shallow client copy.
 // Legacy/direct requests return the original transport with zero extra I/O.
 func WithNodeEgressTransport(ctx context.Context, channelID int, settings dto.ChannelSettings, next http.RoundTripper) (http.RoundTripper, error) {
-	return withNodeEgressPurposeTransport(ctx, channelID, settings, ChannelEgressRelayRequest, next)
+	return withNodeEgressRequestTransport(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressRelayRequest}, next)
 }
 
 // withNodeEgressPurposeTransport is the one egress entry point: every channel
 // outbound request, not only a relay call, resolves its client here.
 func withNodeEgressPurposeTransport(ctx context.Context, channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, next http.RoundTripper) (http.RoundTripper, error) {
+	return withNodeEgressRequestTransport(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: purpose}, next)
+}
+
+func withNodeEgressRequestTransport(ctx context.Context, request ChannelEgressRequest, next http.RoundTripper) (http.RoundTripper, error) {
+	channelID, settings, purpose := request.ChannelID, request.Settings, request.Purpose
+	allowDisabled := request.AllowDisabled && purpose == ChannelEgressRelayRequest
 	if err := settings.NormalizeEgressNodePolicy(); err != nil {
 		return nil, nodeEgressErrorf(nodeEgressReasonRejected, channelID, "")
 	}
@@ -1800,7 +1806,7 @@ func withNodeEgressPurposeTransport(ctx context.Context, channelID int, settings
 	}
 	// The administrator test mark travels on the attempt context, so a channel
 	// test of a disabled channel resolves here exactly as it does downstream.
-	channelTest := nodeEgressIsChannelTest(ctx)
+	channelTest := nodeEgressIsChannelTest(ctx) || allowDisabled
 	snapshot := nodeEgressSnapshotWait(ctx)
 	if !nodeEgressSnapshotIsCurrent(snapshot) {
 		return nil, nodeEgressErrorf(nodeEgressReasonSyncing, channelID, "")
@@ -1873,7 +1879,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		return nil, nodeEgressErrorf(nodeEgressReasonSyncing, transport.channelID, "")
 	}
 	now := common.GetTimestamp()
-	channelTest := nodeEgressIsChannelTest(req.Context())
+	channelTest := nodeEgressIsChannelTest(req.Context()) || transport.channelTest
 	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, transport.channelID, transport.settings, now, channelTest)
 	if err != nil {
 		// A channel this node has not applied yet reports syncing so the caller

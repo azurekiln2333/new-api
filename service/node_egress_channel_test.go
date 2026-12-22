@@ -261,6 +261,16 @@ func channelEgressPurposeURL(purpose ChannelEgressPurpose) (string, string) {
 	return http.MethodPost, "https://api.openai.com/v1/models"
 }
 
+// disableChannel marks the fixture channel manually disabled and republishes
+// both nodes' view, matching an administrator test of a saved disabled channel.
+func (fixture *channelEgressTwoInstances) disableChannel(t *testing.T) {
+	t.Helper()
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.channel.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	require.NoError(t, PublishNodeEgressRuntimeSnapshot(t.Context()))
+	markEgressTopicsApplied(t)
+	observeEgressTargets(t)
+}
+
 // retypeChannel changes the channel's type after the fixture published its
 // snapshot, then republishes and re-probes so the decision matches the new row.
 // Purposes whose official allowlist depends on the channel type need this.
@@ -378,6 +388,44 @@ func TestChannelEgressCredentialRefreshLeavesFromBoundNode(t *testing.T) {
 	assert.Equal(t, "POST https://auth.openai.com/oauth/token", fixture.upstreamURL.Load())
 	assert.Contains(t, fixture.upstreamBody.Load(), "grant_type=refresh_token")
 	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never exchange its credential from this node")
+}
+
+// TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode drives the
+// real relay entry point used by an administrator channel test. A disabled
+// channel is refused for ordinary traffic, but the marked diagnostic reaches
+// only the bound node and never dials from this instance.
+func TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	fixture.disableChannel(t)
+
+	body := `{"model":"gpt-4o"}`
+	roundTrip := func(allowDisabled bool) error {
+		transport, err := ChannelEgressTransport(t.Context(), ChannelEgressRequest{
+			ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: ChannelEgressRelayRequest, AllowDisabled: allowDisabled,
+		}, firstByteTestTransport(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }))
+		if err != nil {
+			return err
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://api.openai.com/v1/chat/completions", strings.NewReader(body))
+		require.NoError(t, err)
+		request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
+		response, err := transport.RoundTrip(request)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(io.Discard, response.Body)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		return nil
+	}
+
+	require.Error(t, roundTrip(false), "ordinary traffic must not use a disabled channel")
+	assert.Zero(t, fixture.upstreamHits.Load())
+	assert.Zero(t, fixture.localDirect.Load())
+
+	require.NoError(t, roundTrip(true), "an administrator diagnostic must use the bound node")
+	assert.Equal(t, int32(1), fixture.upstreamHits.Load())
+	assert.Zero(t, fixture.localDirect.Load(), "a disabled channel test must never dial locally")
 }
 
 // TestChannelEgressSendsEveryPurposeThroughBoundNode is the acceptance test: for
