@@ -188,6 +188,7 @@ test('manual channel test names the used key and translates per-key reasons on d
         'no enabled key serves this request'
       )
       await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(dialog).toHaveCount(0)
     }
   } finally {
     for (const channelId of createdChannelIds) {
