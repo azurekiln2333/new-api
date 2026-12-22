@@ -137,26 +137,26 @@ export async function batchCreateProxies(
 
 export async function testProxy(
   id: number,
-  proof: string,
-  signal: AbortSignal
+  signal?: AbortSignal
 ): Promise<ProxyTestResult> {
+  // The probe is low risk and authorized by the root browser session alone.
   const response = await api.post<Envelope<ProxyTestResult>>(
     `/api/proxy/${id}/test`,
     {},
-    proofOptions(proof, signal)
+    { signal }
   )
   return resultData(response.data)
 }
 
 export async function checkProxyQuality(
   id: number,
-  proof: string,
-  signal: AbortSignal
+  signal?: AbortSignal
 ): Promise<ProxyQualityResult> {
+  // The quality probe is low risk and authorized by the root browser session.
   const response = await api.post<Envelope<ProxyQualityResult>>(
     `/api/proxy/${id}/quality`,
     {},
-    proofOptions(proof, signal)
+    { signal }
   )
   return resultData(response.data)
 }
@@ -273,12 +273,13 @@ export async function saveMihomoSettings(
 }
 
 export async function synchronizeMihomo(
-  proof: string,
-  signal: AbortSignal
+  signal?: AbortSignal
 ): Promise<{ enabled: boolean; applied: number }> {
+  // Applying the current engine configuration is authorized by the root
+  // browser session; saving the settings themselves still needs a proof.
   const response = await api.post<
     Envelope<{ enabled: boolean; applied: number }>
-  >('/api/proxy/mihomo/sync', {}, proofOptions(proof, signal))
+  >('/api/proxy/mihomo/sync', {}, { signal })
   return resultData(response.data)
 }
 

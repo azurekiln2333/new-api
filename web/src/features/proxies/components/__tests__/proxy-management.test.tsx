@@ -352,10 +352,10 @@ async function verifyProxyAction(
 test('proxy client preserves CRUD, actions, pagination, subscriptions and mihomo contracts', async () => {
   const signal = new AbortController().signal
   const proof = 'synthetic-bound-proof'
-  const actions: ProxyAction[] = ['test', 'quality']
+  const actions: ProxyAction[] = ['create', 'update', 'delete']
   const clearUsername: ProxyInput = { username: '', clear_username: true }
   const put = vi.mocked(api.put)
-  expect(actions).toEqual(['test', 'quality'])
+  expect(actions).toEqual(['create', 'update', 'delete'])
   expect(clearUsername.clear_username).toBe(true)
 
   await getProxies(
@@ -425,22 +425,20 @@ test('proxy client preserves CRUD, actions, pagination, subscriptions and mihomo
       headers: { 'X-Security-Proof': proof },
     })
   )
-  await testProxy(7, proof, signal)
+  await testProxy(7, signal)
   expect(api.post).toHaveBeenCalledWith(
     '/api/proxy/7/test',
     {},
-    expect.objectContaining({
-      signal,
+    expect.not.objectContaining({
       singleUseAuthorization: true,
       headers: { 'X-Security-Proof': proof },
     })
   )
-  await checkProxyQuality(7, proof, signal)
+  await checkProxyQuality(7, signal)
   expect(api.post).toHaveBeenCalledWith(
     '/api/proxy/7/quality',
     {},
-    expect.objectContaining({
-      signal,
+    expect.not.objectContaining({
       singleUseAuthorization: true,
       headers: { 'X-Security-Proof': proof },
     })
@@ -512,11 +510,11 @@ test('proxy client preserves CRUD, actions, pagination, subscriptions and mihomo
       headers: { 'X-Security-Proof': proof },
     })
   )
-  await synchronizeMihomo(proof, signal)
+  await synchronizeMihomo(signal)
   expect(api.post).toHaveBeenCalledWith(
     '/api/proxy/mihomo/sync',
     {},
-    expect.objectContaining({
+    expect.not.objectContaining({
       singleUseAuthorization: true,
       headers: { 'X-Security-Proof': proof },
     })
@@ -788,7 +786,7 @@ test('actor change aborts an in-flight write and ignores its late response', asy
   )
 })
 
-test('test and quality each require their matching action-and-id bound proof', async () => {
+test('test and quality run from the browser session without a step-up proof', async () => {
   const user = setup()
   await screen.findByText('Synthetic proxy')
   for (const action of ['test', 'quality'] as const) {
@@ -800,55 +798,23 @@ test('test and quality each require their matching action-and-id bound proof', a
     const title = action === 'test' ? 'Test proxy' : 'Proxy quality'
     const dialog = await screen.findByRole('dialog', { name: title })
     await user.click(within(dialog).getByRole('button', { name: 'Run check' }))
-    expect(api.post).not.toHaveBeenCalledWith(
-      `/api/proxy/7/${action}`,
-      {},
-      expect.anything()
-    )
-    const verification = await screen.findByRole('dialog', {
-      name: 'Security verification',
-    })
-    await user.type(
-      within(verification).getByLabelText('Password', {
-        exact: true,
-        selector: 'input',
-      }),
-      'synthetic-root-password'
-    )
-    await user.click(
-      within(verification).getByRole('button', { name: 'Verify' })
-    )
-    const expectedProof = `synthetic-${action}-proof`
     await waitFor(() =>
       expect(api.post).toHaveBeenCalledWith(
         `/api/proxy/7/${action}`,
         {},
-        expect.objectContaining({
-          singleUseAuthorization: true,
-          headers: { 'X-Security-Proof': expectedProof },
-        })
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
       )
     )
-    expect(api.post).toHaveBeenCalledWith(
-      '/api/verify',
-      expect.objectContaining({
-        scope: 'proxy.manage',
-        context: { action, ids: [7] },
-      }),
-      expect.anything()
-    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Security verification' })
+    ).not.toBeInTheDocument()
     expect(api.post).not.toHaveBeenCalledWith(
-      `/api/proxy/7/${action}`,
-      {},
-      expect.objectContaining({
-        headers: {
-          'X-Security-Proof': `synthetic-${action === 'test' ? 'quality' : 'test'}-proof`,
-        },
-      })
+      '/api/verify',
+      expect.anything(),
+      expect.anything()
     )
     if (action === 'test') await within(dialog).findByText('0 ms')
     else await within(dialog).findByText('B', { exact: true })
-    expect(dialog).not.toHaveTextContent('synthetic-single-use-proof')
     await user.click(within(dialog).getByText('Close', { selector: 'button' }))
   }
 })
@@ -1134,7 +1100,6 @@ test('a managed engine listener keeps its real container host instead of being r
     expect(within(check).getByText(/Engine listener #11/)).toBeVisible()
   )
   await user.click(within(check).getByRole('button', { name: 'Run check' }))
-  await verifyProxyAction(user)
   await waitFor(() =>
     expect(within(check).getByText(/mihomo:17890/)).toBeVisible()
   )

@@ -106,6 +106,13 @@ export interface EgressCatalogState {
   refetch: () => Promise<EgressCatalogReloadResult>
 }
 
+export interface EgressCatalogPolling {
+  /** Milliseconds between endpoint refreshes; 0 or undefined disables it. */
+  pollInterval?: number
+  /** False while the tab or section is off screen: polling pauses. */
+  visible?: boolean
+}
+
 export interface EgressCatalogQueryResult {
   ok: boolean
   groups: EgressGroup[]
@@ -146,11 +153,16 @@ async function loadAllEgressPages<T>(
 }
 
 /** Shared egress catalog hook for the channel drawer and the proxies page. */
-export function useEgressCatalog(enabled: boolean): EgressCatalogState {
+export function useEgressCatalog(
+  enabled: boolean,
+  polling?: EgressCatalogPolling
+): EgressCatalogState {
   const identity = useEgressCatalogKey()
   // A root browser session is required; before it is known (or for any other
   // user) the catalog stays disabled and never queries the root-only API.
   const active = enabled && identity !== null
+  const pollInterval = polling?.pollInterval ?? 0
+  const pollVisible = polling?.visible ?? true
   const endpoints = useQuery({
     queryKey: ['egress-catalog', identity?.[1] ?? 'anonymous', 'endpoints'],
     enabled: active,
@@ -163,7 +175,12 @@ export function useEgressCatalog(enabled: boolean): EgressCatalogState {
           ),
         signal
       ),
-    staleTime: 30_000,
+    staleTime: pollInterval > 0 ? pollInterval : 30_000,
+    // Probe results change on the server repeatedly; while the tab is visible
+    // the list follows them. A hidden tab or an off-screen section stops
+    // polling and resumes from the cached rows when it is visible again.
+    refetchInterval: pollInterval > 0 && pollVisible ? pollInterval : false,
+    refetchIntervalInBackground: false,
     retry: false,
     refetchOnWindowFocus: false,
   })
