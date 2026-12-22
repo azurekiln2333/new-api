@@ -2167,7 +2167,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		}
 		if domain := NodeRelayDomain(name); domain != "" && domainSecretReady {
 			domainInfo := &SystemInstanceEgressInfo{RelayURL: domain, Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
-			if local, ok := localNodeEgressProbeState(instance, domainInfo, now); ok && local.Eligible {
+			if nodeEgressProbeEligibleForRelay(instance, domainInfo, now) {
 				candidates = append(candidates, egressCandidate{instance: instance, origin: domain, domainMode: true, digestVersion: digestVersion})
 				continue
 			}
@@ -2180,7 +2180,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 			continue
 		}
 		origin, err := NodeRelayOrigin(info.Egress.RelayURL)
-		if local, ok := localNodeEgressProbeState(instance, info.Egress, now); err == nil && origin == info.Egress.RelayURL && ok && local.Eligible {
+		if err == nil && origin == info.Egress.RelayURL && nodeEgressProbeEligibleForRelay(instance, info.Egress, now) {
 			candidates = append(candidates, egressCandidate{instance: instance, origin: info.Egress.RelayURL, domainMode: false, digestVersion: digestVersion})
 		}
 	}
