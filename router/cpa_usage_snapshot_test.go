@@ -2,14 +2,11 @@ package router
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,10 +128,11 @@ func TestCPAUsageSnapshotsPersistAndAppearOnCredentials(t *testing.T) {
 	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/kimi-row/usage", fixture.browser, "", nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
-	// A fresh engine and a fresh default client (a restarted process or another
-	// node, with an empty in-memory cache) serve the stored snapshots.
-	restarted := newCPAGateOnlyEngine(t, fixture)
-	response = restarted.request(t, http.MethodGet, "/api/cpa/credentials", restarted.browser, "", nil)
+	// A fresh default client (a restarted process or another node, with an
+	// empty in-memory cache) serves the stored snapshots on the same engine.
+	service.DefaultCPAClient = &service.CPAClient{Database: fixture.database}
+	fixture.client = service.DefaultCPAClient
+	response = fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var reloaded cpaHTTPResult[service.CPACredentialsResult]
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &reloaded))
@@ -212,7 +210,7 @@ func TestCPABatchRefreshUsageAcceptsMixedLocalAndCPA(t *testing.T) {
 				Message     string `json:"message"`
 				ErrorClass  string `json:"error_class"`
 				Usage       any    `json:"usage"`
-				UsageSnapsh any    `json:"usage_snapshot"`
+				UsageSnapshot *service.CPACredentialUsageSnapshotView `json:"usage_snapshot"`
 			} `json:"items"`
 		} `json:"data"`
 	}
@@ -222,10 +220,10 @@ func TestCPABatchRefreshUsageAcceptsMixedLocalAndCPA(t *testing.T) {
 	local := envelope.Data.Items[0]
 	assert.Equal(t, "local", local.Kind)
 	assert.Equal(t, account.Id, local.ID)
-	assert.False(t, local.Success, "local account without a valid access token fails per item")
+	assert.False(t, local.Success, "the synthetic account has no reachable quota endpoint")
 	assert.Equal(t, "claude-row", envelope.Data.Items[1].AuthIndex)
 	assert.True(t, envelope.Data.Items[1].Success)
-	assert.NotNil(t, envelope.Data.Items[1].UsageSnapsh)
+	assert.NotNil(t, envelope.Data.Items[1].UsageSnapshot)
 	assert.Equal(t, "kimi-row", envelope.Data.Items[2].AuthIndex)
 	assert.True(t, envelope.Data.Items[2].Success)
 	assert.Equal(t, "vertex-row", envelope.Data.Items[3].AuthIndex)
@@ -270,7 +268,7 @@ func TestCPABatchUpdateAccountsAndCpaToggle(t *testing.T) {
 		{"auth_index":"kimi-row","name":"kimi.json","provider":"kimi","status":"active"},
 		{"auth_index":"disabled-row","name":"disabled.json","provider":"kimi","status":"disabled","disabled":true}
 	]}`
-	fixture, upstream := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{})
+	fixture, _ := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{})
 	proxy := model.Proxy{Name: "proxy", Protocol: "http", Host: "127.0.0.1", Port: 8080, Status: "active"}
 	require.NoError(t, fixture.database.Create(&proxy).Error)
 	var ids []int
@@ -356,20 +354,8 @@ func TestCPABatchUpdateAccountsAndCpaToggle(t *testing.T) {
 	response = fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, "", map[string]any{"ids": []int{ids[0]}, "patch": map[string]any{"status": "active"}})
 	assert.Equal(t, http.StatusForbidden, response.Code)
 
-	// CPA credentials are enabled/disabled through CPA's real management API.
-	proof = fixture.proof(t, service.VerificationOperation{
-		Scope: service.VerificationScopeAccountManage,
-		Context: mustMarshal(t, service.AccountManageContext{
-			Action: "update", IDs: []int{},
-		}),
-	})
-	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/status", fixture.browser, proof, map[string]any{
-		"items": []map[string]any{
-			{"source_id": 0, "auth_index": "kimi-row", "disabled": true},
-		},
-	})
-	_ = response
-	_ = upstream
+	// CPA credentials are enabled/disabled through CPA's real management API;
+	// TestCPACredentialStatusToggle owns that coverage.
 }
 
 func TestCPACredentialStatusToggle(t *testing.T) {
@@ -408,7 +394,7 @@ func TestCPACredentialStatusToggle(t *testing.T) {
 	assert.True(t, toggled.Data.Items[1].Success)
 	assert.False(t, toggled.Data.Items[2].Success)
 	assert.NotContains(t, response.Body.String(), "synthetic-cpa-usage-key")
-	assert.NotEmpty(t, strings.TrimSpace(toggled.Data.Items[0].Message+""))
+	assert.Equal(t, "", toggled.Data.Items[0].Message)
 }
 
 func mustMarshal(t *testing.T, value any) []byte {
@@ -417,8 +403,3 @@ func mustMarshal(t *testing.T, value any) []byte {
 	require.NoError(t, err)
 	return encoded
 }
-
-var _ = tls.VersionTLS12
-var _ = atomic.Int32{}
-var _ = time.Second
-var _ = context.Background

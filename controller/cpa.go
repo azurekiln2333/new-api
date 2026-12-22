@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -440,6 +441,47 @@ func GetCPASourceCredentialUsage(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, result)
+}
+
+type cpaCredentialStatusItem struct {
+	AuthIndex string `json:"auth_index"`
+	Disabled  *bool  `json:"disabled"`
+}
+
+// PatchCPACredentialStatus enables or disables CPA credentials through CPA's
+// own /auth-files/status management API. Each item reports its own outcome.
+func PatchCPACredentialStatus(c *gin.Context) {
+	if _, ok := cpaSession(c); !ok {
+		return
+	}
+	sourceID, ok := cpaSourceID(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		Items []cpaCredentialStatusItem `json:"items"`
+	}
+	if err := common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20), &input); err != nil ||
+		len(input.Items) == 0 || len(input.Items) > 100 {
+		writeCPAError(c, model.ErrCPASettingsInvalid)
+		return
+	}
+	for _, item := range input.Items {
+		if item.AuthIndex == "" || len(item.AuthIndex) > 128 || strings.ContainsAny(item.AuthIndex, "/\\\x00\r\n") || item.Disabled == nil {
+			writeCPAError(c, model.ErrCPASettingsInvalid)
+			return
+		}
+	}
+	items := make([]gin.H, 0, len(input.Items))
+	for _, item := range input.Items {
+		result := gin.H{"auth_index": item.AuthIndex, "success": true, "message": ""}
+		if err := service.DefaultCPAClient.PatchCPACredentialStatus(c.Request.Context(), sourceID, item.AuthIndex, *item.Disabled); err != nil {
+			_, code, class, message := cpaErrorInfo(err)
+			result["success"], result["code"], result["error_class"], result["message"] = false, code, class, message
+		}
+		items = append(items, result)
+	}
+	common.ApiSuccess(c, gin.H{"items": items})
 }
 
 func cpaErrorInfo(err error) (status int, code, class, message string) {

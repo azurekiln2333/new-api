@@ -29,7 +29,26 @@ func (client *CPAClient) attachUsageSnapshots(ctx context.Context, sourceID int,
 		items[index].UsageSnapshot = nil
 	}
 	if sourceID <= 0 {
-		return nil
+		// Legacy single-source endpoints read the CPA options gate, whose
+		// settings are migrated into a CPASource row. Attach that row's
+		// snapshots so the legacy list shows the same persisted usage.
+		settings, settingsErr := model.GetCPASettings(ctx, client.database())
+		if settingsErr != nil || settings.BaseURL == "" {
+			return nil
+		}
+		sources, listErr := model.ListCPASources(ctx, client.database())
+		if listErr != nil {
+			return listErr
+		}
+		for _, source := range sources {
+			if source.BaseURL == settings.BaseURL {
+				sourceID, revision = source.Id, source.Revision
+				break
+			}
+		}
+		if sourceID <= 0 {
+			return nil
+		}
 	}
 	snapshots, err := model.GetCPAUsageSnapshots(ctx, client.database(), sourceID, revision)
 	if err != nil {

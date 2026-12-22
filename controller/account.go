@@ -296,6 +296,67 @@ func BatchClearAccountErrors(c *gin.Context) {
 	common.ApiSuccess(c, count)
 }
 
+func BatchUpdateAccounts(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	var fields map[string]common.RawMessage
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	if common.DecodeJsonBody(c.Request.Body, &fields) != nil || fields == nil {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for key := range fields {
+		if key != "ids" && key != "patch" {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	var ids []int
+	if common.Unmarshal(fields["ids"], &ids) != nil || len(ids) == 0 || len(ids) > 100 {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for _, id := range ids {
+		if id <= 0 {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	patchFields := fields["patch"]
+	if common.GetJsonType(patchFields) != "object" {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	var keys map[string]common.RawMessage
+	if common.Unmarshal(patchFields, &keys) != nil || keys == nil || len(keys) == 0 {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for key := range keys {
+		if !slices.Contains([]string{"status", "priority", "weight", "concurrency", "rate_multiplier", "proxy_id"}, key) {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	var patch model.AccountPatch
+	if common.Unmarshal(patchFields, &patch) != nil || patch.Validate() != nil {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	if !accountProof(c, "update", ids) {
+		return
+	}
+	results, err := model.BatchUpdateAccounts(c.Request.Context(), ids, patch)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	common.ApiSuccess(c, results)
+}
+
 func BatchUpdateAccountCredentials(c *gin.Context) {
 	input, ok := accountBatch(c)
 	if !ok {
@@ -340,25 +401,134 @@ func RefreshAccountUsage(c *gin.Context) {
 // Generation/connectivity tests join the future account-pool relay child.
 func TestAccount(c *gin.Context) { RefreshAccountUsage(c) }
 
+// cpaUsageTarget is one CPA credential in a batch usage refresh request.
+type cpaUsageTarget struct {
+	SourceID  int    `json:"source_id"`
+	AuthIndex string `json:"auth_index"`
+}
+
 func BatchRefreshAccountUsage(c *gin.Context) {
-	input, ok := accountBatch(c)
-	if !ok {
+	if !accountSession(c) {
 		return
 	}
-	results := make([]gin.H, 0, len(input.IDs))
-	for _, id := range input.IDs {
-		if c.Request.Context().Err() != nil {
-			accountError(c, model.ErrAccountStorage)
+	var fields map[string]common.RawMessage
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	if common.DecodeJsonBody(c.Request.Body, &fields) != nil {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for key := range fields {
+		if key != "ids" && key != "cpa" {
+			accountError(c, model.ErrAccountInvalid)
 			return
+		}
+	}
+	var ids []int
+	if raw, present := fields["ids"]; present {
+		if common.Unmarshal(raw, &ids) != nil {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	var cpaItems []cpaUsageTarget
+
+	if raw, present := fields["cpa"]; present {
+		if common.Unmarshal(raw, &cpaItems) != nil {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	if len(ids) == 0 && len(cpaItems) == 0 || len(ids) > 100 || len(cpaItems) > 100 {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for _, id := range ids {
+		if id <= 0 {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	for _, item := range cpaItems {
+		if item.SourceID <= 0 || item.AuthIndex == "" || len(item.AuthIndex) > 128 || strings.ContainsAny(item.AuthIndex, "/\\\x00\r\n") {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) == 0 {
+		// A CPA-only request keeps the older array shape out of the response:
+		// the items form is the documented shape whenever CPA items are present.
+		common.ApiSuccess(c, gin.H{"items": refreshCPAUsageItems(c, cpaItems)})
+		return
+	}
+	local := refreshLocalAccountUsage(c, ids)
+	if len(cpaItems) == 0 {
+		// Legacy request and legacy response: the original array of results.
+		common.ApiSuccess(c, local)
+		return
+	}
+	items := make([]gin.H, 0, len(local)+len(cpaItems))
+	items = append(items, local...)
+	items = append(items, refreshCPAUsageItems(c, cpaItems)...)
+	common.ApiSuccess(c, gin.H{"items": items})
+}
+
+func refreshLocalAccountUsage(c *gin.Context, ids []int) []gin.H {
+	results := make([]gin.H, 0, len(ids))
+	for _, id := range ids {
+		if c.Request.Context().Err() != nil {
+			results = append(results, gin.H{"kind": "local", "id": id, "success": false, "message": "Failed to fetch account usage"})
+			continue
 		}
 		snapshot, err := (service.AccountUsageFetcher{}).Refresh(c.Request.Context(), id)
 		message := ""
 		if err != nil {
 			message = "Failed to fetch account usage"
 		}
-		results = append(results, gin.H{"id": id, "success": err == nil, "usage_snapshot": snapshot, "message": message})
+		results = append(results, gin.H{
+			"kind": "local", "id": id, "success": err == nil, "usage_snapshot": snapshot, "message": message,
+		})
 	}
-	common.ApiSuccess(c, results)
+	return results
+}
+
+func refreshCPAUsageItems(c *gin.Context, targets []cpaUsageTarget) []gin.H {
+	items := make([]gin.H, 0, len(targets))
+	for _, target := range targets {
+		if c.Request.Context().Err() != nil {
+			items = append(items, gin.H{
+				"kind": "cpa", "source_id": target.SourceID, "auth_index": target.AuthIndex,
+				"success": false, "message": "Failed to fetch account usage",
+			})
+			continue
+		}
+		snapshot, err := service.DefaultCPAClient.RefreshCredentialUsageWithSnapshot(c.Request.Context(), target.SourceID, cpaSourceRevision(c, target.SourceID), target.AuthIndex, true)
+		if err != nil {
+			_, code, class, message := cpaErrorInfo(err)
+			items = append(items, gin.H{
+				"kind": "cpa", "source_id": target.SourceID, "auth_index": target.AuthIndex,
+				"success": false, "error_class": class, "code": code, "message": message,
+			})
+			continue
+		}
+		items = append(items, gin.H{
+			"kind": "cpa", "source_id": target.SourceID, "auth_index": target.AuthIndex,
+			"success": true, "usage_snapshot": snapshot, "message": "",
+		})
+	}
+	return items
+}
+
+// cpaSourceRevision resolves the source revision for one refresh. An unknown
+// source yields an empty revision, which the service rejects as a changed
+// setting instead of probing with stale state.
+func cpaSourceRevision(c *gin.Context, sourceID int) string {
+	source, err := model.GetCPASource(c.Request.Context(), sourceID)
+	if err != nil {
+		return ""
+	}
+	return source.Revision
 }
 
 func ImportAccounts(c *gin.Context) {

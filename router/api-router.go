@@ -307,6 +307,7 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/batch/clear-error", authz.UpstreamAccountOperate, controller.BatchClearAccountErrors)
 			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/batch/update-credentials", authz.UpstreamAccountSensitiveWrite, controller.BatchUpdateAccountCredentials)
 			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/batch/refresh-usage", authz.UpstreamAccountOperate, controller.BatchRefreshAccountUsage)
+			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/batch/update", authz.UpstreamAccountWrite, controller.BatchUpdateAccounts)
 			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/:id/usage", authz.UpstreamAccountOperate, controller.RefreshAccountUsage)
 			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/:id/test", authz.UpstreamAccountOperate, controller.TestAccount)
 		}

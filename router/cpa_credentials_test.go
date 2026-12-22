@@ -187,7 +187,7 @@ func newCPAFixture(t *testing.T) *cpaFixture {
 	})
 	common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
 	model.DB, model.LOG_DB = database, database
-	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.UserAccessToken{}, &model.Account{}, &model.CPAAccountMetadata{}, &model.CPASource{},
+	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.UserAccessToken{}, &model.Account{}, &model.Proxy{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.CPACredentialUsageSnapshot{},
 		&model.AuthFlow{}, &model.TwoFA{}, &model.TwoFABackupCode{}, &model.PasskeyCredential{}, &model.UserOAuthBinding{},
 		&model.AuditLog{}, &model.AuditEventOutbox{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	testutil.PrepareSessionSigningKey(t, database)

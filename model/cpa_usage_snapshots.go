@@ -224,6 +224,9 @@ type AccountPatch struct {
 	ProxyID        *int     `json:"proxy_id"`
 }
 
+// Validate exposes the shared batch patch validation to the controller.
+func (patch AccountPatch) Validate() error { return patch.validate() }
+
 func (patch AccountPatch) validate() error {
 	if patch.Status == nil && patch.Priority == nil && patch.Weight == nil && patch.Concurrency == nil && patch.RateMultiplier == nil && patch.ProxyID == nil {
 		return ErrAccountInvalid

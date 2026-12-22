@@ -512,7 +512,7 @@ func (client *CPAClient) TestDraftConnection(ctx context.Context, rawBaseURL, ma
 	callContext, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var result *CPACredentialsResult
-	_, err = client.executeHTTP(callContext, baseURL, managementKey, "/auth-files", nil, func(body []byte, key string, _ http.Header) (bool, error) {
+	_, err = client.executeHTTP(callContext, baseURL, managementKey, "/auth-files", "", nil, func(body []byte, key string, _ http.Header) (bool, error) {
 		parsed, parseErr := client.parseListBody(body, key, 0, "")
 		if parseErr != nil {
 			return false, parseErr
@@ -651,7 +651,7 @@ func (client *CPAClient) parseListBody(body []byte, managementKey string, source
 
 func (client *CPAClient) fetchList(ctx context.Context, sourceID int, sourceName, revision string, probe bool) (*CPACredentialsResult, error) {
 	var result *CPACredentialsResult
-	err := client.dispatch(ctx, sourceID, revision, probe, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
+	err := client.dispatch(ctx, sourceID, revision, probe, "/auth-files", "", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
 		parsed, parseErr := client.parseListBody(body, managementKey, sourceID, sourceName)
 		if parseErr != nil {
 			return false, parseErr
@@ -733,7 +733,15 @@ func (client *CPAClient) fetchCredentialUsage(ctx context.Context, sourceID int,
 	}
 	usage, class, err := client.fetchUsage(ctx, sourceID, revision, credential)
 	if class != "" {
-		return result, nil
+		// The single-credential endpoint still reports the provider class while
+		// the persisted snapshot keeps the last good usage for display.
+		switch class {
+		case cpaUsageAuthFailure:
+			return nil, ErrCPAUsageAuth
+		case cpaUsageRateLimited:
+			return nil, ErrCPARateLimited
+		}
+		return nil, ErrCPAResponse
 	}
 	if err != nil {
 		return nil, err
@@ -760,7 +768,7 @@ func (client *CPAClient) fetchUsage(ctx context.Context, sourceID int, revision 
 	}
 	var usage *AccountUsageSnapshot
 	var providerCode string
-	err = client.dispatch(ctx, sourceID, revision, false, "/api-call", request, func(body []byte, _ string, _ http.Header) (bool, error) {
+	err = client.dispatch(ctx, sourceID, revision, false, "/api-call", "", request, func(body []byte, _ string, _ http.Header) (bool, error) {
 		var payload struct {
 			StatusCode *int    `json:"status_code"`
 			Body       *string `json:"body"`
@@ -855,7 +863,7 @@ func (client *CPAClient) DownloadCredentialFiles(ctx context.Context, input CPAI
 		Size        *int64 `json:"size"`
 	}
 	selected := make([]fileIdentity, 0, len(input.AuthIndexes))
-	err := client.dispatch(ctx, 0, input.Revision, false, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
+	err := client.dispatch(ctx, 0, input.Revision, false, "/auth-files", "", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
 		var listing struct {
 			Files []fileIdentity `json:"files"`
 		}
@@ -912,7 +920,7 @@ func (client *CPAClient) DownloadCredentialFiles(ctx context.Context, input CPAI
 			return files, err
 		}
 		endpoint := "/auth-files/download?" + url.Values{"name": {identity.Name}}.Encode()
-		err := client.dispatch(ctx, 0, input.Revision, false, endpoint, nil, func(body []byte, _ string, headers http.Header) (bool, error) {
+		err := client.dispatch(ctx, 0, input.Revision, false, endpoint, "", nil, func(body []byte, _ string, headers http.Header) (bool, error) {
 			mediaType, _, contentErr := mime.ParseMediaType(headers.Get("Content-Type"))
 			disposition, parameters, attachmentErr := mime.ParseMediaType(headers.Get("Content-Disposition"))
 			if contentErr != nil || mediaType != "application/json" || attachmentErr != nil || disposition != "attachment" || parameters["filename"] != identity.Name {
@@ -952,7 +960,7 @@ type cpaDispatchPolicy struct {
 // executeHTTP sends one admitted management request through the isolated,
 // non-retrying transport. It reports the transport outcome for lease
 // finalization separately from the validated business error.
-func (client *CPAClient) executeHTTP(callContext context.Context, baseURL, managementKey, endpoint string, payload any, consume func([]byte, string, http.Header) (authenticated bool, err error), policies ...cpaDispatchPolicy) (outcome model.CPARequestOutcome, err error) {
+func (client *CPAClient) executeHTTP(callContext context.Context, baseURL, managementKey, endpoint, method string, payload any, consume func([]byte, string, http.Header) (authenticated bool, err error), policies ...cpaDispatchPolicy) (outcome model.CPARequestOutcome, err error) {
 	policy := cpaDispatchPolicy{maxBytes: 4 << 20}
 	if len(policies) > 0 {
 		policy.beforeSend = policies[0].beforeSend
@@ -961,15 +969,19 @@ func (client *CPAClient) executeHTTP(callContext context.Context, baseURL, manag
 			policy.maxBytes = policies[0].maxBytes
 		}
 	}
+	if method == "" {
+		method = http.MethodGet
+		if payload != nil {
+			method = http.MethodPost
+		}
+	}
 	var encoded []byte
-	method := http.MethodGet
 	if payload != nil {
 		var marshalErr error
 		encoded, marshalErr = common.Marshal(payload)
 		if marshalErr != nil {
 			return model.CPARequestNotSent, ErrCPAResponse
 		}
-		method = http.MethodPost
 	}
 	if callContext.Err() != nil {
 		return model.CPARequestNotSent, ErrCPATimeout
@@ -1067,7 +1079,7 @@ func (client *CPAClient) executeHTTP(callContext context.Context, baseURL, manag
 
 // consume reports a validated management response separately from any provider
 // business error. Unrecognized envelopes and incomplete responses stay unknown.
-func (client *CPAClient) dispatch(ctx context.Context, sourceID int, revision string, probe bool, endpoint string, payload any, consume func([]byte, string, http.Header) (authenticated bool, err error), policies ...cpaDispatchPolicy) (resultErr error) {
+func (client *CPAClient) dispatch(ctx context.Context, sourceID int, revision string, probe bool, endpoint, method string, payload any, consume func([]byte, string, http.Header) (authenticated bool, err error), policies ...cpaDispatchPolicy) (resultErr error) {
 	// Requests for distinct rows may arrive together from Refresh all. Keep
 	// one management request in flight per source across the cluster, but queue
 	// ordinary work while that admitted request finishes. Retry only local
@@ -1137,6 +1149,6 @@ func (client *CPAClient) dispatch(ctx context.Context, sourceID int, revision st
 	if err != nil || baseURL == "" {
 		return model.ErrCPASettingsInvalid
 	}
-	outcome, err = client.executeHTTP(callContext, baseURL, string(key), endpoint, payload, consume, policies...)
+	outcome, err = client.executeHTTP(callContext, baseURL, string(key), endpoint, method, payload, consume, policies...)
 	return err
 }
