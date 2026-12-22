@@ -47,6 +47,9 @@ type channelEgressTwoInstances struct {
 	upstreamHits atomic.Int32
 	upstreamURL  atomic.Value
 	upstreamBody atomic.Value
+	// upstreamReply is the body the bound node's upstream serves. It defaults to
+	// a generic success JSON so a test that needs a provider shape can set it.
+	upstreamReply atomic.Value
 	// localDirect counts every dial this node attempts with its own direct
 	// client. The dial itself fails, so a silent local fallback is visible as a
 	// count and never as a successful request to the wrong origin.
@@ -203,9 +206,13 @@ func setupChannelEgressTwoInstances(t *testing.T, settingsMutate func(*dto.Chann
 			fixture.upstreamURL.Store(req.Method + " " + target.String())
 			body, _ := io.ReadAll(req.Body)
 			fixture.upstreamBody.Store(string(body))
+			reply, _ := fixture.upstreamReply.Load().(string)
+			if reply == "" {
+				reply = `{"ok":true}`
+			}
 			return &http.Response{StatusCode: http.StatusOK, Proto: "HTTP/1.1",
 				Header: http.Header{"Content-Type": []string{"application/json"}},
-				Body:   io.NopCloser(bytes.NewBufferString(`{"ok":true}`))}, nil
+				Body:   io.NopCloser(bytes.NewBufferString(reply))}, nil
 		})}
 	}
 	t.Cleanup(func() { nodeEgressUpstreamClientFactory = previousUpstreamClient })
@@ -254,6 +261,25 @@ func channelEgressPurposeURL(purpose ChannelEgressPurpose) (string, string) {
 	return http.MethodPost, "https://api.openai.com/v1/models"
 }
 
+// retypeChannel changes the channel's type after the fixture published its
+// snapshot, then republishes and re-probes so the decision matches the new row.
+// Purposes whose official allowlist depends on the channel type need this.
+func (fixture *channelEgressTwoInstances) retypeChannel(t *testing.T, channelType int) {
+	t.Helper()
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.channel.Id).Update("type", channelType).Error)
+	require.NoError(t, PublishNodeEgressRuntimeSnapshot(t.Context()))
+	markEgressTopicsApplied(t)
+	observeEgressTargets(t)
+	snapshot := nodeEgressRuntimeSnapshot()
+	require.NotNil(t, snapshot)
+	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, fixture.channel.Id, fixture.settings, common.GetTimestamp(), false)
+	require.NoError(t, err)
+	fixture.decision = decision
+	targets := nodeEgressRelayTargets(decision, "node-a", common.GetTimestamp())
+	require.Len(t, targets, 1)
+	fixture.target = targets[0]
+}
+
 // TestChannelEgressFetchModelsRequestLeavesFromBoundNode drives the real model
 // discovery entry point: a management request resolves its client through the
 // channel egress policy, so the bound node performs the only upstream dial and
@@ -283,6 +309,56 @@ func TestChannelEgressFetchModelsRequestLeavesFromBoundNode(t *testing.T) {
 	_, directErr = direct.Get("https://api.openai.com/v1/models")
 	require.ErrorIs(t, directErr, errChannelEgressLocalDirect)
 	assert.Equal(t, int32(1), fixture.localDirect.Load(), "the local direct client must be the counting dialer")
+}
+
+// TestChannelEgressBalanceRequestLeavesFromBoundNode drives the balance entry
+// point the controller uses: the query is read from the bound node and this
+// node never dials, including when the balance is read twice.
+func TestChannelEgressBalanceRequestLeavesFromBoundNode(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	for range 2 {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.openai.com/v1/dashboard/billing/subscription", nil)
+		require.NoError(t, err)
+		request.Header.Set("Authorization", "Bearer sk-test")
+		response, err := DoChannelManagementRequest(ChannelManagementCall{
+			Request: request, Settings: fixture.settings, ChannelID: fixture.channel.Id, Purpose: ChannelEgressBalance,
+		})
+		require.NoError(t, err)
+		_, err = io.Copy(io.Discard, response.Body)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		assert.Equal(t, http.StatusOK, response.StatusCode)
+	}
+	assert.Equal(t, int32(2), fixture.upstreamHits.Load(), "the bound node must serve every balance read")
+	assert.Equal(t, "GET https://api.openai.com/v1/dashboard/billing/subscription", fixture.upstreamURL.Load())
+	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never dial its balance from this node")
+}
+
+// TestChannelEgressUpdateCheckLeavesFromBoundNode drives the real Codex release
+// lookup entry point: GitHub is an official update-check host, so the bound
+// node's fixed allowlist accepts it and this node never dials.
+func TestChannelEgressUpdateCheckLeavesFromBoundNode(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, func(settings *dto.ChannelSettings) {
+		settings.BaseURLs = []string{"https://chatgpt.com"}
+	})
+	fixture.upstreamReply.Store(`{"name":"rust-v1.2.3","tag_name":"rust-v1.2.3"}`)
+	fixture.retypeChannel(t, constant.ChannelTypeCodex)
+	cache := &latestCodexClientVersion
+	cache.Lock()
+	previousVersion, previousExpiry := cache.version, cache.expiresAt
+	cache.version, cache.expiresAt = "", time.Time{}
+	cache.Unlock()
+	t.Cleanup(func() {
+		cache.Lock()
+		cache.version, cache.expiresAt = previousVersion, previousExpiry
+		cache.Unlock()
+	})
+	version, err := lookupCodexModelClientVersion(t.Context(), fixture.channel.Id, fixture.settings)
+	require.NoError(t, err)
+	assert.Equal(t, "rust-v1.2.3", version)
+	assert.Equal(t, int32(1), fixture.upstreamHits.Load(), "the bound node must make the only update-check call")
+	assert.Equal(t, "GET https://api.github.com/repos/openai/codex/releases/latest", fixture.upstreamURL.Load())
+	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never dial the update check from this node")
 }
 
 // TestChannelEgressSendsEveryPurposeThroughBoundNode is the acceptance test: for
