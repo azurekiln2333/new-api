@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
@@ -468,6 +469,28 @@ func TestChannelEgressCheckinLeavesFromBoundNode(t *testing.T) {
 	assert.Contains(t, trace, "GET /api/user/checkin")
 	assert.Contains(t, trace, "POST /api/user/checkin")
 	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never check in from this node")
+}
+
+// TestChannelEgressPluginFetchLeavesFromBoundNode drives the real channel
+// plugin fetcher: the plugin's request reaches only the bound node, and the
+// plugin's allowed-host rule still applies at the receiver.
+func TestChannelEgressPluginFetchLeavesFromBoundNode(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	plugin := &jsplugin.LoadedPlugin{Meta: jsplugin.Meta{Key: "egress-fetch", AllowedHosts: []string{"api.openai.com"}}}
+	fetcher := PluginFetcher(plugin, fixture.channel.Id, "https://api.openai.com", "", fixture.settings)
+	result, err := fetcher(t.Context(), jsplugin.FetchRequest{
+		Method: http.MethodGet, URL: "https://api.openai.com/v1/chat/completions", Headers: map[string]string{"Accept": "application/json"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, result.Status)
+	assert.Equal(t, `{"ok":true}`, string(result.Body))
+	assert.Equal(t, int32(1), fixture.upstreamHits.Load())
+	assert.Equal(t, "GET https://api.openai.com/v1/chat/completions", fixture.upstreamURL.Load())
+	assert.Zero(t, fixture.localDirect.Load(), "a plugin fetch on a bound channel must never dial locally")
+
+	_, err = fetcher(t.Context(), jsplugin.FetchRequest{Method: http.MethodGet, URL: "https://attacker.example/v1/chat/completions"})
+	require.Error(t, err, "the plugin host rule must still refuse an unapproved host")
+	assert.Equal(t, int32(1), fixture.upstreamHits.Load())
 }
 
 // TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode drives the
