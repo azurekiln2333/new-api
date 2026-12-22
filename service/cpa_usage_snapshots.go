@@ -18,15 +18,15 @@ import (
 const cpaUsageMemoryTTL = 5 * time.Minute
 
 // attachUsageSnapshots reads one bulk snapshot query and overlays it onto the
-// matching credentials. It never fails a list because snapshots are missing or
-// unreadable: usage is display-only data.
+// matching credentials of this source. Credentials of other sources keep
+// whatever snapshot their own overlay already attached, so a multi-source list
+// shows every source's numbers.
 func (client *CPAClient) attachUsageSnapshots(ctx context.Context, sourceID int, revision string, items []CPACredential) error {
 	if len(items) == 0 {
 		return nil
 	}
 	for index := range items {
 		items[index].UsageSupported = CPAUsageSupported(items[index].Provider)
-		items[index].UsageSnapshot = nil
 	}
 	if sourceID <= 0 {
 		return nil
@@ -40,9 +40,11 @@ func (client *CPAClient) attachUsageSnapshots(ctx context.Context, sourceID int,
 			continue
 		}
 		row, ok := snapshots[items[index].AuthIndex]
-		if ok {
-			items[index].UsageSnapshot = cpaUsageSnapshotView(row)
+		if !ok {
+			items[index].UsageSnapshot = nil
+			continue
 		}
+		items[index].UsageSnapshot = cpaUsageSnapshotView(row)
 	}
 	return nil
 }

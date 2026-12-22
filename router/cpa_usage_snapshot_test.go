@@ -435,6 +435,57 @@ func TestCPACredentialStatusToggle(t *testing.T) {
 	assert.NotContains(t, audits[0].ParamsJson, "synthetic-cpa-usage-key")
 }
 
+func TestCPAMultiSourceCredentialsKeepEverySourceSnapshot(t *testing.T) {
+	files := `{"files":[
+		{"auth_index":"first-row","name":"first.json","provider":"kimi","status":"active"},
+		{"auth_index":"second-row","name":"second.json","provider":"kimi","status":"active"}
+	]}`
+	fixture, upstream := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{
+		"first-row":  {http.StatusOK, `{"usage":{"limit":200,"remaining":150}}`},
+		"second-row": {http.StatusOK, `{"usage":{"limit":400,"remaining":100}}`},
+	})
+	sources, err := model.ListCPASources(t.Context(), fixture.database)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	firstID := sources[0].Id
+	var firstSource model.CPASource
+	require.NoError(t, fixture.database.First(&firstSource, firstID).Error)
+	secondSource := model.CPASource{Name: "second", BaseURL: firstSource.BaseURL, SealedKey: firstSource.SealedKey, Enabled: true, Revision: "rev-second", CreatedTime: 1, UpdatedTime: 1}
+	require.NoError(t, fixture.database.Create(&secondSource).Error)
+	secondID := secondSource.Id
+
+	// Each source gets its own snapshot under its own revision. The first source
+	// row stays "rev-1" from the migrated fixture.
+	for _, target := range []map[string]any{{"source_id": firstID, "auth_index": "first-row"}, {"source_id": secondID, "auth_index": "second-row"}} {
+		response := fixture.request(t, http.MethodPost, "/api/account/batch/refresh-usage", fixture.browser, "", map[string]any{"cpa": []map[string]any{target}})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	}
+
+	// The unified list must keep the snapshot each source actually produced
+	// instead of clearing an earlier source when a later one is processed.
+	response := fixture.request(t, http.MethodGet, "/api/cpa/sources/credentials", fixture.browser, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var listed cpaHTTPResult[service.CPACredentialsResult]
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
+	require.Len(t, listed.Data.Items, 4)
+	byKey := map[string]service.CPACredential{}
+	for _, item := range listed.Data.Items {
+		byKey[fmt.Sprintf("%d/%s", item.SourceID, item.AuthIndex)] = item
+	}
+	// Both sources list every auth index of the shared fixture upstream, but
+	// only the refreshed pair has a snapshot. A later source must not clear an
+	// earlier source's row.
+	firstRow := byKey[fmt.Sprintf("%d/first-row", firstID)]
+	require.NotNil(t, firstRow.UsageSnapshot, "the first source snapshot survives")
+	assert.Contains(t, string(firstRow.UsageSnapshot.Usage), `"remaining":150`)
+	secondRow := byKey[fmt.Sprintf("%d/second-row", secondID)]
+	require.NotNil(t, secondRow.UsageSnapshot, "the second source snapshot survives")
+	assert.Contains(t, string(secondRow.UsageSnapshot.Usage), `"remaining":100`)
+	assert.Nil(t, byKey[fmt.Sprintf("%d/second-row", firstID)].UsageSnapshot)
+	assert.Nil(t, byKey[fmt.Sprintf("%d/first-row", secondID)].UsageSnapshot)
+	assert.Len(t, upstream.calls(), 2)
+}
+
 func mustMarshal(t *testing.T, value any) []byte {
 	t.Helper()
 	encoded, err := common.Marshal(value)
