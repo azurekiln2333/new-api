@@ -27,7 +27,7 @@ import {
 /** Stand-in for i18next: echoes the key so the assertions read as source text. */
 function echo(key: string, options?: Record<string, unknown>): string {
   if (!options) return key
-  return key.replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
+  return key.replaceAll(/\{\{(\w+)\}\}/g, (_, name: string) =>
     String(options[name] ?? '')
   )
 }
