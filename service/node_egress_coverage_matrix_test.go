@@ -41,7 +41,7 @@ var channelEgressCoverageMatrix = []channelEgressCoverageRow{
 	{"site check-in", "service.channelCheckinSiteAdapter.request", "unified entry", "bound node", "TestChannelEgressCheckinLeavesFromBoundNode", ""},
 	{"task plugin fetch", "service.PluginFetcher", "unified entry", "bound node", "TestChannelEgressPluginFetchLeavesFromBoundNode", ""},
 	{"Midjourney request", "service.DoMidjourneyHttpRequest", "unified entry", "bound node", "TestChannelEgressMidjourneyRequestLeavesFromBoundNode", ""},
-	{"Midjourney proxy", "relay/mjproxy_handler.go", "unified entry", "bound node", "TestChannelEgressSendsEveryPurposeThroughBoundNode", ""},
+	{"Midjourney proxy", "relay/mjproxy_handler.go", "unified entry", "bound node or refused", "TestRelayMidjourneyImageRefusesBoundChannelWithoutEgressPath", ""},
 	{"video proxy", "controller/video_proxy.go", "unified entry", "bound node or refused", "TestProxyTaskMediaRefusesBoundChannelWithoutEgressPath", ""},
 	{"generic relay", "relay/channel.DoApiRequest", "unified entry", "bound node", "TestAPIRequestRefusesBoundChannelWithoutEgressPath", ""},
 	{"WebSocket relay", "service.DialChannelEgressWebSocket", "unified entry", "bound node", "TestChannelEgressWebSocketBidirectional", ""},
