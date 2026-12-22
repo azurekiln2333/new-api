@@ -4723,6 +4723,7 @@
     "Key": "Khóa",
     "Key {{id}} budget": "Ngân sách khóa {{id}}",
     "Key #{{index}}": "Khóa #{{index}}",
+    "Key #{{index}} ({{name}})": "Khóa #{{index}} ({{name}})",
     "Key added. Set its user, models and quota below.": "Đã thêm khóa. Đặt người dùng, mô hình và hạn mức bên dưới.",
     "Key allocation has active requests or tasks": "Khóa có yêu cầu hoặc tác vụ đang chạy",
     "Key already assigned to another row": "Khóa đã được gán cho hàng khác",

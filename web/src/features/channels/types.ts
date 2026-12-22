@@ -355,6 +355,10 @@ export interface ChannelTestDiagnostic {
   responseBodyTruncated: boolean
   /** R64 evidence, or null when this test produced no upstream error. */
   upstreamError: ChannelTestUpstreamError | null
+  /** Key of the channel that served a manual test; -1 for a single-key channel. */
+  keyIndex: number | null
+  /** Operator name of that key, when the server knows one. */
+  keyName: string | null
 }
 
 /**
@@ -381,6 +385,10 @@ export interface ChannelTestResponse {
   message?: string
   error_code?: string
   time?: number
+  /** Key that served this test: -1 when the channel has one key. */
+  key_index?: number
+  /** Operator name of that key, when one is set. */
+  key_name?: string
   data?: {
     response_time?: number
     error?: string

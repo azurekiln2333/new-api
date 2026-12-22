@@ -4723,6 +4723,7 @@
     "Key": "Clé",
     "Key {{id}} budget": "Budget de la clé {{id}}",
     "Key #{{index}}": "Clé n° {{index}}",
+    "Key #{{index}} ({{name}})": "Clé n°{{index}} ({{name}})",
     "Key added. Set its user, models and quota below.": "Clé ajoutée. Définissez son utilisateur, ses modèles et son quota ci-dessous.",
     "Key allocation has active requests or tasks": "La clé a des requêtes ou tâches en cours",
     "Key already assigned to another row": "Clé déjà attribuée à une autre ligne",

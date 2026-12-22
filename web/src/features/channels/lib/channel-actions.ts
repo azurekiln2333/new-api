@@ -121,6 +121,8 @@ function getChannelTestDiagnostic(
   const encodedBody = new TextEncoder().encode(rawBody)
   const bodyLimit = 16 * 1024
   const truncated = encodedBody.length > bodyLimit
+  const keyIndex = response?.key_index
+  const keyName = response?.key_name
   return {
     upstreamStatus:
       typeof upstreamStatus === 'number' &&
@@ -137,6 +139,14 @@ function getChannelTestDiagnostic(
     responseBodyTruncated:
       truncated || response?.response_body_truncated === true,
     upstreamError: getChannelTestUpstreamError(response),
+    // A single-key channel reports -1: it has no key number to show, so the
+    // dialog falls back to the channel itself.
+    keyIndex:
+      typeof keyIndex === 'number' && Number.isInteger(keyIndex) && keyIndex >= 0
+        ? keyIndex
+        : null,
+    keyName:
+      typeof keyName === 'string' && keyName.trim() ? keyName.trim() : null,
   }
 }
 

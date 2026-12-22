@@ -4723,6 +4723,7 @@
     "Key": "密钥",
     "Key {{id}} budget": "密钥条目 {{id}} 的预算",
     "Key #{{index}}": "密钥 #{{index}}",
+    "Key #{{index}} ({{name}})": "密钥 #{{index}}（{{name}}）",
     "Key added. Set its user, models and quota below.": "已添加密钥，请在下方设置用户、模型及额度。",
     "Key allocation has active requests or tasks": "密钥仍有进行中的请求或任务",
     "Key already assigned to another row": "该密钥已分配给其他行",

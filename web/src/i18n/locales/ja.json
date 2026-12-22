@@ -4723,6 +4723,7 @@
     "Key": "キー",
     "Key {{id}} budget": "キー {{id}} の予算",
     "Key #{{index}}": "キー #{{index}}",
+    "Key #{{index}} ({{name}})": "キー #{{index}}（{{name}}）",
     "Key added. Set its user, models and quota below.": "キーを追加しました。以下でユーザー、モデル、上限を設定してください。",
     "Key allocation has active requests or tasks": "キーに実行中のリクエストまたはタスクがあります",
     "Key already assigned to another row": "このキーは別の行に割り当て済みです",

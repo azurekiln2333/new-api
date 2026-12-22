@@ -144,6 +144,9 @@ type TestResult = {
   responseBodyTruncated?: boolean
   /** R64 top-level `upstream_error` evidence, read as-is from the server. */
   upstreamError?: ChannelTestUpstreamError | null
+  /** The key that served a manual test, named by number and operator name. */
+  keyIndex?: number | null
+  keyName?: string | null
   keyEntryId?: string
   keyRevision?: number
   outOfScope?: boolean
@@ -2000,6 +2003,23 @@ function getResponseSummaryLine(
   return normalizeInlineError(upstreamText || failureSummary)
 }
 
+function formatTestKeyLabel(
+  result: TestResult,
+  t: (key: string, options?: Record<string, unknown>) => string
+): string {
+  if (result.keyName) {
+    return typeof result.keyIndex === 'number'
+      ? t('Key #{{index}} ({{name}})', {
+          index: result.keyIndex + 1,
+          name: result.keyName,
+        })
+      : result.keyName
+  }
+  return typeof result.keyIndex === 'number'
+    ? t('Key #{{index}}', { index: result.keyIndex + 1 })
+    : ''
+}
+
 function TestResultCell({
   result,
   model,
@@ -2044,6 +2064,7 @@ function TestResultCell({
   const displayStatus = hasUpstreamStatus(result.upstreamStatus)
     ? result.upstreamStatus
     : (result.upstreamError?.status ?? null)
+  const keyLabel = formatTestKeyLabel(result, t)
 
   // The whole cell opens the existing details sheet: an overlay button covers
   // the cell interior so the pointer target is larger than the text, while the
@@ -2067,6 +2088,14 @@ function TestResultCell({
         {responseTime && (
           <span className='text-muted-foreground shrink-0 tabular-nums'>
             {responseTime}
+          </span>
+        )}
+        {keyLabel && (
+          <span
+            className='text-muted-foreground shrink-0'
+            data-testid={`channel-test-key-${model}`}
+          >
+            {keyLabel}
           </span>
         )}
         <span
@@ -2191,6 +2220,16 @@ function TestDetailsSheet(props: {
                   {props.details.model}
                 </p>
               </section>
+              {formatTestKeyLabel(result, t) && (
+                <section className='space-y-1'>
+                  <div className='text-muted-foreground text-xs font-medium'>
+                    {t('Tested key')}
+                  </div>
+                  <p className='text-sm font-medium break-all'>
+                    {formatTestKeyLabel(result, t)}
+                  </p>
+                </section>
+              )}
               <section className='space-y-1'>
                 <div className='text-muted-foreground text-xs font-medium'>
                   {t('Upstream HTTP status')}

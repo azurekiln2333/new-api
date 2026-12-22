@@ -4723,6 +4723,7 @@
     "Key": "Ключ",
     "Key {{id}} budget": "Бюджет ключа {{id}}",
     "Key #{{index}}": "Ключ № {{index}}",
+    "Key #{{index}} ({{name}})": "Ключ №{{index}} ({{name}})",
     "Key added. Set its user, models and quota below.": "Ключ добавлен. Ниже задайте пользователя, модели и лимит.",
     "Key allocation has active requests or tasks": "У ключа есть активные запросы или задачи",
     "Key already assigned to another row": "Ключ уже назначен другой строке",

@@ -4723,6 +4723,7 @@
     "Key": "Key",
     "Key {{id}} budget": "Key {{id}} budget",
     "Key #{{index}}": "Key #{{index}}",
+    "Key #{{index}} ({{name}})": "Key #{{index}} ({{name}})",
     "Key added. Set its user, models and quota below.": "Key added. Set its user, models and quota below.",
     "Key allocation has active requests or tasks": "Key has active requests or tasks",
     "Key already assigned to another row": "Key already assigned to another row",
