@@ -22,8 +22,8 @@ type modelKeyRouteRequest struct {
 }
 
 type modelKeyRoutePriorityChange struct {
-	EntryID  string `json:"entry_id"`
-	Priority *int64 `json:"priority"`
+	EntryID  string          `json:"entry_id"`
+	Priority json.RawMessage `json:"priority"`
 }
 
 type modelKeyRouteResponseItem struct {
@@ -94,15 +94,31 @@ func SaveModelKeyRouteOrder(c *gin.Context) {
 		}
 		entryIDs = append(entryIDs, entryID)
 	}
-	priorities := make(map[int64]int64, len(request.PriorityChanges))
+	priorities := make(map[int64]*int64, len(request.PriorityChanges))
 	for _, change := range request.PriorityChanges {
 		entryID, err := strconv.ParseInt(change.EntryID, 10, 64)
 		_, duplicate := priorities[entryID]
-		if err != nil || entryID <= 0 || strconv.FormatInt(entryID, 10) != change.EntryID || duplicate || change.Priority == nil {
+		if err != nil || entryID <= 0 || strconv.FormatInt(entryID, 10) != change.EntryID || duplicate {
 			common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
 			return
 		}
-		priorities[entryID] = *change.Priority
+		// An explicit null restores the inherited priority, so undo can remove
+		// an override the renumber wrote instead of freezing its value.
+		raw, ok := decodeModelKeyRouteSetting(change.Priority)
+		if !ok {
+			common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+			return
+		}
+		if raw == nil {
+			priorities[entryID] = nil
+			continue
+		}
+		value, ok := decodeKeyRoutingInt(raw)
+		if !ok || value < -model.MaxKeyRoutingPriority || value > model.MaxKeyRoutingPriority {
+			common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+			return
+		}
+		priorities[entryID] = &value
 	}
 	order, err := model.SaveModelKeyRouteOrderWithPriorities(request.Model, request.Group, request.Revision, entryIDs, priorities)
 	if err != nil {

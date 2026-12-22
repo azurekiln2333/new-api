@@ -468,7 +468,8 @@ export type ModelKeyRouteSave = ModelKeyRouteReset & {
 
 export type ModelKeyRoutePriorityChange = {
   entry_id: string
-  priority: number
+  /** Null restores the inherited priority, which undo needs after a renumber. */
+  priority: number | null
 }
 
 export type ModelKeyRouteSettings = ModelKeyRouteReset & {
