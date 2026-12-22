@@ -204,7 +204,42 @@ func TestNodeEgressProbeMemorySharedAcrossInstances(t *testing.T) {
 	assert.True(t, nodeEgressProbeEligibleForRelay(instance, info, common.GetTimestamp()))
 }
 
-// TestNodeEgressProbeMemoryDomainTimeoutMatchesDomainPath proves a domain-mode
+// TestNodeEgressProbeMemoryFailureReasons keeps a timeout and an HTTP 502
+// distinguishable: the list shows the category, not one catch-all "unhealthy".
+func TestNodeEgressProbeMemoryFailureReasons(t *testing.T) {
+	probeMemorySecret(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream down", http.StatusBadGateway)
+	}))
+	t.Cleanup(server.Close)
+	parsed, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	now := common.GetTimestamp()
+	target := &model.SystemInstance{NodeName: "probe-memory-node", StartedAt: 1700000001, LastSeenAt: now}
+	previousLookup := nodeEgressInstanceLookup
+	nodeEgressInstanceLookup = func(name string, _ int64) *model.SystemInstance {
+		return &model.SystemInstance{NodeName: name, StartedAt: target.StartedAt, LastSeenAt: now}
+	}
+	t.Cleanup(func() { nodeEgressInstanceLookup = previousLookup })
+	previousFactory := nodeEgressHTTPClientFactory
+	nodeEgressHTTPClientFactory = func(_ string, _ string) (*http.Client, error) { return server.Client(), nil }
+	t.Cleanup(func() { nodeEgressHTTPClientFactory = previousFactory })
+	probeMemoryResetObservations(t)
+
+	observation := ProbeNodeEgress(t.Context(), target, &SystemInstanceEgressInfo{RelayURL: "https://" + parsed.Host, Ready: true, ProtocolVersion: NodeEgressProtocolVersion})
+	assert.Equal(t, "http_status", observation.FailureReason)
+	assert.Equal(t, "502", observation.FailureDetail)
+
+	timeoutClient := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return nil, context.DeadlineExceeded }}}
+	request := nodeEgressProbeRequest{Version: NodeEgressProtocolVersion, Action: "probe", Source: strings.Repeat("s", 20), SourceStartedAt: 1700000000,
+		Target: target.NodeName, StartedAt: target.StartedAt, Origin: "https://probe-memory.invalid", Timestamp: now, Nonce: "probe-memory-nonce-0123456789"}
+	request.MAC = request.signatureWithMode(false)
+	ready, reason, _, err := probeNodeEgressWithMode(t.Context(), timeoutClient, request, false)
+	assert.False(t, ready)
+	assert.Error(t, err)
+	assert.Equal(t, "timeout", reason, "a dial deadline is a timeout, not a generic failure")
+}
+
 // probe waits 10 seconds, so a slow public relay is not reported as a failure.
 func TestNodeEgressProbeMemoryDomainTimeoutMatchesDomainPath(t *testing.T) {
 	probeMemorySecret(t)

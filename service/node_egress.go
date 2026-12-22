@@ -1160,11 +1160,14 @@ func probeNodeEgressWithMode(ctx context.Context, client *http.Client, request n
 	if err != nil {
 		return false, "connect", "body", ErrNodeEgressUnavailable
 	}
-	if len(body) > 4096 || common.Unmarshal(body, &map[string]any{}) != nil {
+	if len(body) > 4096 {
 		return false, "rejected", "response", ErrNodeEgressUnavailable
 	}
 	if response.StatusCode != http.StatusOK {
 		return false, "http_status", strconv.Itoa(response.StatusCode), ErrNodeEgressUnavailable
+	}
+	if common.Unmarshal(body, &map[string]any{}) != nil {
+		return false, "rejected", "response", ErrNodeEgressUnavailable
 	}
 	var reply nodeEgressProbeResponse
 	if common.Unmarshal(body, &reply) != nil || reply.Version != NodeEgressProtocolVersion || reply.Node != request.Target || reply.StartedAt != request.StartedAt ||
@@ -1178,6 +1181,16 @@ func nodeEgressProbeErrorReason(err error) string {
 	var urlError *url.Error
 	if errors.As(err, &urlError) && urlError.Timeout() {
 		return "timeout"
+	}
+	var dnsError *net.DNSError
+	if errors.As(err, &dnsError) {
+		return "dns"
+	}
+	var recordHeader tls.RecordHeaderError
+	var verifyError *tls.CertificateVerificationError
+	var alertError tls.AlertError
+	if errors.As(err, &recordHeader) || errors.As(err, &verifyError) || errors.As(err, &alertError) {
+		return "tls"
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), os.IsTimeout(err):
