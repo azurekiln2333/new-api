@@ -312,6 +312,34 @@ test('wire percentages coexist with legacy windows without duplicate rendering a
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
 })
 
+test('a window appearing after a long idle mount uses the current clock for its reset countdown', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-22T00:00:00Z'))
+    const view = render(<AccountUsageMeter snapshot={null} />)
+    act(() => {
+      vi.advanceTimersByTime(30 * 60_000)
+    })
+    const resetAt = Math.floor(Date.now() / 1000) + 1800
+    view.rerender(
+      <AccountUsageMeter
+        snapshot={{
+          fetched_at: Math.floor(Date.now() / 1000),
+          five_hour: {
+            utilization: 12,
+            resets_at: new Date(resetAt * 1000).toISOString(),
+          },
+        }}
+      />
+    )
+    expect(screen.getByRole('group', { name: '5h' })).toHaveTextContent(
+      'in 30 minutes'
+    )
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('reset countdown advances on the minute interval when a window has a reset time', () => {
   vi.useFakeTimers()
   try {
