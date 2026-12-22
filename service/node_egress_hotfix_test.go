@@ -800,6 +800,11 @@ func TestNodeEgressChannelTestOnlyThroughMarkedAttempt(t *testing.T) {
 // like a real peer that has already applied the same topics.
 func postNodeEgressControl(t *testing.T, encoded, body []byte, origin string, egressRevision, channelRevision int64) *httptest.ResponseRecorder {
 	t.Helper()
+	// A peer's heartbeat and applied revisions changed, so the short shared
+	// cache must not answer with the row this test read before.
+	nodeEgressHeartbeatCache.Lock()
+	nodeEgressHeartbeatCache.entries = map[string]nodeEgressHeartbeatEntry{}
+	nodeEgressHeartbeatCache.Unlock()
 	nodeSync.mu.Lock()
 	oldStates := nodeSync.states
 	nodeSync.states = map[string]NodeSyncTopicState{

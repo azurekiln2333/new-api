@@ -61,6 +61,14 @@ const (
 	nodeEgressClockSkewSeconds int64 = 30
 )
 
+// How long a sender waits, before writing anything, for a refreshed runtime
+// snapshot after a channel revision was applied by the sync topic but not yet
+// republished. Variables so a test can shorten them.
+var (
+	nodeEgressSnapshotWaitWindow   = 2 * time.Second
+	nodeEgressSnapshotPollInterval = 50 * time.Millisecond
+)
+
 // Forwarding failure reasons. They name the concrete cause in the relay error
 // and never carry a key, signature, token or request body.
 const (
@@ -465,10 +473,11 @@ var (
 	nodeEgressUpstreamClientFactory = newNodeEgressUpstreamClient
 	nodeEgressRelaySender           = sendNodeEgressWithMode
 	nodeEgressSyncingRetryWindowVar = 5 * time.Second
-	// nodeEgressInstanceLookup resolves a node's live heartbeat row. Tests
-	// replace it to isolate liveness from a snapshot's older heartbeat copy;
-	// production always reads the registry row through the short shared cache.
+	// nodeEgressInstanceLookup resolves a node's live heartbeat row through the
+	// short shared cache. Tests replace it to isolate liveness from a snapshot's
+	// older heartbeat copy.
 	nodeEgressInstanceLookup = lookupNodeEgressInstanceCached
+	nodeEgressSnapshotWait   = waitForCurrentNodeEgressSnapshot
 )
 
 // nodeEgressHeartbeatCache keeps the last heartbeat reads for one or two seconds.
@@ -480,6 +489,10 @@ var nodeEgressHeartbeatCache = struct {
 	sync.Mutex
 	entries map[string]nodeEgressHeartbeatEntry
 }{entries: make(map[string]nodeEgressHeartbeatEntry)}
+
+// nodeEgressHeartbeatReader reads one registry row. Tests replace it to count
+// reads without a database.
+var nodeEgressHeartbeatReader = readNodeEgressInstance
 
 type nodeEgressHeartbeatEntry struct {
 	instance *model.SystemInstance
@@ -501,7 +514,7 @@ func lookupNodeEgressInstanceCached(nodeName string, now int64) *model.SystemIns
 		return entry.instance
 	}
 	nodeEgressHeartbeatCache.Unlock()
-	instance, err := readNodeEgressInstance(nodeName)
+	instance, err := nodeEgressHeartbeatReader(nodeName)
 	if err != nil {
 		if cached && entry.instance != nil {
 			return entry.instance
@@ -527,7 +540,7 @@ func lookupNodeEgressInstanceCached(nodeName string, now int64) *model.SystemIns
 // read itself succeeded, so a caller can fall back to the snapshot instead of
 // treating a failed read as an offline node.
 func lookupNodeEgressInstanceFresh(nodeName string) (*model.SystemInstance, error) {
-	instance, err := readNodeEgressInstance(nodeName)
+	instance, err := nodeEgressHeartbeatReader(nodeName)
 	if err != nil {
 		return nil, err
 	}
@@ -1237,12 +1250,43 @@ func nodeEgressSendWithRetry(ctx context.Context, req *http.Request, control nod
 	}
 }
 
+// waitForCurrentNodeEgressSnapshot waits for the runtime snapshot to catch up
+// with an applied channel revision before a request is written. The channel
+// topic can apply a new revision up to 30 seconds before the snapshot refresh
+// publishes it, and the receiver answers that window with syncing; waiting here
+// makes that propagation gap invisible to callers.
+func waitForCurrentNodeEgressSnapshot(ctx context.Context) *model.EgressRuntimeSnapshot {
+	return waitForCurrentNodeEgressSnapshotAt(ctx, nodeEgressRuntimeSnapshot)
+}
+
+// waitForCurrentNodeEgressSnapshotAt is the same wait with an injected reader, so
+// a test can drive the snapshot publication without global state.
+func waitForCurrentNodeEgressSnapshotAt(ctx context.Context, read func() *model.EgressRuntimeSnapshot) *model.EgressRuntimeSnapshot {
+	deadline := time.Now().Add(nodeEgressSnapshotWaitWindow)
+	for {
+		snapshot := read()
+		if nodeEgressSnapshotIsCurrent(snapshot) {
+			return snapshot
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 || ctx.Err() != nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(min(nodeEgressSnapshotPollInterval, remaining)):
+		}
+	}
+}
+
 // nodeEgressActiveInstance returns a node's heartbeat for the forwarding path.
-// A failed registry read falls back to the snapshot copy, which still has to be
-// fresh; otherwise one transient database error reads as an offline peer.
+// It uses the shared short cache, so the receiver does not run one database read
+// per request; a failed registry read falls back to the snapshot copy, which
+// still has to be fresh, instead of reading as an offline peer.
 func nodeEgressActiveInstance(snapshot *model.EgressRuntimeSnapshot, name string, now int64) *model.SystemInstance {
-	instance, err := lookupNodeEgressInstanceFresh(name)
-	if err == nil && nodeEgressHeartbeatLive(instance, now) {
+	instance := nodeEgressInstanceLookup(name, now)
+	if nodeEgressHeartbeatLive(instance, now) {
 		return instance
 	}
 	return nodeEgressInstance(snapshot, name, now)
@@ -1733,11 +1777,11 @@ func WithNodeEgressTransport(ctx context.Context, channelID int, settings dto.Ch
 	// The administrator test mark travels on the attempt context, so a channel
 	// test of a disabled channel resolves here exactly as it does downstream.
 	channelTest := nodeEgressIsChannelTest(ctx)
-	now := common.GetTimestamp()
-	snapshot := nodeEgressRuntimeSnapshot()
+	snapshot := nodeEgressSnapshotWait(ctx)
 	if !nodeEgressSnapshotIsCurrent(snapshot) {
 		return nil, nodeEgressErrorf(nodeEgressReasonSyncing, channelID, "")
 	}
+	now := common.GetTimestamp()
 	if _, err := resolveNodeEgressPolicyForSnapshot(snapshot, channelID, settings, now, channelTest); err != nil {
 		return nil, nodeEgressErrorf(nodeEgressPolicyFailureReason(snapshot, channelID, settings, now, channelTest), channelID, "")
 	}
@@ -1794,11 +1838,11 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	if req.Context().Value(nodeEgressHopKey{}) != nil || common.IsSiteReview(req.Context()) {
 		return nil, nodeEgressError()
 	}
-	now := common.GetTimestamp()
-	snapshot := nodeEgressRuntimeSnapshot()
+	snapshot := nodeEgressSnapshotWait(req.Context())
 	if !nodeEgressSnapshotIsCurrent(snapshot) {
 		return nil, nodeEgressErrorf(nodeEgressReasonSyncing, transport.channelID, "")
 	}
+	now := common.GetTimestamp()
 	channelTest := nodeEgressIsChannelTest(req.Context())
 	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, transport.channelID, transport.settings, now, channelTest)
 	if err != nil {
@@ -1908,7 +1952,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	}
 	control := nodeEgressRelayRequest{Version: NodeEgressProtocolVersion, Action: "relay", Source: sourceName, SourceStartedAt: source.StartedAt,
 		Hop: 1, ChannelID: transport.channelID, Revision: decision.revision, ChannelRevision: decision.channelRevision,
-		ChannelTest: channelTest, Method: req.Method, URL: req.URL.String(), Host: req.Host, Headers: headers, BodySize: size, BodyHash: hex.EncodeToString(bodyHash.Sum(nil))}
+		Method: req.Method, URL: req.URL.String(), Host: req.Host, Headers: headers, BodySize: size, BodyHash: hex.EncodeToString(bodyHash.Sum(nil))}
 	var lastErr error
 	for attempt := range min(2, len(candidates)) {
 		index, err := rand.Int(rand.Reader, big.NewInt(int64(len(candidates))))
@@ -1920,11 +1964,14 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		control.Target, control.StartedAt, control.Origin = target.instance.NodeName, target.instance.StartedAt, target.origin
 		if target.digestVersion == NodeEgressDigestVersion {
 			control.PolicyDigestVersion, control.PolicyDigest = NodeEgressDigestVersion, decision.digest
+			control.ChannelTest = channelTest
 		} else {
 			// An old receiver re-encodes the control and compares the digest it
 			// recomputes itself, so the legacy shape needs the legacy digest, not
-			// an empty field that can never match.
+			// an empty field that can never match. It also predates channel_test,
+			// so that field must stay absent for this candidate.
 			control.PolicyDigestVersion, control.PolicyDigest = 0, decision.legacyDigest
+			control.ChannelTest = false
 		}
 		control.Timestamp, control.Nonce = common.GetTimestamp(), rand.Text()
 		control.MAC = control.signatureWithMode(target.domainMode)
@@ -2323,7 +2370,7 @@ func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, e
 	}
 	snapshot := nodeEgressRuntimeSnapshot()
 	if !nodeEgressSnapshotIsCurrent(snapshot) {
-		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
+		writeNodeEgressRelayStatus(w, nodeEgressStatusSyncing)
 		return
 	}
 	// Liveness and the target's applied state come from the latest heartbeat
