@@ -6,6 +6,7 @@ import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
 type KeyStatusFixture = { index: number; id: string; rev: number }
+type KeyStatusResponseFixture = { revision: number; keys: KeyStatusFixture[] }
 
 /**
  * R73 manual-test key selection: the result names the key that served the
@@ -84,7 +85,7 @@ test('manual channel test names the used key and translates per-key reasons on d
       const channelId = created.data?.ids[0]
       if (!channelId) throw new Error('The fixture channel was not created')
       createdChannelIds.push(channelId)
-      const listed = await apiRequest<{ keys: KeyStatusFixture[] }>(
+      const listed = await apiRequest<KeyStatusResponseFixture>(
         page,
         '/api/channel/multi_key/manage',
         {
@@ -160,7 +161,7 @@ test('manual channel test names the used key and translates per-key reasons on d
       // Disabling the only serving key by hand leaves no testable key. The
       // console shows the translated classes and their key numbers instead of
       // the server's English sentence.
-      const current = await apiRequest<{ keys: KeyStatusFixture[] }>(
+      const current = await apiRequest<KeyStatusResponseFixture>(
         page,
         '/api/channel/multi_key/manage',
         {
@@ -177,6 +178,8 @@ test('manual channel test names the used key and translates per-key reasons on d
           channel_id: channelId,
           action: 'disable_key',
           key_entry_id: reloaded.id,
+          expected_rev: reloaded.rev,
+          expected_revision: current.data?.revision,
         },
       })
       await row
