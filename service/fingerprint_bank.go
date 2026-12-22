@@ -373,14 +373,9 @@ func fingerprintBankReset(ctx context.Context) (FingerprintBankStatus, error) {
 	return status, nil
 }
 
-// fingerprintBankStoredList reports the releases kept for re-adoption.
-func fingerprintBankStoredList(ctx context.Context, limit int) ([]model.FingerprintBank, error) {
+// FingerprintBankStoredList reports the releases kept for re-adoption.
+func FingerprintBankStoredList(ctx context.Context, limit int) ([]model.FingerprintBank, error) {
 	return model.ListFingerprintBanks(ctx, limit)
-}
-
-// ListFingerprintBanks reports the releases kept for re-adoption.
-func ListFingerprintBanks(ctx context.Context, limit int) ([]model.FingerprintBank, error) {
-	return fingerprintBankStoredList(ctx, limit)
 }
 
 // CheckFingerprintBank compares the active bank with the published release.
@@ -398,17 +393,4 @@ func fingerprintBankStartupLoad(ctx context.Context) {
 	if status.LastError != "" {
 		SyncTopicLoadFailed(model.SyncTopicFingerprintBank, errors.New(status.LastError))
 	}
-}
-
-// ensureFingerprintBankLoaded is the entry point every read path uses, so a
-// stale in-memory detector never outlives its selection.
-func ensureFingerprintBankLoaded(ctx context.Context) (*lmfp.Detector, FingerprintBankStatus) {
-	return fingerprintBankCurrentState(ctx)
-}
-
-// FingerprintBankRefresh is the console-facing reload: it re-reads the
-// selection now instead of waiting for the sync tick.
-func FingerprintBankRefresh(ctx context.Context) FingerprintBankStatus {
-	_, status := ensureFingerprintBankLoaded(ctx)
-	return status
 }

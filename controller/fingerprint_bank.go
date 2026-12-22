@@ -85,7 +85,7 @@ func ResetFingerprintBank(c *gin.Context) {
 // adopted before. Detection status only; no payload.
 func GetFingerprintBankStored(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	banks, err := service.ListFingerprintBanks(c.Request.Context(), 10)
+	banks, err := service.FingerprintBankStoredList(c.Request.Context(), 10)
 	if err != nil {
 		common.ApiError(c, err)
 		return

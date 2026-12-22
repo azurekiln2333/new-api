@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -136,7 +135,6 @@ func TestFingerprintBankActiveSelectionSurvivesRestart(t *testing.T) {
 	cleared, err := ActiveFingerprintBank(ctx)
 	require.NoError(t, err)
 	assert.Nil(t, cleared, "clearing the selection falls back to the built-in bank")
-	_ = common.DatabaseTypeSQLite
 }
 
 // TestFingerprintBankTablePrefixIsolatesDatabases proves the fixed table names
@@ -152,5 +150,4 @@ func TestFingerprintBankRestartReloadsSameContent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, bank.BankSHA256, stored.BankSHA256)
 	assert.Equal(t, detector, content)
-	_ = common.DatabaseTypeSQLite
 }
