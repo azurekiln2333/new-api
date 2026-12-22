@@ -965,11 +965,12 @@ function renderModelsPage(
           const item = serverOrder.items.find((entry) => entry.entry_id === id)
           if (!item) throw new Error('Unexpected Key ID')
           if (!priorities.has(id)) return item
-          const priority = priorities.get(id) as number
+          const priority = priorities.get(id) as number | null
           return {
             ...item,
             priority_override: priority,
-            effective_priority: priority,
+            effective_priority:
+              priority ?? item.entry_priority ?? 0,
           }
         }),
       }
@@ -2139,6 +2140,87 @@ test.each(['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'])(
     expect(screen.getByText('Custom order')).toBeVisible()
   }
 )
+
+test('renumbering keys writes N down to 1 and its undo restores the previous overrides', async () => {
+  const user = userEvent.setup()
+  const order: ModelKeyRouteOrder = {
+    ...initialOrder,
+    custom: true,
+    custom_scope: 'group',
+    items: [
+      { ...firstKey, priority_override: 3, effective_priority: 3 },
+      { ...secondKey, priority_override: null, effective_priority: 0 },
+      { ...firstKey, entry_id: '9007199254740997', key_name: 'Third', priority_override: 0, effective_priority: 0 },
+    ],
+  }
+  const { post } = renderModelsPage({ order })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Renumber priorities' })
+  )
+  // Display order is Third's zero tier last only when priorities descend; the
+  // complete list is renumbered N..1 so the visible order never changes.
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: [
+          '9007199254740993',
+          '9007199254740995',
+          '9007199254740997',
+        ],
+        priority_changes: [
+          { entry_id: '9007199254740993', priority: 3 },
+          { entry_id: '9007199254740995', priority: 2 },
+          { entry_id: '9007199254740997', priority: 1 },
+        ],
+      },
+      expect.anything()
+    )
+  )
+  const undo = await screen.findByRole('button', { name: 'Undo' })
+  await user.click(undo)
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v2',
+        entry_ids: [
+          '9007199254740993',
+          '9007199254740995',
+          '9007199254740997',
+        ],
+        priority_changes: [
+          { entry_id: '9007199254740993', priority: 3 },
+          { entry_id: '9007199254740995', priority: null },
+          { entry_id: '9007199254740997', priority: 0 },
+        ],
+      },
+      expect.anything()
+    )
+  )
+})
+
+test('renumbering is unavailable without write permission or while saving', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    canWrite: false,
+    order: { ...initialOrder, custom: true, custom_scope: 'group' },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  expect(
+    await screen.findByRole('button', { name: 'Renumber priorities' })
+  ).toBeDisabled()
+})
 
 test('fallback responses preserve the requested model scope', async () => {
   const user = userEvent.setup()

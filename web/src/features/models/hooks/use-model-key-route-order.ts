@@ -192,9 +192,9 @@ export function useModelKeyRouteOrder(props: {
     )
   }
 
-  async function persist(operation: RouteWrite): Promise<boolean> {
-    if (!snapshot || busy.current || !props.identity.canWrite) return false
-    if (!isCurrent()) return false
+  async function persist(operation: RouteWrite): Promise<ModelKeyRouteOrder | null> {
+    if (!snapshot || busy.current || !props.identity.canWrite) return null
+    if (!isCurrent()) return null
     busy.current = true
     setSaving(true)
     const previous = snapshot
@@ -202,7 +202,7 @@ export function useModelKeyRouteOrder(props: {
     controller.current = writeController
     try {
       await client.cancelQueries({ queryKey, exact: true })
-      if (!isCurrent() || writeController.signal.aborted) return false
+      if (!isCurrent() || writeController.signal.aborted) return null
       if (operation.kind === 'save') {
         const itemsById = new Map(
           previous.items.map((item) => [item.entry_id, item])
@@ -229,7 +229,9 @@ export function useModelKeyRouteOrder(props: {
                 : {
                     ...item,
                     priority_override: priority,
-                    effective_priority: priority,
+                    // A null override falls back to the Key's own priority.
+                    effective_priority:
+                      priority ?? item.entry_priority ?? 0,
                   },
             ]
           }),
@@ -245,7 +247,7 @@ export function useModelKeyRouteOrder(props: {
         result.model !== previous.model ||
         result.group !== props.group
       ) {
-        return false
+        return null
       }
       if (operation.kind === 'settings') {
         const saved = result.items.find(
@@ -284,14 +286,14 @@ export function useModelKeyRouteOrder(props: {
       if (operation.kind === 'apply-global') {
         const affected = { queryKey: modelKeyRouteQueryKeys.model(props.model) }
         await client.cancelQueries(affected)
-        if (!isCurrent() || writeController.signal.aborted) return false
+        if (!isCurrent() || writeController.signal.aborted) return null
         await client.invalidateQueries(affected)
       } else {
         await client.cancelQueries({ queryKey, exact: true })
       }
-      if (!isCurrent() || writeController.signal.aborted) return false
+      if (!isCurrent() || writeController.signal.aborted) return null
       client.setQueryData(queryKey, result)
-      return true
+      return result
     } catch (error: unknown) {
       if (isCurrent() && !isServerErrorCancelled(error)) {
         setOptimisticOrder(null)
@@ -317,7 +319,7 @@ export function useModelKeyRouteOrder(props: {
           })
         }
       }
-      return false
+      return null
     } finally {
       busy.current = false
       controller.current = null
@@ -336,6 +338,30 @@ export function useModelKeyRouteOrder(props: {
     // The permutation and the tiers a drop implies are one atomic write, so the
     // server never publishes an order whose priorities still describe the old
     // layout. An empty change set is omitted, keeping the legacy body shape.
+    return persist({
+      kind: 'save',
+      request: {
+        model: props.model,
+        group: props.group,
+        revision,
+        entry_ids: entryIds,
+        ...(priorityChanges.length > 0
+          ? { priority_changes: priorityChanges }
+          : {}),
+      },
+    }).then((result) => result !== null)
+  }
+
+  /**
+   * Renumbers the complete list in display order, keeping the highest priority
+   * first. Returns the published snapshot so the caller can undo with its
+   * revision and the overrides it replaced; null means nothing was saved.
+   */
+  function renumber(
+    entryIds: string[],
+    revision: string,
+    priorityChanges: ModelKeyRoutePriorityChange[]
+  ): Promise<ModelKeyRouteOrder | null> {
     return persist({
       kind: 'save',
       request: {
@@ -374,7 +400,7 @@ export function useModelKeyRouteOrder(props: {
         priority,
         weight,
       },
-    })
+    }).then((result) => result !== null)
   }
 
   function settingsBatch(
@@ -407,7 +433,7 @@ export function useModelKeyRouteOrder(props: {
         priority,
         weight,
       },
-    })
+    }).then((result) => result !== null)
   }
 
   function reset(revision: string): Promise<boolean> {
@@ -418,7 +444,7 @@ export function useModelKeyRouteOrder(props: {
         group: props.group,
         revision,
       },
-    })
+    }).then((result) => result !== null)
   }
 
   function applyGlobal(
@@ -434,7 +460,7 @@ export function useModelKeyRouteOrder(props: {
         revision,
         global_revision: globalRevision,
       },
-    })
+    }).then((result) => result !== null)
   }
 
   useEffect(() => {
@@ -455,6 +481,7 @@ export function useModelKeyRouteOrder(props: {
     dragging,
     setDragging,
     save,
+    renumber,
     reset,
     applyGlobal,
     settings,

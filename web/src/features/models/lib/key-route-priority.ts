@@ -258,6 +258,36 @@ export function planKeyRoutePriorityChanges(
   return result
 }
 
+/**
+ * The priority changes that renumber a complete list in display order.
+ *
+ * The top entry becomes N and each entry below it one less, so the highest
+ * priority still wins first. `previous` is the saved override the entry had,
+ * so undo can write back exactly that value, including null (inherited).
+ * Entries whose priority already matches are not reported.
+ */
+export type KeyRouteRenumberChange = {
+  entryId: string
+  priority: number
+  previous: number | null
+}
+
+export function planKeyRouteRenumber(
+  items: ModelKeyRouteItem[]
+): KeyRouteRenumberChange[] {
+  const changes: KeyRouteRenumberChange[] = []
+  items.forEach((item, index) => {
+    const priority = items.length - index
+    if (item.effective_priority === priority) return
+    changes.push({
+      entryId: item.entry_id,
+      priority,
+      previous: item.priority_override ?? null,
+    })
+  })
+  return changes
+}
+
 /** Groups items into visible priority tiers, highest priority first. */
 export function groupKeyRouteTiers(items: ModelKeyRouteItem[]) {
   const tiers: Array<{ priority: number; items: ModelKeyRouteItem[] }> = []

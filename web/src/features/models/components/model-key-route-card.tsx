@@ -40,6 +40,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { KeyRoutingPolicyEditor } from '@/features/channels/components/dialogs/key-routing-policy-editor'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -48,10 +53,16 @@ import { resolveModelProvider } from '@/lib/model-provider'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
+import { toast } from 'sonner'
+
 import type { ModelConcurrencyReading } from '../hooks/use-model-concurrency'
 import { useModelKeyRouteGlobalApply } from '../hooks/use-model-key-route-global-apply'
 import { useModelKeyRouteOrder } from '../hooks/use-model-key-route-order'
-import type { ModelChannelPriorityQueryIdentity } from '../types'
+import { planKeyRouteRenumber } from '../lib/key-route-priority'
+import type {
+  ModelChannelPriorityQueryIdentity,
+  ModelKeyRoutePriorityChange,
+} from '../types'
 import { ModelConcurrencySummary } from './model-concurrency-summary'
 import { ModelKeyRouteList } from './model-key-route-list'
 import { ModelRoutingPriorityList } from './model-routing-priority-list'
@@ -149,6 +160,53 @@ export function ModelKeyRouteCard(props: {
     !!snapshot &&
     !order.saving &&
     resetRevision === null
+  const canRenumber =
+    canEdit &&
+    !order.dragging &&
+    !globalApply.open &&
+    !!snapshot &&
+    snapshot.items.length > 0
+
+  function handleRenumber() {
+    if (!snapshot || !canRenumber) return
+    const changes = planKeyRouteRenumber(snapshot.items)
+    if (changes.length === 0) return
+    const undoChanges: ModelKeyRoutePriorityChange[] = changes.map((change) => ({
+      entry_id: change.entryId,
+      priority: change.previous,
+    }))
+    void order
+      .renumber(
+        snapshot.items.map((item) => item.entry_id),
+        snapshot.revision,
+        changes.map((change) => ({
+          entry_id: change.entryId,
+          priority: change.priority,
+        }))
+      )
+      .then((saved) => {
+        if (!saved) return
+        toast.success(t('Key priorities renumbered'), {
+          action: {
+            label: t('Undo'),
+            onClick: () => {
+              void order
+                .renumber(
+                  saved.items.map((item) => item.entry_id),
+                  saved.revision,
+                  undoChanges
+                )
+                .then((reverted) => {
+                  if (reverted) {
+                    toast.success(t('Key priority renumber undone'))
+                  }
+                })
+            },
+          },
+        })
+      })
+  }
+
   const routingEntry = snapshot?.items.find(
     (item) => item.entry_id === routingEntryId
   )
@@ -337,7 +395,27 @@ export function ModelKeyRouteCard(props: {
             </Button>
           )}
           {expanded && snapshot && snapshot.items.length > 0 && (
-            <div className='flex justify-end pr-4 max-sm:basis-full max-sm:pb-3'>
+            <div className='flex justify-end gap-2 pr-4 max-sm:basis-full max-sm:pb-3'>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      disabled={!canRenumber}
+                      onClick={handleRenumber}
+                    >
+                      {t('Renumber priorities')}
+                    </Button>
+                  }
+                />
+                <TooltipContent>
+                  {t(
+                    'Renumbers by the current order; the higher number is used first'
+                  )}
+                </TooltipContent>
+              </Tooltip>
               <Button
                 type='button'
                 size='sm'
