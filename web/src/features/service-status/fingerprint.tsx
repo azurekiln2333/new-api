@@ -66,13 +66,6 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
-  FINGERPRINT_BANK_QUERY_KEY,
-  fingerprintBankBuiltAt,
-  getFingerprintBankStatus,
-  isFingerprintBankOutdated,
-} from './fingerprint-bank-api'
-import { FingerprintBankUpdate } from './fingerprint-bank-panel'
-import {
   cancelChannelFingerprint,
   getChannelFingerprint,
   getChannelFingerprintPreview,
@@ -90,6 +83,13 @@ import {
   type RetryFingerprintPayload,
   type StartFingerprintPayload,
 } from './fingerprint-api'
+import {
+  FINGERPRINT_BANK_QUERY_KEY,
+  fingerprintBankBuiltAt,
+  getFingerprintBankStatus,
+  isFingerprintBankOutdated,
+} from './fingerprint-bank-api'
+import { FingerprintBankUpdate } from './fingerprint-bank-panel'
 
 const MAX_CHALLENGES = 3
 const POLL_INTERVAL_MS = 1500
@@ -2162,8 +2162,7 @@ function FingerprintConsole({
                               label={t('Older bank')}
                             />{' '}
                             {fingerprintBankBuiltAt(
-                              job.analysis?.BankVersion ||
-                                job.detector_version,
+                              job.analysis?.BankVersion || job.detector_version,
                               t
                             )}
                           </dd>

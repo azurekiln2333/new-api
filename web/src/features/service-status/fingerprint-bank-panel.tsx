@@ -169,9 +169,7 @@ export function FingerprintBankUpdate() {
             </dd>
             <dt>{t('Reference models')}</dt>
             <dd>
-              {status
-                ? formatNumber(status.model_count, locale)
-                : t('Unknown')}
+              {status ? formatNumber(status.model_count, locale) : t('Unknown')}
             </dd>
             <dt>{t('Bank checksum')}</dt>
             <dd className='font-mono break-all'>

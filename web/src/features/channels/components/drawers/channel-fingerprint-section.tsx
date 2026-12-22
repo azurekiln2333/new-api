@@ -30,6 +30,13 @@ import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
+import {
+  FINGERPRINT_BANK_QUERY_KEY,
+  fingerprintBankBuiltAt,
+  fingerprintBankSourceLabel,
+  getFingerprintBankStatus,
+  isFingerprintBankOutdated,
+} from '@/features/service-status/fingerprint-bank-api'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
@@ -41,13 +48,6 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  FINGERPRINT_BANK_QUERY_KEY,
-  fingerprintBankBuiltAt,
-  fingerprintBankSourceLabel,
-  getFingerprintBankStatus,
-  isFingerprintBankOutdated,
-} from '@/features/service-status/fingerprint-bank-api'
 import {
   applyChannelFingerprintMapping,
   getChannelFingerprintJob,

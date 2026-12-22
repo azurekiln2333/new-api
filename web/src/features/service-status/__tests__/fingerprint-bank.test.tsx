@@ -35,6 +35,7 @@ import type { ChannelModelFingerprintSnapshot } from '@/features/channels/types'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
+import { ChannelFingerprint } from '../fingerprint'
 import {
   fingerprintBankBuiltAt,
   isFingerprintBankOutdated,
@@ -42,7 +43,6 @@ import {
   type FingerprintBankStatus,
 } from '../fingerprint-bank-api'
 import { FingerprintBankUpdate } from '../fingerprint-bank-panel'
-import { ChannelFingerprint } from '../fingerprint'
 
 const {
   getFingerprintBankStatus,
@@ -280,7 +280,9 @@ it('reports an already up-to-date bank without showing a confirmation dialog', a
   await userEvent.click(
     await screen.findByRole('button', { name: 'Update fingerprint bank' })
   )
-  await waitFor(() => expect(checkFingerprintBankUpdate).toHaveBeenCalledTimes(1))
+  await waitFor(() =>
+    expect(checkFingerprintBankUpdate).toHaveBeenCalledTimes(1)
+  )
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   expect(updateFingerprintBank).not.toHaveBeenCalled()
   expect(toast.success).toHaveBeenCalledWith(
