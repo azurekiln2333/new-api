@@ -56,8 +56,8 @@ async function readEndpoints(page: Page): Promise<EgressProbeEndpoint[]> {
 
 async function readLocalEndpoint(page: Page): Promise<EgressProbeEndpoint> {
   // The background round records a real result for the local node. The
-  // isolated E2E server runs without Redis, so "failed / Redis unavailable"
-  // is a real observation; with Redis it is "online".
+  // isolated E2E server is a single instance without Redis, where the local
+  // self check reports "online".
   await expect
     .poll(
       async () => {
@@ -140,15 +140,14 @@ for (const width of [1440, 390]) {
       exact: true,
     })
     await testButton.click()
-    const alert = reloadedRow.getByRole('alert')
-    await expect(alert).toContainText('Test failed:')
+    // The isolated E2E server is a single instance without Redis, so the local
+    // self check is reachable and the row stays online after a manual test.
+    await expect(page.getByRole('status')).toContainText('Endpoint reachable')
     const manual = await readLocalEndpoint(page)
-    // This spec runs against the isolated E2E server, which has no Redis, so
-    // the local self check must report its concrete failure reason here.
-    expect(manual.eligible).toBe(false)
-    expect(manual.failure_reason).toBeTruthy()
-    await expect(alert).toContainText(reasonText(manual))
-    await expect(reloadedStatus).toContainText(reasonText(manual))
+    expect(manual.eligible).toBe(true)
+    expect(manual.probe_state).toBe('online')
+    await expect(reloadedStatus).toContainText('Online')
+    await expect(reloadedRow.getByRole('alert')).toHaveCount(0)
 
     // Flip the backend answer while the page stays open: the 10-second catalog
     // poll must show the new state and its HTTP code without a reload.

@@ -476,17 +476,10 @@ func TestEgressEndpoint(c *gin.Context) {
 			var info service.SystemInstanceInfo
 			_ = common.UnmarshalJsonStr(instance.Info, &info)
 			egress := info.Egress
-			if service.NodeRelayDomain(instance.NodeName) == "" && (egress == nil || egress.RelayURL == "") {
-				if localObs, ok := service.LocalEgressSelfProbe(instances, instance); ok {
-					observation = localObs
-					break
-				}
-				if localNode {
-					// A local node without a relay address is checked by the same
-					// Redis self test the background round uses; missing_relay_url
-					// only blocks forwarding, never the display state.
-					egress = &service.SystemInstanceEgressInfo{}
-				}
+			if localNode && service.NodeRelayDomain(instance.NodeName) == "" && (egress == nil || egress.RelayURL == "") {
+				// One local probe path for both the manual test and the background
+				// round; missing_relay_url only blocks forwarding, never state.
+				egress = &service.SystemInstanceEgressInfo{}
 			}
 			observation = service.ProbeNodeEgress(c.Request.Context(), instance, egress)
 			break

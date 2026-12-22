@@ -33,9 +33,10 @@ type proxyEgressProbeItem struct {
 }
 
 type proxyEgressProbeFixture struct {
-	identity   service.AuthIdentity
-	instance   *model.SystemInstance
-	endpointID string
+	identity    service.AuthIdentity
+	instance    *model.SystemInstance
+	endpointID  string
+	redisClient *redis.Client
 }
 
 func prepareProxyEgressProbeFixture(t *testing.T) proxyEgressProbeFixture {
@@ -44,14 +45,14 @@ func prepareProxyEgressProbeFixture(t *testing.T) proxyEgressProbeFixture {
 	prepareProxyEgressHandlerTest(t)
 
 	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	redisClient := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	previousRDB, previousEnabled := common.RDB, common.RedisEnabled
-	common.RDB, common.RedisEnabled = rdb, true
+	common.RDB, common.RedisEnabled = nil, false
 	service.ClearNodeEgressProbeMemoryForTest()
 	t.Cleanup(func() {
 		common.RDB, common.RedisEnabled = previousRDB, previousEnabled
 		service.ClearNodeEgressProbeMemoryForTest()
-		_ = rdb.Close()
+		_ = redisClient.Close()
 	})
 
 	localName := "egress-probe-local-node"
@@ -61,10 +62,13 @@ func prepareProxyEgressProbeFixture(t *testing.T) proxyEgressProbeFixture {
 	now := common.GetTimestamp()
 	instance := &model.SystemInstance{NodeName: localName, StartedAt: common.StartTime, LastSeenAt: now}
 	require.NoError(t, model.DB.Create(instance).Error)
+	// Other controller tests share this package's disposable database; clear
+	// their registry rows so this fixture is a real single-instance deployment.
+	require.NoError(t, model.DB.Where("node_name <> ?", localName).Delete(&model.SystemInstance{}).Error)
 	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, localName)
 	require.NoError(t, err)
 	require.NoError(t, service.PublishNodeEgressRuntimeSnapshot(context.Background()))
-	return proxyEgressProbeFixture{identity: identity, instance: instance, endpointID: fmt.Sprint(endpoint.Id)}
+	return proxyEgressProbeFixture{identity: identity, instance: instance, endpointID: fmt.Sprint(endpoint.Id), redisClient: redisClient}
 }
 
 func getProxyEgressProbeItem(t *testing.T, identity service.AuthIdentity, endpointID string) proxyEgressProbeItem {
@@ -121,6 +125,9 @@ func assertProxyEgressManualMatchesList(t *testing.T, identity service.AuthIdent
 // same answer from a manual test.
 func TestProxyEgressLocalProbeMemoryFromRealAPI(t *testing.T) {
 	fixture := prepareProxyEgressProbeFixture(t)
+	// Before the first Redis-backed round, no shared record exists yet: a
+	// single node without Redis must still report online.
+	service.ClearNodeEgressProbeMemoryForTest()
 	require.Positive(t, service.RunNodeEgressProbeRoundForTest(), "the local node must be probed by the background round")
 
 	first := getProxyEgressProbeItem(t, fixture.identity, fixture.endpointID)
@@ -139,11 +146,31 @@ func TestProxyEgressLocalProbeMemoryFromRealAPI(t *testing.T) {
 	assert.Equal(t, first, second, "two consecutive GETs must not change the result")
 
 	// Simulate a restart: clear only the process memory, keep the shared record.
+	// Redis is enabled only now, after the no-Redis online observation.
+	common.RDB, common.RedisEnabled = fixture.redisClient, true
+	require.Positive(t, service.RunNodeEgressProbeRoundForTest())
 	service.ClearNodeEgressProbeMemoryForTest()
 	restarted := getProxyEgressProbeItem(t, fixture.identity, fixture.endpointID)
 	assert.Equal(t, first.ProbeState, restarted.ProbeState, "the last result must survive a restart")
 	assert.Equal(t, *first.LastCheckedAt, *restarted.LastCheckedAt)
 	assert.Equal(t, first.ObservedBy, restarted.ObservedBy)
+	assertProxyEgressManualMatchesList(t, fixture.identity, fixture.endpointID)
+}
+
+// TestProxyEgressLocalProbeMemoryMultiInstanceNoRedis proves the other half of
+// A: with a second live instance and no Redis, the local self check cannot
+// answer for the cluster, so both the background round and the manual test
+// report failed / redis instead of online.
+func TestProxyEgressLocalProbeMemoryMultiInstanceNoRedis(t *testing.T) {
+	fixture := prepareProxyEgressProbeFixture(t)
+	now := common.GetTimestamp()
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "egress-probe-peer-node", StartedAt: common.StartTime, LastSeenAt: now}).Error)
+	require.Positive(t, service.RunNodeEgressProbeRoundForTest())
+
+	listed := getProxyEgressProbeItem(t, fixture.identity, fixture.endpointID)
+	assert.Equal(t, service.NodeEgressProbeStateFailed, listed.ProbeState)
+	assert.Equal(t, "redis", listed.FailureReason)
+	assert.False(t, listed.Eligible)
 	assertProxyEgressManualMatchesList(t, fixture.identity, fixture.endpointID)
 }
 

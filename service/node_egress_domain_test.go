@@ -238,7 +238,8 @@ func TestNodeDomainRelayEndToEndProbeAndStreamingThroughReverseProxy(t *testing.
 	require.NoError(t, os.Setenv("NODE_RELAY_SECRET", "too-short"))
 	obsFail := ProbeNodeEgress(t.Context(), &remoteInstance, nil)
 	assert.False(t, obsFail.Eligible)
-	assert.Equal(t, "unhealthy", obsFail.Reason)
+	assert.Equal(t, "not_configured", obsFail.FailureReason, "a short cluster secret must name its concrete probe cause")
+	assert.False(t, obsFail.Eligible)
 	assert.False(t, directFallbackCalled)
 
 	// 4. Mismatched cluster secrets between client and server must fail inner TLS 1.3 mTLS handshake.

@@ -1022,6 +1022,27 @@ func nodeEgressRoundState(observation NodeEgressProbeObservation) string {
 	return NodeEgressProbeStateFailed
 }
 
+// nodeEgressLocalSelfEligible reports whether this process is the only live
+// instance. On such a deployment the local node can serve its own egress
+// without Redis or a relay address; forwarding by other nodes still requires
+// the shared registry and relay transport.
+func nodeEgressLocalSelfEligible(instance *model.SystemInstance, now int64) bool {
+	if instance == nil || instance.NodeName != common.GetNodeIdentity().Name || !nodeEgressHeartbeatLive(instance, now) {
+		return false
+	}
+	instances, err := model.ListSystemInstances()
+	if err != nil {
+		return false
+	}
+	online := 0
+	for _, peer := range instances {
+		if peer != nil && peer.LastSeenAt > 0 && peer.LastSeenAt <= now+nodeEgressClockSkewSeconds && now-peer.LastSeenAt <= model.SystemInstanceStaleAfterSeconds {
+			online++
+		}
+	}
+	return online == 1
+}
+
 // ProbeNodeEgress sends no user body/URL and authenticates the expected node,
 // origin, generation and challenge. An old address or same-name restart does not
 // inherit another instance's successful observation.
@@ -1033,7 +1054,7 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 		result.State = nodeEgressRoundState(result)
 	}()
 	if instance == nil {
-		result.Reason = "missing_relay_url"
+		result.Reason, result.FailureReason = "missing_relay_url", "missing_relay_url"
 		return result
 	}
 	domainOrigin := NodeRelayDomain(instance.NodeName)
@@ -1044,60 +1065,73 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 	if domainMode {
 		info = &SystemInstanceEgressInfo{RelayURL: domainOrigin, Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
 	}
-	if info == nil || (!domainMode && instance.NodeName != common.GetNodeIdentity().Name && info.RelayURL == "") {
-		result.Reason = "missing_relay_url"
-		return result
+	if info == nil {
+		info = &SystemInstanceEgressInfo{}
 	}
 	checkedAt := common.GetTimestamp()
 	result.CheckedAt = &checkedAt
-	relayOrigin := info.RelayURL
-	if !nodeEgressHeartbeatLive(instance, checkedAt) {
-		result.Reason = "stale"
-		return result
-	}
-	var signingReady bool
-	if instance.NodeName != common.GetNodeIdentity().Name {
-		var err error
-		relayOrigin, err = NodeRelayOrigin(info.RelayURL)
-		signingReady = len(nodeEgressSigningKey()) != 0
-		if err != nil || (!domainMode && !info.Ready) || instance.StartedAt <= 0 || (!domainMode && info.ProtocolVersion != NodeEgressProtocolVersion) || !signingReady {
-			result.Reason = "not_configured"
-			return result
-		}
-	}
-	targetInstance := nodeEgressInstanceLookup(instance.NodeName, checkedAt)
-	if targetInstance == nil || targetInstance.StartedAt != instance.StartedAt {
-		result.Reason = "stale"
-		return result
-	}
-	sourceStartedAt := common.StartTime
-	if sourceStartedAt <= 0 {
-		result.Reason = "not_configured"
+	recordAndReturn := func() NodeEgressProbeObservation {
+		recordNodeEgressProbe(instance, info, result, checkedAt)
 		return result
 	}
 	// A node never relays to itself across the network; verify local readiness
-	// and Redis availability instead of triggering a self-hop loop.
+	// and Redis availability instead of triggering a self-hop loop. A single
+	// instance without Redis still reports online: it is its own exit and the
+	// only thing required for a local manual test or background probe.
 	if instance.NodeName == common.GetNodeIdentity().Name {
+		if !nodeEgressHeartbeatLive(instance, checkedAt) {
+			result.Reason, result.FailureReason = "stale", "stale"
+			return recordAndReturn()
+		}
+		singleInstance := nodeEgressLocalSelfEligible(instance, checkedAt)
 		if !common.RedisEnabled || common.RDB == nil {
-			result.Reason = "redis"
-			result.FailureReason, result.FailureDetail = "redis", ""
-			recordNodeEgressProbe(instance, info, result, checkedAt)
-			return result
+			if singleInstance {
+				zero := int64(0)
+				result.LatencyMs, result.Eligible = &zero, true
+			} else {
+				result.Reason, result.FailureReason = "redis", "redis"
+			}
+			return recordAndReturn()
 		}
 		pingCtx, cancelPing := context.WithTimeout(ctx, time.Second)
 		pingErr := common.RDB.Ping(pingCtx).Err()
 		cancelPing()
-		if pingErr != nil {
-			result.Reason = "redis"
-			result.FailureReason, result.FailureDetail = "redis", ""
-		} else {
-			zero := int64(0)
-			result.LatencyMs, result.Eligible, result.Reason = &zero, true, ""
+		if pingErr != nil && !singleInstance {
+			result.Reason, result.FailureReason = "redis", "redis"
+			return recordAndReturn()
 		}
-		recordNodeEgressProbe(instance, info, result, checkedAt)
-		return result
+		zero := int64(0)
+		result.LatencyMs, result.Eligible = &zero, true
+		return recordAndReturn()
 	}
-	request := nodeEgressProbeRequest{Version: NodeEgressProtocolVersion, Action: "probe", Source: common.GetNodeIdentity().Name, SourceStartedAt: sourceStartedAt,
+	if !nodeEgressHeartbeatLive(instance, checkedAt) {
+		result.Reason, result.FailureReason = "stale", "stale"
+		return recordAndReturn()
+	}
+	targetInstance := nodeEgressInstanceLookup(instance.NodeName, checkedAt)
+	if targetInstance == nil || targetInstance.StartedAt != instance.StartedAt {
+		result.Reason, result.FailureReason = "stale", "stale"
+		return recordAndReturn()
+	}
+	relayOrigin := info.RelayURL
+	var signingReady bool
+	if domainMode {
+		relayOrigin = domainOrigin
+		signingReady = len(NodeRelayDomainSecret()) >= 32
+	} else {
+		var err error
+		relayOrigin, err = NodeRelayOrigin(info.RelayURL)
+		signingReady = len(nodeEgressSigningKey()) != 0
+		if err != nil || !info.Ready || instance.StartedAt <= 0 || info.ProtocolVersion != NodeEgressProtocolVersion {
+			result.Reason, result.FailureReason = "not_configured", "not_configured"
+			return recordAndReturn()
+		}
+	}
+	if relayOrigin == "" || !signingReady || common.StartTime <= 0 {
+		result.Reason, result.FailureReason = "not_configured", "not_configured"
+		return recordAndReturn()
+	}
+	request := nodeEgressProbeRequest{Version: NodeEgressProtocolVersion, Action: "probe", Source: common.GetNodeIdentity().Name, SourceStartedAt: common.StartTime,
 		Target: instance.NodeName, StartedAt: instance.StartedAt, Origin: relayOrigin, Timestamp: checkedAt, Nonce: rand.Text()}
 	request.MAC = request.signatureWithMode(domainMode)
 	var client *http.Client
@@ -1108,10 +1142,8 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 		client, err = nodeEgressHTTPClientFactory(instance.NodeName, relayOrigin)
 	}
 	if err != nil {
-		result.Reason = "connect"
-		result.FailureReason, result.FailureDetail = "connect", "client"
-		recordNodeEgressProbe(instance, info, result, checkedAt)
-		return result
+		result.Reason, result.FailureReason, result.FailureDetail = "connect", "connect", "client"
+		return recordAndReturn()
 	}
 	defer client.CloseIdleConnections()
 	started := time.Now()
@@ -1128,8 +1160,7 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 	} else {
 		result.Reason = reason
 	}
-	recordNodeEgressProbe(instance, info, result, checkedAt)
-	return result
+	return recordAndReturn()
 }
 
 func recordNodeEgressProbe(instance *model.SystemInstance, info *SystemInstanceEgressInfo, observation NodeEgressProbeObservation, now int64) {
