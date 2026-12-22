@@ -97,6 +97,11 @@ func TestCPAUsageSnapshotDatabaseMatrix(t *testing.T) {
 	assert.Equal(t, int64(1000), stored["index-a"].FetchedAt)
 	assert.Empty(t, stored["index-a"].ErrorCode)
 
+	byRevision, err := GetCPAUsageSnapshotsByRevision(ctx, database, "rev-1")
+	require.NoError(t, err)
+	require.NotNil(t, byRevision["index-a"])
+	assert.Equal(t, usage, byRevision["index-a"].UsageJSON, "legacy lists overlay snapshots by the shared revision")
+
 	// A failure records only the error; the last successful usage survives.
 	written, err = SaveCPAUsageSnapshot(ctx, database, CPAUsageSnapshotWrite{
 		SourceID: source.Id, AuthIndex: "index-a", Provider: "kimi", Revision: "rev-1", ErrorCode: "rate_limit", ErrorAt: 2000,
