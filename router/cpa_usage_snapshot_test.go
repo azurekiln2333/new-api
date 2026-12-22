@@ -388,7 +388,7 @@ func TestCPACredentialStatusToggle(t *testing.T) {
 
 	// Disable an enabled credential and re-enable a disabled one, each through
 	// PATCH /v0/management/auth-files/status with the credential's file name.
-	response := fixture.request(t, http.MethodPost, "/api/cpa/sources/"+fmt.Sprint(sourceID)+"/credentials/status", fixture.browser, "", map[string]any{
+	response := fixture.request(t, http.MethodPatch, "/api/cpa/sources/"+fmt.Sprint(sourceID)+"/credentials/status", fixture.browser, "", map[string]any{
 		"items": []map[string]any{
 			{"auth_index": "kimi-row", "disabled": true},
 			{"auth_index": "disabled-row", "disabled": false},
@@ -412,6 +412,13 @@ func TestCPACredentialStatusToggle(t *testing.T) {
 	assert.False(t, toggled.Data.Items[2].Success)
 	assert.NotContains(t, response.Body.String(), "synthetic-cpa-usage-key")
 	assert.Equal(t, "", toggled.Data.Items[0].Message)
+
+	// The management contract is PATCH only; a POST on the same path stays
+	// unrouted so a client cannot reach the toggle with the wrong method.
+	response = fixture.request(t, http.MethodPost, "/api/cpa/sources/"+fmt.Sprint(sourceID)+"/credentials/status", fixture.browser, "", map[string]any{
+		"items": []map[string]any{{"auth_index": "kimi-row", "disabled": false}},
+	})
+	assert.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, response.Code, response.Body.String())
 
 	var audits []model.AuditEventOutbox
 	require.NoError(t, fixture.database.Where("action = ?", "cpa.credentials.status").Find(&audits).Error)

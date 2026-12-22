@@ -33,5 +33,5 @@ func registerCPARoutes(api *gin.RouterGroup) {
 	handleSessionPermissionRoute(cpa, http.MethodPost, "/sources/test", authz.UpstreamAccountOperate, middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("cpa-probe"), controller.TestCPASourceConnection)
 	handleSessionPermissionRoute(cpa, http.MethodGet, "/sources/credentials", authz.UpstreamAccountRead, controller.ListAllCPACredentials)
 	handleSessionPermissionRoute(cpa, http.MethodPost, "/sources/:id/credentials/:auth_index/usage", authz.UpstreamAccountOperate, middleware.UserCriticalRateLimit("cpa-usage"), controller.GetCPASourceCredentialUsage)
-	handleSessionPermissionRoute(cpa, http.MethodPost, "/sources/:id/credentials/status", authz.UpstreamAccountOperate, middleware.UserCriticalRateLimit("cpa-usage"), controller.PatchCPACredentialStatus)
+	handleSessionPermissionRoute(cpa, http.MethodPatch, "/sources/:id/credentials/status", authz.UpstreamAccountOperate, middleware.UserCriticalRateLimit("cpa-usage"), controller.PatchCPACredentialStatus)
 }

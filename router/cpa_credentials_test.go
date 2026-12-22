@@ -369,7 +369,7 @@ func TestR90RoutineWritesDoNotSpendCriticalBuckets(t *testing.T) {
 				{http.MethodPost, "/api/cpa/credentials/import"}, {http.MethodPost, "/api/cpa/credentials/row/usage"},
 				{http.MethodPost, "/api/cpa/sources"}, {http.MethodPut, "/api/cpa/sources/1"},
 				{http.MethodPost, "/api/cpa/sources/test"}, {http.MethodPost, "/api/cpa/sources/1/credentials/row/usage"},
-				{http.MethodPost, "/api/cpa/sources/1/credentials/status"},
+				{http.MethodPatch, "/api/cpa/sources/1/credentials/status"},
 				{http.MethodPost, "/api/verify"},
 				{http.MethodPost, "/api/user/passkey/verify/begin"}, {http.MethodPost, "/api/user/passkey/verify/finish"},
 			} {
@@ -680,7 +680,7 @@ func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
 			{http.MethodPut, "/api/cpa/sources/1"}, {http.MethodDelete, "/api/cpa/sources/1"},
 			{http.MethodPost, "/api/cpa/sources/test"}, {http.MethodGet, "/api/cpa/sources/credentials"},
 			{http.MethodPost, "/api/cpa/sources/1/credentials/row/usage"},
-			{http.MethodPost, "/api/cpa/sources/1/credentials/status"},
+			{http.MethodPatch, "/api/cpa/sources/1/credentials/status"},
 		} {
 			response := fixture.request(t, route.method, route.path, test.credential, proof, input)
 			assert.Equal(t, test.status, response.Code, route.method+" "+route.path+": "+response.Body.String())
