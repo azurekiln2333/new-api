@@ -476,3 +476,69 @@ test('stat chips filter the list and exclude hidden rows from "All"', async () =
     'true'
   )
 })
+
+test('partial metadata batch failure reports the unupdated count and keeps every selected row', async () => {
+  const user = userEvent.setup()
+  const secondAccount: Account = {
+    ...localAccount,
+    id: 18,
+    name: 'Second Claude',
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([
+        localRow(localAccount),
+        localRow(secondAccount),
+      ])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (url) => {
+    if (url === '/api/account/credentials/metadata') {
+      return { data: { success: true, data: { updated: 1 } } }
+    }
+    return { data: { success: true, data: {} } }
+  })
+
+  await mountAccounts()
+  const first = await screen.findByRole('row', { name: /Local Claude/ })
+  const second = await screen.findByRole('row', { name: /Second Claude/ })
+  await user.click(within(first).getByRole('checkbox'))
+  await user.click(within(second).getByRole('checkbox'))
+
+  const bulk = screen.getByRole('toolbar', { name: /Bulk actions/ })
+  await user.click(within(bulk).getByRole('button', { name: 'Batch edit' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Batch edit' })
+  await user.click(within(dialog).getByRole('checkbox', { name: 'Group' }))
+  await user.type(within(dialog).getByLabelText('Group name'), 'team-alpha')
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+
+  expect(patch).toHaveBeenCalledWith(
+    '/api/account/credentials/metadata',
+    expect.objectContaining({ group_name: 'team-alpha' }),
+    expect.anything()
+  )
+  const stillOpen = await screen.findByRole('dialog', { name: 'Batch edit' })
+  expect(
+    within(stillOpen).getByText('1 accounts were not updated')
+  ).toBeVisible()
+  expect(
+    within(stillOpen).getByText('Failed to update account metadata')
+  ).toBeVisible()
+  await user.click(within(stillOpen).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Batch edit' })
+    ).not.toBeInTheDocument()
+  )
+  const firstAgain = await screen.findByRole('row', { name: /Local Claude/ })
+  const secondAgain = await screen.findByRole('row', { name: /Second Claude/ })
+  expect(within(firstAgain).getByRole('checkbox')).toBeChecked()
+  expect(within(secondAgain).getByRole('checkbox')).toBeChecked()
+})
