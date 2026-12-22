@@ -956,6 +956,11 @@ func localNodeEgressProbeState(instance *model.SystemInstance, info *SystemInsta
 	return observation, true
 }
 
+func nodeEgressProbeEligibleForRelay(instance *model.SystemInstance, info *SystemInstanceEgressInfo, now int64) bool {
+	observation, ok := localNodeEgressProbeState(instance, info, now)
+	return ok && observation.Eligible
+}
+
 // ProbeNodeEgress sends no user body/URL and authenticates the expected node,
 // origin, generation and challenge. An old address or same-name restart does not
 // inherit another instance's successful observation.

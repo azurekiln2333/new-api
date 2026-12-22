@@ -196,6 +196,12 @@ func TestNodeEgressProbeMemorySharedAcrossInstances(t *testing.T) {
 	if shared.LatencyMs != nil {
 		assert.Equal(t, latency, *shared.LatencyMs)
 	}
+	// Forwarding eligibility comes from this node's own probe only.
+	assert.False(t, nodeEgressProbeEligibleForRelay(instance, info, common.GetTimestamp()))
+	nodeEgressProbes.Lock()
+	nodeEgressProbes.observations[nodeEgressProbeIdentity(instance, info)] = NodeEgressProbeObservation{Eligible: true, State: NodeEgressProbeStateOnline, CheckedAt: &now}
+	nodeEgressProbes.Unlock()
+	assert.True(t, nodeEgressProbeEligibleForRelay(instance, info, common.GetTimestamp()))
 }
 
 // TestNodeEgressProbeMemoryDomainTimeoutMatchesDomainPath proves a domain-mode
