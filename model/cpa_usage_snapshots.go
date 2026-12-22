@@ -166,6 +166,31 @@ func GetCPAUsageSnapshots(ctx context.Context, database *gorm.DB, sourceID int, 
 	return result, nil
 }
 
+// GetCPAUsageSnapshotsByRevision returns rows of one revision without a source
+// filter. Legacy single-source deployments read the CPA options gate revision,
+// which the migrated source copied verbatim, so the gate and its snapshots stay
+// one identity. Revisions are per-source UUIDs and never collide across sources.
+func GetCPAUsageSnapshotsByRevision(ctx context.Context, database *gorm.DB, revision string) (map[string]*CPACredentialUsageSnapshot, error) {
+	result := map[string]*CPACredentialUsageSnapshot{}
+	if database == nil {
+		return nil, ErrAccountStorage
+	}
+	if revision == "" {
+		return result, nil
+	}
+	var rows []CPACredentialUsageSnapshot
+	err := database.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
+		Where("source_revision = ?", revision).Order("id ASC").Limit(5000).Find(&rows).Error
+	if err != nil {
+		return nil, ErrAccountStorage
+	}
+	for index := range rows {
+		row := rows[index]
+		result[row.AuthIndex] = &row
+	}
+	return result, nil
+}
+
 // ListCPAUsageRefreshCandidates returns enabled-source rows that are stale,
 // errored, or have an older revision than their source. The latest revision
 // rows are ordered by updated_at so a bounded batch makes forward progress.

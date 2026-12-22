@@ -32,7 +32,7 @@ type cpaUsageRefreshHandler struct{}
 
 func (cpaUsageRefreshHandler) Type() string            { return cpaUsageRefreshTaskType }
 func (cpaUsageRefreshHandler) Interval() time.Duration { return cpaUsageRefreshInterval }
-func (cpaUsageRefreshHandler) NewPayload() any          { return nil }
+func (cpaUsageRefreshHandler) NewPayload() any         { return nil }
 
 // Enabled keeps the schedule on the master node and only while at least one CPA
 // source is enabled; a node without CPA must not create empty tasks.

@@ -45,11 +45,8 @@ type CPAQuotaObservation struct {
 }
 
 type CPACredential struct {
-	SourceID   int    `json:"source_id,omitempty"`
-	SourceName string `json:"source_name,omitempty"`
-	// SourceRevision is the revision whose snapshots this row may show. It is
-	// resolved server-side and never accepted from a browser.
-	SourceRevision string                         `json:"-"`
+	SourceID       int                            `json:"source_id,omitempty"`
+	SourceName     string                         `json:"source_name,omitempty"`
 	AuthIndex      string                         `json:"auth_index"`
 	Name           string                         `json:"name"`
 	Provider       string                         `json:"provider"`
@@ -198,25 +195,23 @@ func (client *CPAClient) ListCredentials(ctx context.Context) (*CPACredentialsRe
 	}); err != nil {
 		return nil, err
 	}
-	// Overlay persisted usage outside the display cache: a refresh on this or
-	// another node must be visible on the very next list, without invalidating
-	// the credential list cache. The legacy list reads the migrated CPASource
-	// row so its snapshot identity matches the refresh path.
+	// Overlay persisted usage outside the display cache so a refresh on this or
+	// another node shows on the very next list. The legacy gate and its migrated
+	// source share one revision, so the overlay is a read-only lookup with no
+	// source migration or extra dispatch state.
 	settings, err := model.GetCPASettings(ctx, client.database())
 	if err != nil {
 		return nil, err
 	}
-	legacySource := legacySourceID(ctx, client.database(), settings.BaseURL)
-	for index := range result.Items {
-		if result.Items[index].SourceID == 0 {
-			result.Items[index].SourceID = legacySource
-		}
-		if result.Items[index].SourceRevision == "" {
-			result.Items[index].SourceRevision = settings.Revision
-		}
-	}
-	if err := client.attachUsageSnapshots(ctx, result.Items); err != nil {
+	snapshots, err := model.GetCPAUsageSnapshotsByRevision(ctx, client.database(), settings.Revision)
+	if err != nil {
 		return nil, err
+	}
+	for index := range result.Items {
+		result.Items[index].UsageSupported = CPAUsageSupported(result.Items[index].Provider)
+		if row, ok := snapshots[result.Items[index].AuthIndex]; ok {
+			result.Items[index].UsageSnapshot = cpaUsageSnapshotView(row)
+		}
 	}
 	return &result, nil
 }
@@ -233,7 +228,7 @@ func (client *CPAClient) CredentialUsage(ctx context.Context, authIndex string) 
 		}
 		for _, credential := range list.Items {
 			if credential.AuthIndex == authIndex {
-				return client.fetchCredentialUsage(owner, credential.SourceID, credential.SourceRevision, credential)
+				return client.fetchCredentialUsage(owner, 0, revision, credential)
 			}
 		}
 		return nil, ErrCPACredentialNotFound
@@ -254,11 +249,7 @@ func (client *CPAClient) ListSourceCredentials(ctx context.Context, sourceID int
 	if err != nil {
 		return nil, err
 	}
-	for index := range result.Items {
-		result.Items[index].SourceID = sourceID
-		result.Items[index].SourceRevision = view.Revision
-	}
-	if err := client.attachUsageSnapshots(ctx, result.Items); err != nil {
+	if err := client.attachUsageSnapshots(ctx, sourceID, view.Revision, result.Items); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -358,8 +349,10 @@ func (client *CPAClient) ListAllSourceCredentials(ctx context.Context, filterSou
 	}
 	// One bulk query per source, appended after the cached lists so persisted
 	// refreshes from any node are visible without stale display cache hits.
-	if err := client.attachUsageSnapshots(ctx, items); err != nil {
-		return nil, nil, 0, err
+	for _, source := range targets {
+		if err := client.attachUsageSnapshots(ctx, source.Id, source.Revision, items); err != nil {
+			return nil, nil, 0, err
+		}
 	}
 	return items, failures, fetchedAt, nil
 }
@@ -532,7 +525,7 @@ func (client *CPAClient) TestDraftConnection(ctx context.Context, rawBaseURL, ma
 	defer cancel()
 	var result *CPACredentialsResult
 	_, err = client.executeHTTP(callContext, baseURL, managementKey, "/auth-files", "", nil, func(body []byte, key string, _ http.Header) (bool, error) {
-		parsed, parseErr := client.parseListBody(body, key, 0, "", "")
+		parsed, parseErr := client.parseListBody(body, key, 0, "")
 		if parseErr != nil {
 			return false, parseErr
 		}
@@ -604,7 +597,7 @@ func (client *CPAClient) TestSourceConnection(ctx context.Context, sourceID int,
 	return result, nil
 }
 
-func (client *CPAClient) parseListBody(body []byte, managementKey string, sourceID int, sourceName, revision string) (*CPACredentialsResult, error) {
+func (client *CPAClient) parseListBody(body []byte, managementKey string, sourceID int, sourceName string) (*CPACredentialsResult, error) {
 	var payload struct {
 		Files []struct {
 			CPACredential
@@ -628,7 +621,6 @@ func (client *CPAClient) parseListBody(body []byte, managementKey string, source
 		seen[credential.AuthIndex] = true
 		credential.SourceID = sourceID
 		credential.SourceName = sourceName
-		credential.SourceRevision = revision
 		if credential.Provider == "" {
 			credential.Provider = credential.Type
 		}
@@ -672,7 +664,7 @@ func (client *CPAClient) parseListBody(body []byte, managementKey string, source
 func (client *CPAClient) fetchList(ctx context.Context, sourceID int, sourceName, revision string, probe bool) (*CPACredentialsResult, error) {
 	var result *CPACredentialsResult
 	err := client.dispatch(ctx, sourceID, revision, probe, "/auth-files", "", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
-		parsed, parseErr := client.parseListBody(body, managementKey, sourceID, sourceName, revision)
+		parsed, parseErr := client.parseListBody(body, managementKey, sourceID, sourceName)
 		if parseErr != nil {
 			return false, parseErr
 		}

@@ -163,7 +163,8 @@ func TestCPAUsageSnapshotsPersistAndAppearOnCredentials(t *testing.T) {
 	assert.Nil(t, byIndex["vertex-row"].UsageSnapshot)
 	assert.False(t, byIndex["vertex-row"].UsageSupported)
 	assert.Equal(t, byIndex["kimi-row"].UsageSnapshot.FetchedAt, byIndex["kimi-row"].UsageSnapshot.FetchedAt)
-	assert.Equal(t, sourceID, byIndex["kimi-row"].SourceID)
+	assert.Zero(t, byIndex["kimi-row"].SourceID, "the legacy list keeps its original row shape")
+	assert.Equal(t, sourceID, sources[0].Id)
 
 	// The error class maps to the fixed message; upstream text never leaks.
 	message := response.Body.String()
@@ -214,14 +215,14 @@ func TestCPABatchRefreshUsageAcceptsMixedLocalAndCPA(t *testing.T) {
 		Success bool `json:"success"`
 		Data    struct {
 			Items []struct {
-				ID          int    `json:"id"`
-				Kind        string `json:"kind"`
-				SourceID    int    `json:"source_id"`
-				AuthIndex   string `json:"auth_index"`
-				Success     bool   `json:"success"`
-				Message     string `json:"message"`
-				ErrorClass  string `json:"error_class"`
-				Usage       any    `json:"usage"`
+				ID            int                                     `json:"id"`
+				Kind          string                                  `json:"kind"`
+				SourceID      int                                     `json:"source_id"`
+				AuthIndex     string                                  `json:"auth_index"`
+				Success       bool                                    `json:"success"`
+				Message       string                                  `json:"message"`
+				ErrorClass    string                                  `json:"error_class"`
+				Usage         any                                     `json:"usage"`
 				UsageSnapshot *service.CPACredentialUsageSnapshotView `json:"usage_snapshot"`
 			} `json:"items"`
 		} `json:"data"`
@@ -303,7 +304,7 @@ func TestCPABatchUpdateAccountsAndCpaToggle(t *testing.T) {
 	rate := 0.5
 	proxyID := proxy.Id
 	proof := fixture.proof(t, service.VerificationOperation{
-		Scope: service.VerificationScopeAccountManage,
+		Scope:   service.VerificationScopeAccountManage,
 		Context: mustMarshal(t, service.AccountManageContext{Action: "update", IDs: []int{ids[0], missing}}),
 	})
 	response := fixture.request(t, http.MethodPost, "/api/account/batch/update", fixture.browser, proof, map[string]any{
