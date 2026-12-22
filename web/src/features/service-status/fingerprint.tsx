@@ -66,6 +66,13 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
+  FINGERPRINT_BANK_QUERY_KEY,
+  fingerprintBankBuiltAt,
+  getFingerprintBankStatus,
+  isFingerprintBankOutdated,
+} from './fingerprint-bank-api'
+import { FingerprintBankUpdate } from './fingerprint-bank-panel'
+import {
   cancelChannelFingerprint,
   getChannelFingerprint,
   getChannelFingerprintPreview,
@@ -510,6 +517,19 @@ function FingerprintConsole({
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const user = useAuthStore((state) => state.auth.user)
+  const canReadBank = hasPermission(user, 'system_setting', 'read')
+  // The active bank identity lets a displayed result show when it was scored
+  // against another bank; the bank controls live in the page actions.
+  const bankQuery = useQuery({
+    queryKey: FINGERPRINT_BANK_QUERY_KEY,
+    queryFn: ({ signal }) => getFingerprintBankStatus(signal),
+    enabled: canReadBank,
+    retry: false,
+    refetchOnWindowFocus: false,
+    meta: { errorToast: false },
+  })
+  const activeBankSHA256 = bankQuery.data?.bank_sha256 || null
   const [recovery, setRecovery] = useState(() =>
     readFingerprintRecovery(recoveryIdentity)
   )
@@ -1626,6 +1646,9 @@ function FingerprintConsole({
       <SectionPageLayout.Title>
         {t('Channel fingerprint')}
       </SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <FingerprintBankUpdate />
+      </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='flex min-w-0 flex-col gap-4'>
           <Card>
@@ -2125,6 +2148,27 @@ function FingerprintConsole({
                     <>
                       <dt>{t('Bank checksum')}</dt>
                       <dd className='font-mono break-all'>{job.bank_sha256}</dd>
+                      {isFingerprintBankOutdated(
+                        job.bank_sha256,
+                        activeBankSHA256
+                      ) && (
+                        <>
+                          <dt>{t('Result bank')}</dt>
+                          <dd className='break-words'>
+                            <StatusBadge
+                              copyable={false}
+                              size='sm'
+                              variant='warning'
+                              label={t('Older bank')}
+                            />{' '}
+                            {fingerprintBankBuiltAt(
+                              job.analysis?.BankVersion ||
+                                job.detector_version,
+                              t
+                            )}
+                          </dd>
+                        </>
+                      )}
                     </>
                   )}
                   {job.detector_sha256 && (
