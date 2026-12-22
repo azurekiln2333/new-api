@@ -45,8 +45,8 @@ type FingerprintBank struct {
 	ID             int64  `json:"id" gorm:"primaryKey;autoIncrement"`
 	BuiltAt        string `json:"built_at" gorm:"type:varchar(64);not null"`
 	ModelCount     int    `json:"model_count" gorm:"not null"`
-	BankSHA256     string `json:"bank_sha256" gorm:"type:char(64);not null;uniqueIndex:idx_fingerprint_banks_bank_sha256"`
-	DetectorSHA256 string `json:"detector_sha256" gorm:"type:char(64);not null"`
+	BankSHA256     string `json:"bank_sha256" gorm:"type:varchar(64);not null;uniqueIndex:idx_fingerprint_banks_bank_sha256"`
+	DetectorSHA256 string `json:"detector_sha256" gorm:"type:varchar(64);not null"`
 	BankJSON       string `json:"-" gorm:"type:text;not null"`
 	DetectorSize   int64  `json:"detector_size" gorm:"not null"`
 	Source         string `json:"source" gorm:"type:varchar(16);not null"`
