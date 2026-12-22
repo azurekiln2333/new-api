@@ -42,7 +42,7 @@ var channelEgressCoverageMatrix = []channelEgressCoverageRow{
 	{"task plugin fetch", "service.PluginFetcher", "unified entry", "bound node", "TestChannelEgressPluginFetchLeavesFromBoundNode", ""},
 	{"Midjourney request", "service.DoMidjourneyHttpRequest", "unified entry", "bound node", "TestChannelEgressMidjourneyRequestLeavesFromBoundNode", ""},
 	{"Midjourney proxy", "relay/mjproxy_handler.go", "unified entry", "bound node", "TestChannelEgressSendsEveryPurposeThroughBoundNode", ""},
-	{"video proxy", "controller/video_proxy.go", "unified entry", "bound node", "TestChannelEgressSendsEveryPurposeThroughBoundNode", ""},
+	{"video proxy", "controller/video_proxy.go", "unified entry", "bound node or refused", "TestProxyTaskMediaRefusesBoundChannelWithoutEgressPath", ""},
 	{"generic relay", "relay/channel.DoApiRequest", "unified entry", "bound node", "TestAPIRequestRefusesBoundChannelWithoutEgressPath", ""},
 	{"WebSocket relay", "service.DialChannelEgressWebSocket", "unified entry", "bound node", "TestChannelEgressWebSocketBidirectional", ""},
 	{"WebSocket version negotiation", "service.nodeEgressWSHandlerForIdentity", "unified entry", "bound node or refused", "TestChannelEgressWebSocketVersionMatrix", ""},
