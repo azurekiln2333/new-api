@@ -361,6 +361,25 @@ func TestChannelEgressUpdateCheckLeavesFromBoundNode(t *testing.T) {
 	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never dial the update check from this node")
 }
 
+// TestChannelEgressCredentialRefreshLeavesFromBoundNode drives the channel-bound
+// credential exchange: the token endpoint is an official host for the channel
+// type, so the bound node reaches it and this node never dials.
+func TestChannelEgressCredentialRefreshLeavesFromBoundNode(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	fixture.upstreamReply.Store(`{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":7200}`)
+	fixture.retypeChannel(t, constant.ChannelTypeCodex)
+
+	result, err := RefreshCodexOAuthTokenForChannel(t.Context(), fixture.channel.Id, fixture.settings, "source-refresh-token")
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, "rotated-access", result.AccessToken)
+	assert.Equal(t, "rotated-refresh", result.RefreshToken)
+	assert.Equal(t, int32(1), fixture.upstreamHits.Load(), "the bound node must make the only token exchange")
+	assert.Equal(t, "POST https://auth.openai.com/oauth/token", fixture.upstreamURL.Load())
+	assert.Contains(t, fixture.upstreamBody.Load(), "grant_type=refresh_token")
+	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never exchange its credential from this node")
+}
+
 // TestChannelEgressSendsEveryPurposeThroughBoundNode is the acceptance test: for
 // each channel purpose the request leaves from the bound node, the receiving
 // node validates and forwards it once, and the local node dials nothing.
