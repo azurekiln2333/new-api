@@ -1083,7 +1083,8 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 	// and Redis availability instead of triggering a self-hop loop.
 	if instance.NodeName == common.GetNodeIdentity().Name {
 		if !common.RedisEnabled || common.RDB == nil {
-			result.Reason = "not_configured"
+			result.Reason = "redis"
+			result.FailureReason, result.FailureDetail = "redis", ""
 			recordNodeEgressProbe(instance, info, result, checkedAt)
 			return result
 		}
@@ -1092,6 +1093,7 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 		cancelPing()
 		if pingErr != nil {
 			result.Reason = "redis"
+			result.FailureReason, result.FailureDetail = "redis", ""
 		} else {
 			zero := int64(0)
 			result.LatencyMs, result.Eligible, result.Reason = &zero, true, ""
