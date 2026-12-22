@@ -24,7 +24,6 @@ const (
 var (
 	ErrFingerprintBankDirectoryOverride = errors.New("FINGERPRINT_DATA_DIR is set, so the reference bank is read from that directory")
 	ErrFingerprintBankChanged           = errors.New("the published reference bank changed; check again before updating")
-	ErrFingerprintBankNotUpdatable      = errors.New("the reference bank cannot be updated right now")
 )
 
 // FingerprintBankStatus is the bank identity the console and the channel
