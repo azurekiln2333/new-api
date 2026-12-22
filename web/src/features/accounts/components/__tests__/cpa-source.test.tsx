@@ -2628,13 +2628,12 @@ test('a stored CPA usage error code renders its translated message instead of th
   })
   await mountAccounts('/accounts')
   const row = await screen.findByRole('row', { name: /Synthetic CPA Claude/ })
-  expect(
-    within(row).getByRole('progressbar', { name: '5h' })
-  ).toHaveAttribute('aria-valuenow', '42')
+  expect(within(row).getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '42'
+  )
   expect(within(row).getByRole('alert')).toHaveTextContent(
     'CPA rejected the management key'
   )
-  expect(
-    within(row).queryByText('CPA_AUTH_FAILED')
-  ).not.toBeInTheDocument()
+  expect(within(row).queryByText('CPA_AUTH_FAILED')).not.toBeInTheDocument()
 })

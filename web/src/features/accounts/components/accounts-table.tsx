@@ -1729,7 +1729,10 @@ function AccountsTableContent() {
                                 { value: 'active', label: t('Active') },
                                 { value: 'disabled', label: t('Disabled') },
                                 { value: 'error', label: t('Error') },
-                                { value: 'rate_limited', label: t('Rate limited') },
+                                {
+                                  value: 'rate_limited',
+                                  label: t('Rate limited'),
+                                },
                               ]}
                               singleSelect
                             />
