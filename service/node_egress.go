@@ -44,10 +44,12 @@ const (
 	nodeEgressProbeTimeout       = 4 * time.Second
 	nodeEgressDomainProbeTimeout = 10 * time.Second
 	// The domain path may spend the full probe timeout before it answers. A
-	// round that is shorter than that timeout overlaps itself, and an expiry
-	// shorter than the failure threshold erases a still-usable result.
-	nodeEgressProbeRefreshInterval = 10 * time.Second
-	nodeEgressProbeMaxAge          = 30 * time.Second
+	// round that is shorter than that timeout overlaps itself; every target is
+	// timed independently inside the round, so one slow node cannot delay the
+	// others. The record stays valid for three rounds, matching the failure
+	// threshold, so a still-working target survives one or two slow rounds.
+	nodeEgressProbeRefreshInterval = 20 * time.Second
+	nodeEgressProbeMaxAge          = 3 * nodeEgressProbeRefreshInterval
 	nodeEgressProbePageSize        = 64
 	nodeEgressProbeMaxPages        = 4
 	nodeEgressProbeConcurrency     = 64

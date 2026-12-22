@@ -172,6 +172,11 @@ func egressRuntimeByNode(instances []*model.SystemInstance, now int64) map[strin
 				runtime.Eligible, runtime.Reason = false, "missing_relay_url"
 			}
 		}
+		if runtime.State == "" && runtime.IsLocal && runtime.RelayURL == "" {
+			// The local background round records its Redis self check under an
+			// empty relay address; show that record instead of an empty row.
+			runtime.applyProbe(service.NodeEgressProbeState(instance, &service.SystemInstanceEgressInfo{}, now))
+		}
 		if runtime.Reason != "" {
 			runtime.State = service.NodeEgressProbeStateUnknown
 			if runtime.Eligible {
