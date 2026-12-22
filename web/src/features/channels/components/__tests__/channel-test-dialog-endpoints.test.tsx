@@ -225,6 +225,9 @@ test('channel-test callback normalizes omitted diagnostic response fields', asyn
     responseBody: '',
     responseBodyTruncated: false,
     upstreamError: null,
+    keyIndex: null,
+    keyName: null,
+    keyFailureReasons: [],
   })
   expect(api.get).toHaveBeenCalledWith(
     '/api/channel/test/9',
@@ -273,6 +276,9 @@ test('channel-test callback keeps the R64 upstream error without re-deriving it'
         message: 'model is not supported',
         body: '{"error":{"message":"model is not supported"}}',
       },
+      keyIndex: null,
+      keyName: null,
+      keyFailureReasons: [],
     }
   )
 })
@@ -302,6 +308,9 @@ test('channel-test callback drops an unusable upstream error instead of inventin
       responseBody: '',
       responseBodyTruncated: false,
       upstreamError: null,
+      keyIndex: null,
+      keyName: null,
+      keyFailureReasons: [],
     }
   )
 })

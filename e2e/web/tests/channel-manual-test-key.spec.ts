@@ -121,9 +121,11 @@ test('manual channel test names the used key and translates per-key reasons on d
       return { channelId, channelName, serving }
     }
 
-    const openDialog = async (channelName: string) => {
+    const openDialog = async (channelId: number, channelName: string) => {
       await page.goto(`/channels/?filter=${encodeURIComponent(channelName)}`)
-      const channelRow = page.getByRole('row').filter({ hasText: channelName })
+      // The row id exists in both the card and the table layout, so the locator
+      // does not depend on which view the console remembered.
+      const channelRow = page.locator(`[data-sortable-id="channel:${channelId}"]`)
       await expect(channelRow).toHaveCount(1)
       await channelRow
         .getByRole('button', { name: 'Open menu', exact: true })
@@ -143,7 +145,7 @@ test('manual channel test names the used key and translates per-key reasons on d
     ]) {
       await page.setViewportSize(viewport)
       const { channelId, channelName, serving } = await createChannel()
-      const dialog = await openDialog(channelName)
+      const dialog = await openDialog(channelId, channelName)
       const row = dialog.getByRole('row').filter({ hasText: 'gpt-4o-mini' })
       await expect(row).toHaveCount(1)
       await row
@@ -187,7 +189,10 @@ test('manual channel test names the used key and translates per-key reasons on d
       await expect(summary).not.toContainText(
         'no enabled key serves this request'
       )
-      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+      await dialog
+        .getByRole('button', { name: 'Close', exact: true })
+        .last()
+        .click()
       await expect(dialog).toHaveCount(0)
     }
   } finally {
