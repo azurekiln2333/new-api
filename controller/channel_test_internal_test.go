@@ -771,6 +771,18 @@ func TestChannelDiagnosticBoundChannelFailsClosed(t *testing.T) {
 	result := testChannel(t.Context(), stored, userID, "gpt-4.1", "openai", true, -1)
 	require.Error(t, result.localErr)
 	assert.Equal(t, int32(0), calls.Load(), "a bound channel diagnostic must never dial its own upstream from this instance")
+
+	// The remaining diagnostic entries reuse runChannelTest but pass different
+	// specs: per-key, per-model, batch and scheduled health checks.
+	perKey := runChannelTest(t.Context(), stored, channelTestSpec{userID: userID, model: "gpt-4.1", endpoint: "openai", keyIndex: 0})
+	require.Error(t, perKey.localErr)
+	perModel := runChannelTest(t.Context(), stored, channelTestSpec{userID: userID, endpoint: "openai", keyIndex: -1})
+	require.Error(t, perModel.localErr)
+	batch := performChannelTests(t.Context(), []*model.Channel{stored}, userID, true, 1, nil)
+	scheduled := testChannelForHealthCheck(t.Context(), stored, userID, true, 10000)
+	assert.Zero(t, batch.Succeeded, "a bound channel without a reachable node reports no successful diagnostic")
+	assert.Zero(t, scheduled.Succeeded)
+	assert.Equal(t, int32(0), calls.Load(), "no diagnostic entry may dial a bound channel's upstream from this instance")
 }
 
 func TestChannelDiagnosticHealthProbeOptOutRechecksAdmittedPolicy(t *testing.T) {
