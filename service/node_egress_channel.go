@@ -74,6 +74,17 @@ func (request ChannelEgressRequest) bound() bool {
 // policy that cannot be honored returns an error naming the reason and never
 // falls back to a direct connection.
 func ChannelEgressClient(ctx context.Context, request ChannelEgressRequest) (*http.Client, error) {
+	if err := request.Settings.NormalizeEgressNodePolicy(); err != nil {
+		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+	}
+	if request.Purpose == "" || !request.Purpose.valid() {
+		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPurpose)
+	}
+	if !request.bound() {
+		// Keep the shared cached client, including its redirect policy, so a
+		// direct channel behaves exactly as it did before the egress entry point.
+		return GetHttpClientWithProxySettings(request.Settings.Proxy, request.Settings)
+	}
 	transport, err := ChannelEgressTransport(ctx, request, nil)
 	if err != nil {
 		return nil, err

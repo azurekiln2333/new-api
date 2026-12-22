@@ -27,9 +27,10 @@ type ChannelManagementCall struct {
 	Reload           func() (*http.Request, dto.ChannelSettings, error)
 	Allocation       model.ChannelAllocation
 	ReloadAllocation func() (model.ChannelAllocation, error)
-	// Purpose names what the request is for. The zero value is a client relay
-	// request; management, balance, usage and diagnostic callers set theirs so
-	// the receiving node applies the matching host allowlist.
+	// Purpose names what the request is for. The zero value falls back to the
+	// model discovery purpose the management request type was built for, so an
+	// existing caller keeps its behavior; callers that know a more precise
+	// purpose set it so the receiving node applies the matching host allowlist.
 	Purpose ChannelEgressPurpose
 	// AllowDisabled permits an explicit administrator diagnostic of a saved but
 	// disabled channel. Every other purpose requires the enabled channel.
@@ -132,8 +133,12 @@ func DoChannelManagementRequest(call ChannelManagementCall) (*http.Response, err
 	if req.URL == nil || req.URL.Host == "" || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
 		return nil, errors.New("invalid upstream address")
 	}
+	purpose := call.Purpose
+	if purpose == "" {
+		purpose = ChannelEgressModelDiscovery
+	}
 	client, err := ChannelEgressClient(ctx, ChannelEgressRequest{
-		ChannelID: call.ChannelID, Settings: settings, Purpose: call.Purpose, AllowDisabled: call.AllowDisabled,
+		ChannelID: call.ChannelID, Settings: settings, Purpose: purpose, AllowDisabled: call.AllowDisabled,
 	})
 	if err != nil {
 		// The channel's egress policy refused the request: report its reason

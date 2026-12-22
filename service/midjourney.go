@@ -350,6 +350,22 @@ func RecordMidjourneyPolicyResponse(c *gin.Context, response *dto.MidjourneyResp
 	return false
 }
 
+// midjourneyEgressClient preserves the caller's relay client for a direct
+// channel, while a policy-bound channel goes through ChannelEgressTransport so
+// the channel proxy and egress node both apply.
+func midjourneyEgressClient(ctx context.Context, channelID int, settings kitdto.ChannelSettings, client *http.Client) (*http.Client, error) {
+	if client == nil {
+		return ChannelEgressClient(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressRelayRequest})
+	}
+	transport, err := ChannelEgressTransport(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressRelayRequest}, client.Transport)
+	if err != nil {
+		return nil, err
+	}
+	copyClient := *client
+	copyClient.Transport = transport
+	return &copyClient, nil
+}
+
 // DoMidjourneyHttpRequest holds admission through a submission response body.
 // Task lookups pass submission=false and do not consume generation capacity.
 func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestURL string, submission bool) (*dto.MidjourneyResponseWithStatusCode, []byte, error) {
@@ -389,7 +405,7 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 	requestContext := c.Request.Context()
 	leaseSettings, _ := common.GetContextKeyType[kitdto.ChannelSettings](c, constant.ContextKeyChannelSetting)
 	channelID := c.GetInt("channel_id")
-	client, clientErr := ChannelEgressClient(requestContext, ChannelEgressRequest{ChannelID: channelID, Settings: leaseSettings, Purpose: ChannelEgressRelayRequest})
+	client, clientErr := midjourneyEgressClient(requestContext, channelID, leaseSettings, GetHttpClient())
 	if clientErr != nil {
 		return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, clientErr.Error(), http.StatusServiceUnavailable), nullBytes, clientErr
 	}
@@ -403,7 +419,11 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 		defer lease.Release()
 		requestContext = lease.Context()
 		settings, _ := common.GetContextKeyType[kitdto.ChannelSettings](c, constant.ContextKeyChannelSetting)
-		client, clientErr = ChannelEgressClient(requestContext, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressRelayRequest})
+		relayClient, clientErr := GetRelayHttpClientWithProxySettings(settings.Proxy, settings)
+		if clientErr != nil {
+			return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "create_request_failed", http.StatusInternalServerError), nullBytes, clientErr
+		}
+		client, clientErr = midjourneyEgressClient(requestContext, channelID, settings, relayClient)
 		if clientErr != nil {
 			return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, clientErr.Error(), http.StatusServiceUnavailable), nullBytes, clientErr
 		}
