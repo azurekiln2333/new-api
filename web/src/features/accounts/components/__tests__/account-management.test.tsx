@@ -1341,9 +1341,7 @@ test('mounting never POSTs usage; a manual batch refresh aborts on viewer replac
   }))
   const pending: {
     signal: AbortSignal
-    finish: (
-      value: { data: { success: boolean; data: unknown } }
-    ) => void
+    finish: (value: { data: { success: boolean; data: unknown } }) => void
   }[] = []
   const post = vi.spyOn(api, 'post').mockImplementation(
     (_url, _body, options) =>
@@ -1401,7 +1399,9 @@ test('mounting never POSTs usage; a manual batch refresh aborts on viewer replac
     )
   })
   expect(
-    post.mock.calls.filter(([url]) => url === '/api/account/batch/refresh-usage')
+    post.mock.calls.filter(
+      ([url]) => url === '/api/account/batch/refresh-usage'
+    )
   ).toHaveLength(1)
   expect(post.mock.calls[0]?.[1]).toEqual({
     ids: [17, 18, 19, 20, 21],

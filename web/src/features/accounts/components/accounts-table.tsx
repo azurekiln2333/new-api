@@ -1,4 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { getRouteApi, useRouterState } from '@tanstack/react-router'
+import type { RowSelectionState } from '@tanstack/react-table'
 import {
   Download,
   Eye,
@@ -14,10 +16,9 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { getRouteApi, useRouterState } from '@tanstack/react-router'
-import type { RowSelectionState } from '@tanstack/react-table'
-import { toast } from 'sonner'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
@@ -53,14 +54,13 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { useRowDetails } from '@/hooks/use-row-details'
 import { useMediaQuery } from '@/hooks'
+import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { handleServerError } from '@/lib/handle-server-error'
-import { AuthOperationError } from '@/lib/secure-verification'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { AuthOperationError } from '@/lib/secure-verification'
 import { cn } from '@/lib/utils'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   batchRefreshAccountUsage,
@@ -88,6 +88,7 @@ import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
 import { identityKey, metadataIdentity } from '../lib/account-metadata'
 import { accountStatusGroup, resolveAccountStatus } from '../lib/account-status'
+import { cpaSourceStopCode } from '../lib/cpa-usage'
 import type {
   Account,
   AccountCredentialIdentity,
@@ -103,6 +104,7 @@ import {
   KNOWN_PLATFORM_FILTERS,
   platformIconKey,
 } from './account-platform'
+import { AccountUsageCell } from './account-usage-cell'
 import {
   AccountsBatchEditDialog,
   type BatchEditField,
@@ -111,19 +113,14 @@ import {
 } from './accounts-batch-edit-dialog'
 import { AccountsCard } from './accounts-card'
 import { useAccountsColumns } from './accounts-columns'
-import { cpaSourceStopCode } from '../lib/cpa-usage'
 import { AccountsDetailsDialog } from './accounts-details-dialog'
 import { AccountsExportDialog } from './accounts-export-dialog'
 import { AccountsImportDialog } from './accounts-import-dialog'
 import { AccountsMetadataDialog } from './accounts-metadata-dialog'
 import { AccountsMutateDrawer } from './accounts-mutate-drawer'
-import {
-  AccountsStatChips,
-  type AccountStatKey,
-} from './accounts-stat-chips'
+import { AccountsStatChips, type AccountStatKey } from './accounts-stat-chips'
 import { cpaErrorMessageKey } from './cpa-source-utils'
 import { CpaSourcesDialog } from './cpa-sources-dialog'
-import { AccountUsageCell } from './account-usage-cell'
 
 const route = getRouteApi('/_authenticated/accounts/')
 const emptyCpaSources: CpaSource[] = []
@@ -1101,9 +1098,7 @@ function AccountsTableContent() {
         )
         if (!owner.isCurrent()) return
         const changed = new Set(
-          input.targets.map((target) =>
-            identityKey(metadataIdentity(target))
-          )
+          input.targets.map((target) => identityKey(metadataIdentity(target)))
         )
         await client.invalidateQueries({ queryKey: scope.queryKey })
         if (result.updated !== changed.size) {
@@ -1231,7 +1226,7 @@ function AccountsTableContent() {
   const handleRefreshAll = () => {
     const items: (number | CpaUsageItem)[] = [
       ...accounts.map((account) => account.id),
-      ...selectedRows.length > 0
+      ...(selectedRows.length > 0
         ? selectedCpaItems
         : rawCpaItems.flatMap((credential) =>
             credential.source_id
@@ -1242,7 +1237,7 @@ function AccountsTableContent() {
                   },
                 ]
               : []
-          ),
+          )),
     ]
     if (items.length > 0) {
       refresh.mutate(items)
@@ -1325,8 +1320,7 @@ function AccountsTableContent() {
             failures.push({
               rowId,
               name: target?.name ?? `#${entry.id}`,
-              message:
-                entry.message || t('Failed to update the account'),
+              message: entry.message || t('Failed to update the account'),
             })
           }
         } catch (error) {
@@ -1451,7 +1445,6 @@ function AccountsTableContent() {
   // 2/3-column breakpoints only apply to desktop widths.
   const isMobileViewport = useMediaQuery('(max-width: 640px)')
 
-
   return (
     <>
       <SectionPageLayout fixedContent stackActionsOnMobile>
@@ -1486,9 +1479,7 @@ function AccountsTableContent() {
                 }
               />
               <DropdownMenuContent align='end' className='w-52'>
-                <DropdownMenuItem
-                  onClick={() => setCpaDialog({ open: true })}
-                >
+                <DropdownMenuItem onClick={() => setCpaDialog({ open: true })}>
                   <Server className='size-4' aria-hidden='true' />
                   {cpaSources.length > 0
                     ? t('CPA sources ({{count}})', {
@@ -1885,9 +1876,7 @@ function AccountsTableContent() {
                               clearError.isPending ||
                               selectedNativeIDs.length === 0
                             }
-                            onClick={() =>
-                              clearError.mutate(selectedNativeIDs)
-                            }
+                            onClick={() => clearError.mutate(selectedNativeIDs)}
                           >
                             <ListChecks className='size-4' aria-hidden='true' />
                             {t('Clear errors')}

@@ -35,7 +35,9 @@ export function AccountsCard(props: {
   const { row } = props
   const original = row.original
   const renderCell = (id: string) => {
-    const cell = row.getAllCells().find((candidate) => candidate.column.id === id)
+    const cell = row
+      .getAllCells()
+      .find((candidate) => candidate.column.id === id)
     if (!cell || !cell.column.columnDef.cell) return null
     return flexRender(cell.column.columnDef.cell, cell.getContext())
   }

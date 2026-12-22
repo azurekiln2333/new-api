@@ -6,7 +6,13 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -263,7 +269,10 @@ test('batch edit submits only the checked local fields for a mixed selection', a
       return { data: { success: true, data: [sourceOne] } }
     }
     if (url === '/api/account/credentials') {
-      return credentialsResponse([localRow(localAccount), credentialRow(cpaCredential)])
+      return credentialsResponse([
+        localRow(localAccount),
+        credentialRow(cpaCredential),
+      ])
     }
     if (url === '/api/account/groups') {
       return { data: { success: true, data: { items: [] } } }
@@ -278,7 +287,9 @@ test('batch edit submits only the checked local fields for a mixed selection', a
   })
 
   await mountAccounts()
-  const localRowElement = await screen.findByRole('row', { name: /Local Claude/ })
+  const localRowElement = await screen.findByRole('row', {
+    name: /Local Claude/,
+  })
   const cpaRowElement = await screen.findByRole('row', {
     name: /cpa-user@example\.test/,
   })
@@ -294,13 +305,8 @@ test('batch edit submits only the checked local fields for a mixed selection', a
   ).toBeVisible()
 
   await user.click(within(dialog).getByRole('checkbox', { name: 'Priority' }))
-  await user.type(
-    within(dialog).getByLabelText('Priority value'),
-    '7'
-  )
-  await user.click(
-    within(dialog).getByRole('button', { name: 'Save changes' })
-  )
+  await user.type(within(dialog).getByLabelText('Priority value'), '7')
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
 
   await waitFor(() => {
     const updateCall = post.mock.calls.find(([url]) =>
@@ -311,19 +317,28 @@ test('batch edit submits only the checked local fields for a mixed selection', a
   })
   // Unchecked fields never travel: metadata stayed untouched.
   expect(
-    post.mock.calls.some(([url]) => String(url).includes('/credentials/metadata'))
+    post.mock.calls.some(([url]) =>
+      String(url).includes('/credentials/metadata')
+    )
   ).toBe(false)
 })
 
 test('partial batch failure keeps failed rows selected and names each reason', async () => {
   const user = userEvent.setup()
-  const secondAccount: Account = { ...localAccount, id: 18, name: 'Second Claude' }
+  const secondAccount: Account = {
+    ...localAccount,
+    id: 18,
+    name: 'Second Claude',
+  }
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [] } }
     }
     if (url === '/api/account/credentials') {
-      return credentialsResponse([localRow(localAccount), localRow(secondAccount)])
+      return credentialsResponse([
+        localRow(localAccount),
+        localRow(secondAccount),
+      ])
     }
     if (url === '/api/account/groups') {
       return { data: { success: true, data: { items: [] } } }
@@ -337,7 +352,11 @@ test('partial batch failure keeps failed rows selected and names each reason', a
           success: true,
           data: [
             { id: 17, success: true },
-            { id: 18, success: false, message: 'Account changed; reload and try again' },
+            {
+              id: 18,
+              success: false,
+              message: 'Account changed; reload and try again',
+            },
           ],
         },
       }
@@ -354,14 +373,11 @@ test('partial batch failure keeps failed rows selected and names each reason', a
   const bulk = screen.getByRole('toolbar', { name: /Bulk actions/ })
   await user.click(within(bulk).getByRole('button', { name: 'Batch edit' }))
   const dialog = await screen.findByRole('dialog', { name: 'Batch edit' })
-  await user.click(within(dialog).getByRole('checkbox', { name: 'Concurrency' }))
-  await user.type(
-    within(dialog).getByLabelText('Concurrency value'),
-    '4'
-  )
   await user.click(
-    within(dialog).getByRole('button', { name: 'Save changes' })
+    within(dialog).getByRole('checkbox', { name: 'Concurrency' })
   )
+  await user.type(within(dialog).getByLabelText('Concurrency value'), '4')
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
 
   const stillOpen = await screen.findByRole('dialog', { name: 'Batch edit' })
   expect(
@@ -369,9 +385,7 @@ test('partial batch failure keeps failed rows selected and names each reason', a
   ).toBeVisible()
   // Close the dialog: the failed row must stay selected so the operator can
   // retry just that one, while the successful row is released.
-  await user.click(
-    within(stillOpen).getByRole('button', { name: 'Cancel' })
-  )
+  await user.click(within(stillOpen).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => {
     expect(
       screen.queryByRole('dialog', { name: 'Batch edit' })

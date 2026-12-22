@@ -30,10 +30,7 @@ import {
   TAGS_MAX_COUNT,
   TAG_MAX_LENGTH,
 } from '../lib/account-metadata'
-import type {
-  AccountBatchUpdatePatch,
-  AccountMetadataPatch,
-} from '../types'
+import type { AccountBatchUpdatePatch, AccountMetadataPatch } from '../types'
 import type { AccountCredentialIdentity } from '../types'
 
 export type TagEditMode = 'append' | 'remove' | 'replace'
@@ -112,7 +109,8 @@ function validateTags(
 ): { ok: true } | { ok: false; reason: 'too_many' | 'too_long' | 'duplicate' } {
   const seen = new Set<string>()
   for (const tag of tags) {
-    if ([...tag].length > TAG_MAX_LENGTH) return { ok: false, reason: 'too_long' }
+    if ([...tag].length > TAG_MAX_LENGTH)
+      return { ok: false, reason: 'too_long' }
     if (seen.has(tag)) return { ok: false, reason: 'duplicate' }
     seen.add(tag)
   }
@@ -237,7 +235,11 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
     }
     if (checks.rateMultiplier) {
       const value = Number(rateMultiplier)
-      if (rateMultiplier.trim() === '' || !Number.isFinite(value) || value < 0) {
+      if (
+        rateMultiplier.trim() === '' ||
+        !Number.isFinite(value) ||
+        value < 0
+      ) {
         setError(t('Rate multiplier must be a non-negative number'))
         return null
       }
@@ -406,7 +408,10 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
                 { value: 'false', label: t('Unpinned') },
               ]}
             >
-              <SelectTrigger aria-label={t('Pinned value')} className='w-[140px]'>
+              <SelectTrigger
+                aria-label={t('Pinned value')}
+                className='w-[140px]'
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -543,7 +548,9 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
                 onValueChange={(option) => {
                   if (option) setProxyId((option as { value: string }).value)
                 }}
-                disabled={!checks.proxy || props.isPending || localFieldDisabled}
+                disabled={
+                  !checks.proxy || props.isPending || localFieldDisabled
+                }
                 isItemEqualToValue={(item, value) =>
                   (item as { value: string }).value ===
                   (value as { value: string }).value
@@ -552,7 +559,9 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
                 <ComboboxInput
                   aria-label={t('Proxy')}
                   placeholder={t('None')}
-                  disabled={!checks.proxy || props.isPending || localFieldDisabled}
+                  disabled={
+                    !checks.proxy || props.isPending || localFieldDisabled
+                  }
                 />
                 <ComboboxContent anchor={proxyAnchor}>
                   <ComboboxEmpty>{t('No results found')}</ComboboxEmpty>

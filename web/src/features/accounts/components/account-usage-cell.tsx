@@ -9,8 +9,8 @@ import { getServerErrorStatus } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { batchRefreshAccountUsage } from '../api'
-import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import type { CpaUsageSnapshot } from '../cpa-types'
+import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import type { Account, AccountUsage } from '../types'
 import { AccountUsageDisplay } from './account-usage-display'
 
@@ -228,7 +228,7 @@ export function AccountUsageCell(props: {
         return previous
       }
       // An equal-timestamp server row arriving after the refresh (the list
-        // reloads and resolves the same second) is the newer response and wins.
+      // reloads and resolves the same second) is the newer response and wins.
       return null
     })
   }, [serverSnapshot, props.account.id])

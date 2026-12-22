@@ -35,11 +35,15 @@ import { cn } from '@/lib/utils'
 
 import { cnbStatusPresentation } from '../cnb-presentation'
 import { resolveAccountStatus } from '../lib/account-status'
+import { summarizeAccountUsage } from '../lib/usage-summary'
 import type { Account, UnifiedAccountRow } from '../types'
-import { formatPlatformLabel, platformIconKey, canonicalPlatform } from './account-platform'
+import {
+  formatPlatformLabel,
+  platformIconKey,
+  canonicalPlatform,
+} from './account-platform'
 import { AccountStatusPill } from './account-status'
 import { AccountUsageMeter } from './account-usage-meter'
-import { summarizeAccountUsage } from '../lib/usage-summary'
 
 /**
  * Icon-only row action. Every row control is the same 32px square with an
@@ -103,7 +107,8 @@ export function accountRowTitles(row: {
     const account = row.account
     const title = (account?.name || row.name).trim()
     const type = (account?.type || row.type || '').toLowerCase()
-    const subtitle = type === 'apikey' ? 'API Key' : type === 'oauth' ? 'OAuth' : type
+    const subtitle =
+      type === 'apikey' ? 'API Key' : type === 'oauth' ? 'OAuth' : type
     return { title, subtitle }
   }
   const credential = row.credential ?? {}
@@ -394,7 +399,8 @@ export function useAccountsColumns(props: {
         summarizeAccountUsage(
           row.kind === 'native'
             ? row.account.usage_snapshot
-            : (row.usage_snapshot?.usage ?? row.credential.usage_snapshot?.usage)
+            : (row.usage_snapshot?.usage ??
+                row.credential.usage_snapshot?.usage)
         ).windows.map((window) => `${window.label}:${window.percent ?? ''}`),
       cell: ({ row }) => {
         const original = row.original
@@ -407,7 +413,8 @@ export function useAccountsColumns(props: {
             />
           )
         }
-        const supported = original.usage_supported ?? original.credential.usage_supported
+        const supported =
+          original.usage_supported ?? original.credential.usage_supported
         return (
           <AccountUsageMeter
             snapshot={

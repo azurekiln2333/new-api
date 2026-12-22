@@ -52,7 +52,9 @@ export type AccountStatusCode = keyof typeof ACCOUNT_STATUS_TONE
 /** Status groups the stat chips filter on. */
 export type AccountStatusGroup = 'normal' | 'abnormal' | 'disabled'
 
-export function accountStatusGroup(code: AccountStatusCode): AccountStatusGroup {
+export function accountStatusGroup(
+  code: AccountStatusCode
+): AccountStatusGroup {
   if (code === 'disabled') return 'disabled'
   if (ACCOUNT_STATUS_TONE[code].abnormal) return 'abnormal'
   return 'normal'
@@ -174,9 +176,7 @@ export function resolveAccountStatus(
     }
   }
   const code =
-    row.kind === 'cpa'
-      ? cpaStatusCode(row)
-      : nativeStatusCode(row, options)
+    row.kind === 'cpa' ? cpaStatusCode(row) : nativeStatusCode(row, options)
   const tone = ACCOUNT_STATUS_TONE[code]
   let detail = row.statusMessage || options.errorMessage || ''
   if (code === 'rate_limited' && !detail && options.tempUnschedulableReason) {

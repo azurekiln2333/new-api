@@ -21,7 +21,11 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { CpaCredential, CpaSource, CpaUsageSnapshot } from '../../cpa-types'
+import type {
+  CpaCredential,
+  CpaSource,
+  CpaUsageSnapshot,
+} from '../../cpa-types'
 import { Accounts } from '../../index'
 import { validateTagItems } from '../../lib/account-metadata'
 import type { Account, AccountListParams } from '../../types'
@@ -588,7 +592,9 @@ test('a direct mixed page waits for the unified count before rendering the reque
   })
   await mountAccounts('/accounts?page=2&pageSize=2')
   await openHeaderMore(userEvent.setup())
-  expect(screen.getByRole('menuitem', { name: 'CPA sources (2)' })).toBeVisible()
+  expect(
+    screen.getByRole('menuitem', { name: 'CPA sources (2)' })
+  ).toBeVisible()
   await closeMenus()
   // The page must not silently fall back to an unfiltered legacy list while
   // the unified request is still pending.
@@ -1211,7 +1217,11 @@ test('batch metadata dialog keeps selection identity and preserves explicit empt
   )
   // The second batch edit submits only the checked group field, with an
   // explicit empty value to clear the group.
-  await waitFor(() => expect(screen.getByRole('toolbar', { name: /^Bulk actions for/ })).toBeVisible())
+  await waitFor(() =>
+    expect(
+      screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+    ).toBeVisible()
+  )
   await clickBulkAction(user, 'Batch edit')
   const groupDialog = screen.getByRole('dialog', { name: 'Batch edit' })
   await user.click(within(groupDialog).getByRole('checkbox', { name: 'Group' }))
@@ -1290,7 +1300,9 @@ test('metadata batch actions only target visible rows in the current filtered li
       )
   // The all-visibility scope was queried at least once; the second entry comes from
   // the table re-rendering the same filter after the batch hide.
-  expect(visibilityCalls().filter((v) => v === 'all').length).toBeGreaterThanOrEqual(1)
+  expect(
+    visibilityCalls().filter((v) => v === 'all').length
+  ).toBeGreaterThanOrEqual(1)
 
   // Switching the visibility filter re-queries the server; rows absent from the
   // fresh response cannot stay selected for a batch metadata request.
@@ -1975,35 +1987,30 @@ test('View toggles a hideable column off and back on', async () => {
   ).toHaveAttribute('aria-checked', 'true')
 })
 
-test(
-  'redesigned list keeps the account, source, status, usage, group, scheduling and expiry columns',
-  async () => {
-    await mountAccounts()
-    await screen.findByRole('row', { name: 'Details #17: Local Claude' })
-    for (const header of [
-      'Account',
-      'Source',
-      'Status',
-      'Plan usage',
-      'Group & tags',
-      'Scheduling',
-      'Expires',
-      'Actions',
-    ]) {
-      expect(
-        screen.getByRole('columnheader', { name: header })
-      ).toBeVisible()
-    }
-    // Filter-only helper columns stay hidden.
-    expect(
-      screen.queryByRole('columnheader', { name: 'Group' })
-    ).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('columnheader', { name: 'Visibility' })
-    ).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'View' })).toBeVisible()
+test('redesigned list keeps the account, source, status, usage, group, scheduling and expiry columns', async () => {
+  await mountAccounts()
+  await screen.findByRole('row', { name: 'Details #17: Local Claude' })
+  for (const header of [
+    'Account',
+    'Source',
+    'Status',
+    'Plan usage',
+    'Group & tags',
+    'Scheduling',
+    'Expires',
+    'Actions',
+  ]) {
+    expect(screen.getByRole('columnheader', { name: header })).toBeVisible()
   }
-)
+  // Filter-only helper columns stay hidden.
+  expect(
+    screen.queryByRole('columnheader', { name: 'Group' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('columnheader', { name: 'Visibility' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'View' })).toBeVisible()
+})
 test('tag editing preserves a tag containing a newline and a comma through labelled items', async () => {
   const user = userEvent.setup()
   const patch = vi
@@ -2244,9 +2251,7 @@ test('row and details usage refreshes stay in sync in both directions', async ()
     within(rowAfterClose).getByRole('progressbar', { name: '5h' })
   ).toHaveAttribute('aria-valuenow', '71')
   expect(
-    post.mock.calls.every(
-      ([url]) => url === '/api/account/batch/refresh-usage'
-    )
+    post.mock.calls.every(([url]) => url === '/api/account/batch/refresh-usage')
   ).toBe(true)
   expect(post.mock.calls.map(([, body]) => body)).toEqual([
     { ids: [localAccount.id] },

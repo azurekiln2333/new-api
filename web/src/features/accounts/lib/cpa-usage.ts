@@ -38,8 +38,7 @@ export function cpaUsageSnapshot(
 ): AccountUsage | null {
   const stored = credential.usage_snapshot ?? null
   const usage = stored?.usage ?? fallback?.usage ?? null
-  const errorMessage =
-    stored?.error_code || fallback?.message || undefined
+  const errorMessage = stored?.error_code || fallback?.message || undefined
   if (!usage && !errorMessage) return null
   return {
     ...(usage ?? { fetched_at: 0 }),

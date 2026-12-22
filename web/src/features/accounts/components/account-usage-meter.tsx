@@ -85,7 +85,10 @@ function UsageWindowLine(props: {
         className='bg-muted relative h-1 min-w-0 flex-1 overflow-hidden rounded-full'
       >
         <span
-          className={cn('absolute inset-y-0 left-0 rounded-full', usageBarClass(tone))}
+          className={cn(
+            'absolute inset-y-0 left-0 rounded-full',
+            usageBarClass(tone)
+          )}
           style={{ width: `${percent ?? 0}%` }}
         />
       </span>
@@ -165,7 +168,9 @@ export function AccountUsageMeter(props: AccountUsageMeterProps) {
       ? t(summary.errorMessage)
       : ''
   const showUnsupported =
-    !summary.supported && summary.windows.length === 0 && summary.buckets.length === 0
+    !summary.supported &&
+    summary.windows.length === 0 &&
+    summary.buckets.length === 0
   const showEmpty =
     summary.supported &&
     !errorText &&

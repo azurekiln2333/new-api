@@ -2,7 +2,12 @@ import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 
-export type AccountStatKey = 'all' | 'normal' | 'abnormal' | 'disabled' | 'hidden'
+export type AccountStatKey =
+  | 'all'
+  | 'normal'
+  | 'abnormal'
+  | 'disabled'
+  | 'hidden'
 
 export interface AccountStatCounts {
   all: number

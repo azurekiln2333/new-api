@@ -64,10 +64,7 @@ export function usageErrorMessage(rawMessage: string | undefined): string {
         ) {
           return parsed.error.message.trim()
         }
-        if (
-          typeof parsed.error.type === 'string' &&
-          parsed.error.type.trim()
-        ) {
+        if (typeof parsed.error.type === 'string' && parsed.error.type.trim()) {
           return parsed.error.type.trim()
         }
       }
@@ -118,7 +115,9 @@ export function usageToneTextClass(tone: UsageTone): string {
   }
 }
 
-function resetSeconds(value: string | number | undefined | null): number | null {
+function resetSeconds(
+  value: string | number | undefined | null
+): number | null {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
     // Wire reset_at may arrive in seconds or milliseconds; both are normalised
     // to seconds so the countdown matches fetched_at and the page clock.

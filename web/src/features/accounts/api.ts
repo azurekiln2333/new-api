@@ -126,9 +126,7 @@ export async function batchRefreshAccountUsage(
   signal?: AbortSignal
 ): Promise<AccountUsageBatchItem[]> {
   const ids = items.flatMap((item) => (typeof item === 'number' ? [item] : []))
-  const cpa = items.flatMap((item) =>
-    typeof item === 'number' ? [] : [item]
-  )
+  const cpa = items.flatMap((item) => (typeof item === 'number' ? [] : [item]))
   const result = await authResult<
     AccountUsageBatchItem[] | { items: AccountUsageBatchItem[] }
   >(
@@ -162,9 +160,7 @@ export async function setAccountEnabled(
   disabled: boolean,
   signal?: AbortSignal
 ) {
-  return authResult<
-    { id?: number; success: boolean; message?: string }[]
-  >(
+  return authResult<{ id?: number; success: boolean; message?: string }[]>(
     api.post(
       '/api/account/batch/update',
       {
