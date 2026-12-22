@@ -75,10 +75,10 @@ func (request ChannelEgressRequest) bound() bool {
 // falls back to a direct connection.
 func ChannelEgressClient(ctx context.Context, request ChannelEgressRequest) (*http.Client, error) {
 	if err := request.Settings.NormalizeEgressNodePolicy(); err != nil {
-		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+		return nil, channelEgressReasonError(channelEgressReasonInvalidPolicy)
 	}
 	if request.Purpose == "" || !request.Purpose.valid() {
-		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPurpose)
+		return nil, channelEgressReasonError(channelEgressReasonInvalidPurpose)
 	}
 	if !request.bound() {
 		// Keep the shared cached client, including its redirect policy, so a
@@ -130,14 +130,14 @@ func ChannelEgressPurposeAdvertised(info *SystemInstanceEgressInfo, purpose Chan
 // control containing a new purpose field.
 func runChannelEgress(ctx context.Context, request ChannelEgressRequest, do func(*http.Client) (*http.Response, error)) (*http.Response, error) {
 	if request.Purpose == "" || !request.Purpose.valid() {
-		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPurpose)
+		return nil, channelEgressReasonError(channelEgressReasonInvalidPurpose)
 	}
 	if err := request.Settings.NormalizeEgressNodePolicy(); err != nil {
-		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+		return nil, channelEgressReasonError(channelEgressReasonInvalidPolicy)
 	}
 	if request.bound() {
 		if request.ChannelID <= 0 {
-			return nil, nodeEgressReasonError(nodeEgressReasonDraftChannel)
+			return nil, channelEgressReasonError(channelEgressReasonDraftChannel)
 		}
 		if request.Purpose != ChannelEgressRelayRequest {
 			decision, _, local, err := nodeEgressChannelDecision(request)
@@ -147,11 +147,11 @@ func runChannelEgress(ctx context.Context, request ChannelEgressRequest, do func
 			if !local {
 				snapshot := nodeEgressRuntimeSnapshot()
 				if !nodeEgressSnapshotIsCurrent(snapshot) {
-					return nil, nodeEgressReasonError(nodeEgressReasonSyncing)
+					return nil, channelEgressReasonError(channelEgressReasonSyncing)
 				}
 				targets := nodeEgressRelayTargets(decision, common.GetNodeIdentity().Name, common.GetTimestamp())
 				if len(targets) == 0 {
-					return nil, nodeEgressReasonError(nodeEgressReasonNodeOffline)
+					return nil, channelEgressReasonError(channelEgressReasonNodeOffline)
 				}
 				supported := false
 				for _, target := range targets {
@@ -161,7 +161,7 @@ func runChannelEgress(ctx context.Context, request ChannelEgressRequest, do func
 					}
 				}
 				if !supported {
-					return nil, nodeEgressReasonError(nodeEgressReasonTargetTooOld)
+					return nil, channelEgressReasonError(channelEgressReasonTargetTooOld)
 				}
 			}
 		}
@@ -177,10 +177,10 @@ func runChannelEgress(ctx context.Context, request ChannelEgressRequest, do func
 // channel returns next unchanged, or the channel's proxy client when next is nil.
 func ChannelEgressTransport(ctx context.Context, request ChannelEgressRequest, next http.RoundTripper) (http.RoundTripper, error) {
 	if err := request.Settings.NormalizeEgressNodePolicy(); err != nil {
-		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+		return nil, channelEgressReasonError(channelEgressReasonInvalidPolicy)
 	}
 	if request.Purpose == "" || !request.Purpose.valid() {
-		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPurpose)
+		return nil, channelEgressReasonError(channelEgressReasonInvalidPurpose)
 	}
 	if !request.bound() {
 		if next != nil {
@@ -195,50 +195,61 @@ func ChannelEgressTransport(ctx context.Context, request ChannelEgressRequest, n
 	if request.ChannelID <= 0 {
 		// An unsaved channel has no row a receiver could revalidate, so the
 		// policy is refused instead of silently leaving the process directly.
-		return nil, nodeEgressReasonError(nodeEgressReasonDraftChannel)
+		return nil, channelEgressReasonError(channelEgressReasonDraftChannel)
 	}
 	return withNodeEgressPurposeTransport(ctx, request.ChannelID, request.Settings, request.Purpose, next)
 }
 
 // Failure reasons a bound channel reports instead of dialing directly.
 const (
-	nodeEgressReasonInvalidPolicy  = "invalid_policy"
-	nodeEgressReasonInvalidPurpose = "invalid_purpose"
-	nodeEgressReasonDraftChannel   = "channel_not_saved"
-	nodeEgressReasonNoNode         = "no_egress_node"
-	nodeEgressReasonUnknownNode    = "node_not_found"
-	nodeEgressReasonNodeDisabled   = "node_disabled"
-	nodeEgressReasonNodeOffline    = "node_offline"
-	nodeEgressReasonSyncing        = "config_syncing"
-	nodeEgressReasonUnreachable    = "node_unreachable"
-	nodeEgressReasonRefused        = "node_refused"
-	nodeEgressReasonTargetTooOld   = "node_egress_target_too_old"
+	channelEgressReasonInvalidPolicy  = "invalid_policy"
+	channelEgressReasonInvalidPurpose = "invalid_purpose"
+	channelEgressReasonDraftChannel   = "channel_not_saved"
+	channelEgressReasonNoNode         = "no_egress_node"
+	channelEgressReasonUnknownNode    = "node_not_found"
+	channelEgressReasonNodeDisabled   = "node_disabled"
+	channelEgressReasonNodeOffline    = "node_offline"
+	channelEgressReasonSyncing        = "config_syncing"
+	channelEgressReasonUnreachable    = "node_unreachable"
+	channelEgressReasonRefused        = "node_refused"
+	channelEgressReasonTargetTooOld   = "node_egress_target_too_old"
 )
 
-// nodeEgressReasonError keeps the stable node_egress_unavailable code and states
+// channelEgressReasonError keeps the stable node_egress_unavailable code and states
 // the specific reason, so an operator sees why a bound channel could not leave
 // through its node.
-func nodeEgressReasonError(reason string) error {
+func channelEgressReasonError(reason string) error {
 	apiErr := nodeEgressError()
 	apiErr.Err = errors.New("node egress unavailable: " + reason)
 	return apiErr
 }
 
-// nodeEgressReasonOf reports the specific reason a policy resolution failed.
+// nodeEgressReasonOf reports the specific reason a policy resolution failed,
+// translating the forwarding verdicts into the channel entry point's codes.
 func nodeEgressReasonOf(err error) string {
 	if err == nil {
 		return ""
 	}
 	message := err.Error()
-	for _, reason := range []string{nodeEgressReasonUnknownNode, nodeEgressReasonNodeDisabled, nodeEgressReasonNoNode, nodeEgressReasonDraftChannel} {
+	for _, reason := range []string{channelEgressReasonUnknownNode, channelEgressReasonNodeDisabled, channelEgressReasonNoNode, channelEgressReasonDraftChannel} {
 		if strings.Contains(message, reason) {
 			return reason
 		}
 	}
-	if errors.Is(err, model.ErrEgressForbidden) || errors.Is(err, ErrNodeEgressUnavailable) {
-		return nodeEgressReasonSyncing
+	switch {
+	case strings.Contains(message, nodeEgressReasonDisabledChannel):
+		return channelEgressReasonNodeDisabled
+	case strings.Contains(message, nodeEgressReasonOffline), strings.Contains(message, nodeEgressReasonMissingRelayURL):
+		return channelEgressReasonNodeOffline
+	case strings.Contains(message, nodeEgressReasonNotConfigured), strings.Contains(message, nodeEgressReasonLocal):
+		return channelEgressReasonRefused
+	case strings.Contains(message, nodeEgressReasonTimeout):
+		return channelEgressReasonUnreachable
 	}
-	return nodeEgressReasonUnreachable
+	if errors.Is(err, model.ErrEgressForbidden) || errors.Is(err, ErrNodeEgressUnavailable) {
+		return channelEgressReasonSyncing
+	}
+	return channelEgressReasonUnreachable
 }
 
 // resolveNodeEgressRefs expands a channel's endpoint and group references into
@@ -260,7 +271,7 @@ func resolveNodeEgressRefs(snapshot *model.EgressRuntimeSnapshot, settings dto.C
 		kind, rawID, _ := strings.Cut(ref, ":")
 		id, err := strconv.Atoi(rawID)
 		if err != nil {
-			return nil, errors.New(nodeEgressReasonUnknownNode)
+			return nil, errors.New(channelEgressReasonUnknownNode)
 		}
 		if kind == "member" {
 			selected[id] = true
@@ -268,10 +279,10 @@ func resolveNodeEgressRefs(snapshot *model.EgressRuntimeSnapshot, settings dto.C
 		}
 		group, exists := groups[id]
 		if !exists {
-			return nil, errors.New(nodeEgressReasonUnknownNode)
+			return nil, errors.New(channelEgressReasonUnknownNode)
 		}
 		if !group.Enabled {
-			return nil, errors.New(nodeEgressReasonNodeDisabled)
+			return nil, errors.New(channelEgressReasonNodeDisabled)
 		}
 		members := 0
 		for _, member := range snapshot.Members {
@@ -281,17 +292,17 @@ func resolveNodeEgressRefs(snapshot *model.EgressRuntimeSnapshot, settings dto.C
 			}
 		}
 		if members == 0 {
-			return nil, errors.New(nodeEgressReasonUnknownNode)
+			return nil, errors.New(channelEgressReasonUnknownNode)
 		}
 	}
 	names := make([]string, 0, len(selected))
 	for id := range selected {
 		endpoint, exists := endpoints[id]
 		if !exists || endpoint.Kind != model.EgressEndpointKindClusterNode {
-			return nil, errors.New(nodeEgressReasonUnknownNode)
+			return nil, errors.New(channelEgressReasonUnknownNode)
 		}
 		if !endpoint.Enabled {
-			return nil, errors.New(nodeEgressReasonNodeDisabled)
+			return nil, errors.New(channelEgressReasonNodeDisabled)
 		}
 		if settings.EgressNodeMode == dto.EgressNodeModeInclude {
 			names = append(names, endpoint.SourceKey)

@@ -122,14 +122,14 @@ func DialChannelEgressWebSocket(request ChannelEgressRequest, targetURL string, 
 	now := common.GetTimestamp()
 	targets := nodeEgressRelayTargets(decision, common.GetNodeIdentity().Name, now)
 	if len(targets) == 0 {
-		return nil, nodeEgressReasonError(nodeEgressReasonNodeOffline)
+		return nil, channelEgressReasonError(channelEgressReasonNodeOffline)
 	}
 	if !ChannelEgressAllowedDestination(decision, request.Purpose, http.MethodGet, targetURL, "") {
-		return nil, nodeEgressReasonError(nodeEgressReasonRefused)
+		return nil, channelEgressReasonError(channelEgressReasonRefused)
 	}
 	entries, err := nodeEgressBusinessHeaders(header)
 	if err != nil {
-		return nil, nodeEgressReasonError(nodeEgressReasonRefused)
+		return nil, channelEgressReasonError(channelEgressReasonRefused)
 	}
 	var lastErr error
 	for range min(2, len(targets)) {
@@ -156,7 +156,7 @@ func DialChannelEgressWebSocket(request ChannelEgressRequest, targetURL string, 
 		}
 	}
 	if lastErr == nil {
-		lastErr = nodeEgressReasonError(nodeEgressReasonUnreachable)
+		lastErr = channelEgressReasonError(channelEgressReasonUnreachable)
 	}
 	return nil, lastErr
 }
@@ -165,31 +165,28 @@ func DialChannelEgressWebSocket(request ChannelEgressRequest, targetURL string, 
 // local node itself carries the request.
 func nodeEgressChannelDecision(request ChannelEgressRequest) (*nodeEgressDecision, *model.EgressRuntimeSnapshot, bool, error) {
 	if err := request.Settings.NormalizeEgressNodePolicy(); err != nil {
-		return nil, nil, false, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+		return nil, nil, false, channelEgressReasonError(channelEgressReasonInvalidPolicy)
 	}
-	resolverPurpose := request.Purpose
-	if request.Purpose == ChannelEgressRelayRequest && request.AllowDisabled {
-		resolverPurpose = ChannelEgressDiagnostic
-	}
+	allowDisabled := request.Purpose == ChannelEgressRelayRequest && request.AllowDisabled
 	if request.Purpose == "" || !request.Purpose.valid() {
-		return nil, nil, false, nodeEgressReasonError(nodeEgressReasonInvalidPurpose)
+		return nil, nil, false, channelEgressReasonError(channelEgressReasonInvalidPurpose)
 	}
 	if request.ChannelID <= 0 {
-		return nil, nil, false, nodeEgressReasonError(nodeEgressReasonDraftChannel)
+		return nil, nil, false, channelEgressReasonError(channelEgressReasonDraftChannel)
 	}
 	snapshot := nodeEgressRuntimeSnapshot()
 	if !nodeEgressSnapshotIsCurrent(snapshot) {
-		return nil, nil, false, nodeEgressReasonError(nodeEgressReasonSyncing)
+		return nil, nil, false, channelEgressReasonError(nodeEgressReasonSyncing)
 	}
 	now := common.GetTimestamp()
-	decision, err := resolveNodeEgressPolicyWithPurpose(snapshot, request.ChannelID, request.Settings, resolverPurpose, now)
+	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, request.ChannelID, request.Settings, now, allowDisabled)
 	if err != nil {
-		return nil, nil, false, nodeEgressReasonError(nodeEgressReasonOf(err))
+		return nil, nil, false, channelEgressReasonError(nodeEgressReasonOf(err))
 	}
 	sourceName := common.GetNodeIdentity().Name
-	source := nodeEgressInstance(snapshot, sourceName, now)
-	if source == nil || source.StartedAt != common.StartTime || !nodeEgressLocalApplied(decision.revision) || !nodeEgressLocalChannelsApplied(decision.channelRevision) {
-		return nil, nil, false, nodeEgressReasonError(nodeEgressReasonSyncing)
+	source := nodeEgressLiveInstance(sourceName, now)
+	if source == nil || source.StartedAt != common.StartTime || !nodeEgressLocalApplied(decision.revision) {
+		return nil, nil, false, channelEgressReasonError(nodeEgressReasonSyncing)
 	}
 	return decision, snapshot, decision.allowed[sourceName] != nil, nil
 }
@@ -198,7 +195,7 @@ func nodeEgressChannelDecision(request ChannelEgressRequest) (*nodeEgressDecisio
 func dialNodeEgressBridge(target nodeEgressRelayTarget, control nodeEgressWSRequest) (*websocket.Conn, error) {
 	encoded, err := common.Marshal(control)
 	if err != nil || len(encoded) > nodeEgressControlLimit {
-		return nil, nodeEgressReasonError(nodeEgressReasonRefused)
+		return nil, channelEgressReasonError(channelEgressReasonRefused)
 	}
 	dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: nodeEgressWSHandshake, ReadBufferSize: 32 << 10, WriteBufferSize: 32 << 10,
 		Subprotocols: []string{nodeEgressWSSubprotocol}}
@@ -209,7 +206,7 @@ func dialNodeEgressBridge(target nodeEgressRelayTarget, control nodeEgressWSRequ
 		client, err = nodeEgressHTTPClientFactory(target.instance.NodeName, target.origin)
 	}
 	if err != nil {
-		return nil, nodeEgressReasonError(nodeEgressReasonUnreachable)
+		return nil, channelEgressReasonError(channelEgressReasonUnreachable)
 	}
 	if transport, ok := client.Transport.(*http.Transport); ok {
 		dialer.NetDialContext = transport.DialContext
@@ -217,7 +214,7 @@ func dialNodeEgressBridge(target nodeEgressRelayTarget, control nodeEgressWSRequ
 	}
 	conn, err := dialNodeEgressBridgeURL(dialer, target.origin+NodeEgressWSInternalPath, encoded)
 	if err != nil {
-		return nil, nodeEgressReasonError(nodeEgressReasonUnreachable)
+		return nil, channelEgressReasonError(channelEgressReasonUnreachable)
 	}
 	return conn, nil
 }
@@ -323,7 +320,7 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 				_ = common.UnmarshalJsonStr(*channel.Setting, &settings)
 			}
 		}
-		decision, err := resolveNodeEgressPolicyWithPurpose(snapshot, control.ChannelID, settings, ChannelEgressWebSocket, now)
+		decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, control.ChannelID, settings, now, false)
 		if err != nil || decision.revision != control.Revision || decision.channelRevision != control.ChannelRevision ||
 			decision.digest != control.PolicyDigest || decision.allowed[control.Target] == nil ||
 			!ChannelEgressAllowedDestination(decision, ChannelEgressWebSocket, http.MethodGet, control.URL, control.Host) {
@@ -362,13 +359,13 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 // and never consults an egress policy again.
 func dialNodeEgressUpstreamWebSocket(decision *nodeEgressDecision, targetURL string, header http.Header, settings dto.ChannelSettings) (*websocket.Conn, error) {
 	if _, err := url.Parse(targetURL); err != nil {
-		return nil, nodeEgressReasonError(nodeEgressReasonRefused)
+		return nil, channelEgressReasonError(channelEgressReasonRefused)
 	}
 	dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: nodeEgressWSHandshake, ReadBufferSize: 32 << 10, WriteBufferSize: 32 << 10}
 	if settings.Proxy != "" {
 		proxyURL, _, proxyErr := common.ParseProxyURLRuntime(settings.Proxy)
 		if proxyErr != nil || proxyURL == nil {
-			return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+			return nil, channelEgressReasonError(channelEgressReasonInvalidPolicy)
 		}
 		dialer.Proxy = http.ProxyURL(proxyURL)
 	}
@@ -379,7 +376,7 @@ func dialNodeEgressUpstreamWebSocket(decision *nodeEgressDecision, targetURL str
 	clean.Del(nodeEgressWSControlHeader)
 	conn, err := nodeEgressUpstreamWSDial(dialer, targetURL, clean)
 	if err != nil {
-		return nil, nodeEgressReasonError(nodeEgressReasonUnreachable)
+		return nil, channelEgressReasonError(channelEgressReasonUnreachable)
 	}
 	return conn, nil
 }
@@ -393,7 +390,7 @@ var nodeEgressUpstreamWSDial = func(dialer websocket.Dialer, targetURL string, h
 		_ = response.Body.Close()
 	}
 	if err != nil {
-		return nil, nodeEgressReasonError(nodeEgressReasonUnreachable)
+		return nil, channelEgressReasonError(channelEgressReasonUnreachable)
 	}
 	return conn, nil
 }

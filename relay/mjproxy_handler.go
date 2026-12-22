@@ -47,7 +47,7 @@ func RelayMidjourneyImage(c *gin.Context) {
 		})
 		if egressErr != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{
-				"error": "node_egress_unavailable",
+				"error":  "node_egress_unavailable",
 				"reason": egressErr.Error(),
 			})
 			return

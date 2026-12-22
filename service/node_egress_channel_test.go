@@ -190,7 +190,7 @@ func setupChannelEgressTwoInstances(t *testing.T, settingsMutate func(*dto.Chann
 
 	snapshot := nodeEgressRuntimeSnapshot()
 	require.NotNil(t, snapshot)
-	fixture.decision, err = resolveNodeEgressPolicyWithPurpose(snapshot, fixture.channel.Id, settings, ChannelEgressRelayRequest, common.GetTimestamp())
+	fixture.decision, err = resolveNodeEgressPolicyForSnapshot(snapshot, fixture.channel.Id, settings, common.GetTimestamp(), false)
 	require.NoError(t, err)
 	targets := nodeEgressRelayTargets(fixture.decision, "node-a", common.GetTimestamp())
 	require.Len(t, targets, 1)
@@ -275,13 +275,13 @@ func TestChannelEgressBoundNodeOfflineFailsWithoutDirectDial(t *testing.T) {
 	require.NoError(t, err)
 	_, err = transport.RoundTrip(request)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), nodeEgressReasonNodeOffline)
+	assert.Contains(t, err.Error(), channelEgressReasonNodeOffline)
 	assert.Zero(t, localHits.Load(), "a bound node outage must never fall back to the local instance")
 	assert.Zero(t, fixture.upstreamHits.Load())
 
 	_, err = ChannelEgressClient(t.Context(), ChannelEgressRequest{ChannelID: 0, Settings: fixture.settings, Purpose: ChannelEgressModelDiscovery})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), nodeEgressReasonDraftChannel, "an unsaved bound channel must be refused, not dialed locally")
+	assert.Contains(t, err.Error(), channelEgressReasonDraftChannel, "an unsaved bound channel must be refused, not dialed locally")
 }
 
 // TestChannelEgressRefusesHostOutsidePurposeAllowlist proves the receiver's own
