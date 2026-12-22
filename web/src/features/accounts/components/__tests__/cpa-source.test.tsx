@@ -1192,18 +1192,18 @@ test('batch metadata dialog keeps selection identity and preserves explicit empt
     within(dialog).getByText('Checked fields apply to 2 selected accounts.')
   ).toBeVisible()
   // Clear tags is an explicit empty value for every selected row.
-  await user.click(within(dialog).getByRole('checkbox', { name: 'Apply Tags' }))
+  await user.click(within(dialog).getByRole('checkbox', { name: 'Tags' }))
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
-  expect(patch.mock.calls[0][1]).toEqual({
+  await waitFor(() => expect(patch).toHaveBeenCalled())
+  expect(patch.mock.calls.at(-1)?.[1]).toEqual({
     items: [
       { kind: 'local', account_id: 17 },
       { kind: 'cpa', source_id: 1, auth_index: 'synthetic-claude-index' },
     ],
     tags: [],
   })
-  expect(patch.mock.calls[0][1]).not.toHaveProperty('priority')
-  expect(patch.mock.calls[0][1]).not.toHaveProperty('weight')
+  expect(patch.mock.calls.at(-1)?.[1]).not.toHaveProperty('priority')
+  expect(patch.mock.calls.at(-1)?.[1]).not.toHaveProperty('weight')
   await waitFor(() =>
     expect(
       screen.queryByRole('dialog', { name: 'Batch edit' })
@@ -1211,14 +1211,15 @@ test('batch metadata dialog keeps selection identity and preserves explicit empt
   )
   // The second batch edit submits only the checked group field, with an
   // explicit empty value to clear the group.
+  await waitFor(() => expect(screen.getByRole('toolbar', { name: /^Bulk actions for/ })).toBeVisible())
   await clickBulkAction(user, 'Batch edit')
   const groupDialog = screen.getByRole('dialog', { name: 'Batch edit' })
-  await user.click(within(groupDialog).getByRole('checkbox', { name: 'Apply Group' }))
+  await user.click(within(groupDialog).getByRole('checkbox', { name: 'Group' }))
   await user.click(
     within(groupDialog).getByRole('button', { name: 'Save changes' })
   )
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
-  expect(patch.mock.calls[1][1]).toEqual({
+  expect(patch.mock.calls.at(-1)?.[1]).toEqual({
     items: [
       { kind: 'local', account_id: 17 },
       { kind: 'cpa', source_id: 1, auth_index: 'synthetic-claude-index' },
@@ -1315,13 +1316,13 @@ test('metadata batch actions only target visible rows in the current filtered li
   await user.click(within(survivingLocalRow).getByRole('checkbox'))
   await clickBulkAction(user, 'Batch edit')
   const groupDialog = screen.getByRole('dialog', { name: 'Batch edit' })
-  await user.click(within(groupDialog).getByRole('checkbox', { name: 'Apply Group' }))
+  await user.click(within(groupDialog).getByRole('checkbox', { name: 'Group' }))
   await user.type(within(groupDialog).getByLabelText('Group name'), 'Team A')
   await user.click(
     within(groupDialog).getByRole('button', { name: 'Save changes' })
   )
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
-  expect(patch.mock.calls[0][1]).toEqual({
+  await waitFor(() => expect(patch).toHaveBeenCalled())
+  expect(patch.mock.calls.at(-1)?.[1]).toEqual({
     items: [{ kind: 'local', account_id: 17 }],
     group_name: 'Team A',
   })

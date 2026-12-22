@@ -394,7 +394,7 @@ export function useAccountsColumns(props: {
         summarizeAccountUsage(
           row.kind === 'native'
             ? row.account.usage_snapshot
-            : row.credential.usage_snapshot?.usage
+            : (row.usage_snapshot?.usage ?? row.credential.usage_snapshot?.usage)
         ).windows.map((window) => `${window.label}:${window.percent ?? ''}`),
       cell: ({ row }) => {
         const original = row.original
@@ -410,7 +410,10 @@ export function useAccountsColumns(props: {
         const supported = original.usage_supported ?? original.credential.usage_supported
         return (
           <AccountUsageMeter
-            snapshot={original.credential.usage_snapshot?.usage}
+            snapshot={
+              original.usage_snapshot?.usage ??
+              original.credential.usage_snapshot?.usage
+            }
             supported={
               typeof supported === 'boolean'
                 ? supported

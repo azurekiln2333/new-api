@@ -327,7 +327,6 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
               <Checkbox
                 checked={checks.group}
                 onCheckedChange={(value) => toggle('group', Boolean(value))}
-                aria-label={t('Apply {{field}}', { field: t('Group') })}
               />
               {t('Group')}
             </label>
@@ -349,7 +348,6 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
               <Checkbox
                 checked={checks.tags}
                 onCheckedChange={(value) => toggle('tags', Boolean(value))}
-                aria-label={t('Apply {{field}}', { field: t('Tags') })}
               />
               {t('Tags')}
             </label>
@@ -396,7 +394,6 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
               <Checkbox
                 checked={checks.pinned}
                 onCheckedChange={(value) => toggle('pinned', Boolean(value))}
-                aria-label={t('Apply {{field}}', { field: t('Pinned') })}
               />
               {t('Pinned')}
             </label>
@@ -424,7 +421,6 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
               <Checkbox
                 checked={checks.hidden}
                 onCheckedChange={(value) => toggle('hidden', Boolean(value))}
-                aria-label={t('Apply {{field}}', { field: t('Visibility') })}
               />
               {t('Visibility')}
             </label>
@@ -469,7 +465,6 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
                 checked={checks.status}
                 disabled={localFieldDisabled}
                 onCheckedChange={(value) => toggle('status', Boolean(value))}
-                aria-label={t('Apply {{field}}', { field: t('Status') })}
               />
               {t('Status')}
             </label>
@@ -483,7 +478,7 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
                 { value: 'error', label: t('Error') },
               ]}
             >
-              <SelectTrigger aria-label={t('Status')} className='w-full'>
+              <SelectTrigger aria-label={t('Status value')} className='w-full'>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -538,7 +533,6 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
                 checked={checks.proxy}
                 disabled={localFieldDisabled}
                 onCheckedChange={(value) => toggle('proxy', Boolean(value))}
-                aria-label={t('Apply {{field}}', { field: t('Proxy') })}
               />
               {t('Proxy')}
             </label>
