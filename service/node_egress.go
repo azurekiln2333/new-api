@@ -1797,12 +1797,6 @@ func WithNodeEgressTransport(ctx context.Context, channelID int, settings dto.Ch
 	return withNodeEgressRequestTransport(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressRelayRequest}, next)
 }
 
-// withNodeEgressPurposeTransport is the one egress entry point: every channel
-// outbound request, not only a relay call, resolves its client here.
-func withNodeEgressPurposeTransport(ctx context.Context, channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, next http.RoundTripper) (http.RoundTripper, error) {
-	return withNodeEgressRequestTransport(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: purpose}, next)
-}
-
 func withNodeEgressRequestTransport(ctx context.Context, request ChannelEgressRequest, next http.RoundTripper) (http.RoundTripper, error) {
 	channelID, settings, purpose := request.ChannelID, request.Settings, request.Purpose
 	allowDisabled := request.AllowDisabled && purpose == ChannelEgressRelayRequest
@@ -1834,10 +1828,6 @@ func withNodeEgressRequestTransport(ctx context.Context, request ChannelEgressRe
 		return nil, nodeEgressErrorf(nodeEgressPolicyFailureReason(snapshot, channelID, settings, now, channelTest), channelID, "")
 	}
 	return &nodeEgressTransport{next: next, channelID: channelID, settings: settings, purpose: purpose, channelTest: channelTest}, nil
-}
-
-func (transport *nodeEgressTransport) purposeAllowsDisabled() bool {
-	return transport.channelTest || transport.purpose == ChannelEgressDiagnostic
 }
 
 // nodeEgressPolicyFailureReason names why a policy could not be resolved for one

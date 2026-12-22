@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -167,7 +166,6 @@ const (
 	channelEgressReasonInvalidPolicy  = "invalid_policy"
 	channelEgressReasonInvalidPurpose = "invalid_purpose"
 	channelEgressReasonDraftChannel   = "channel_not_saved"
-	channelEgressReasonNoNode         = "no_egress_node"
 	channelEgressReasonUnknownNode    = "node_not_found"
 	channelEgressReasonNodeDisabled   = "node_disabled"
 	channelEgressReasonNodeOffline    = "node_offline"
@@ -204,7 +202,7 @@ func nodeEgressReasonOf(err error) string {
 		return ""
 	}
 	message := err.Error()
-	for _, reason := range []string{channelEgressReasonUnknownNode, channelEgressReasonNodeDisabled, channelEgressReasonNoNode, channelEgressReasonDraftChannel} {
+	for _, reason := range []string{channelEgressReasonUnknownNode, channelEgressReasonNodeDisabled, channelEgressReasonDraftChannel} {
 		if strings.Contains(message, reason) {
 			return reason
 		}
@@ -225,74 +223,6 @@ func nodeEgressReasonOf(err error) string {
 		return channelEgressReasonSyncing
 	}
 	return channelEgressReasonUnreachable
-}
-
-// resolveNodeEgressRefs expands a channel's endpoint and group references into
-// the enabled cluster-node endpoint names, without touching runtime health.
-func resolveNodeEgressRefs(snapshot *model.EgressRuntimeSnapshot, settings dto.ChannelSettings) ([]string, error) {
-	if snapshot == nil {
-		return nil, ErrNodeEgressUnavailable
-	}
-	endpoints := make(map[int]model.EgressEndpoint, len(snapshot.Endpoints))
-	for _, endpoint := range snapshot.Endpoints {
-		endpoints[endpoint.Id] = endpoint
-	}
-	groups := make(map[int]model.EgressGroup, len(snapshot.Groups))
-	for _, group := range snapshot.Groups {
-		groups[group.Id] = group
-	}
-	selected := make(map[int]bool, len(settings.EgressNodeRefs))
-	for _, ref := range settings.EgressNodeRefs {
-		kind, rawID, _ := strings.Cut(ref, ":")
-		id, err := strconv.Atoi(rawID)
-		if err != nil {
-			return nil, errors.New(channelEgressReasonUnknownNode)
-		}
-		if kind == "member" {
-			selected[id] = true
-			continue
-		}
-		group, exists := groups[id]
-		if !exists {
-			return nil, errors.New(channelEgressReasonUnknownNode)
-		}
-		if !group.Enabled {
-			return nil, errors.New(channelEgressReasonNodeDisabled)
-		}
-		members := 0
-		for _, member := range snapshot.Members {
-			if member.GroupId == id {
-				selected[member.EndpointId] = true
-				members++
-			}
-		}
-		if members == 0 {
-			return nil, errors.New(channelEgressReasonUnknownNode)
-		}
-	}
-	names := make([]string, 0, len(selected))
-	for id := range selected {
-		endpoint, exists := endpoints[id]
-		if !exists || endpoint.Kind != model.EgressEndpointKindClusterNode {
-			return nil, errors.New(channelEgressReasonUnknownNode)
-		}
-		if !endpoint.Enabled {
-			return nil, errors.New(channelEgressReasonNodeDisabled)
-		}
-		if settings.EgressNodeMode == dto.EgressNodeModeInclude {
-			names = append(names, endpoint.SourceKey)
-		}
-	}
-	if settings.EgressNodeMode == dto.EgressNodeModeExclude {
-		for _, endpoint := range snapshot.Endpoints {
-			if endpoint.Kind != model.EgressEndpointKindClusterNode || !endpoint.Enabled || selected[endpoint.Id] {
-				continue
-			}
-			names = append(names, endpoint.SourceKey)
-		}
-	}
-	slices.Sort(names)
-	return names, nil
 }
 
 // ChannelEgressAllowedDestination reports whether one purpose may reach raw from
