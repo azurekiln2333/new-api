@@ -1,8 +1,11 @@
 import { api } from '@/lib/api'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 
+import type { CpaUsageItem } from './cpa-types'
 import type {
   Account,
+  AccountBatchUpdatePatch,
+  AccountBatchUpdateResult,
   AccountCredentialsParams,
   AccountCredentialListResponse,
   AccountCredentialIdentity,
@@ -13,6 +16,7 @@ import type {
   AccountMetadataPatch,
   AccountMetadataPatchResponse,
   AccountUsage,
+  AccountUsageBatchItem,
 } from './types'
 
 export async function getAccounts(
@@ -110,6 +114,38 @@ export async function clearAccountErrors(ids: number[], signal?: AbortSignal) {
 export async function refreshAccountUsage(id: number, signal?: AbortSignal) {
   return authResult<AccountUsage>(
     api.post(`/api/account/${id}/usage`, {}, { signal })
+  )
+}
+
+// Mixed batch refresh: one request carries up to 100 items, each either a local
+// account id or a CPA `{source_id, auth_index}` pair. The response lists one
+// result per item so the page can report failures without hiding successes.
+export async function batchRefreshAccountUsage(
+  items: (number | CpaUsageItem)[],
+  signal?: AbortSignal
+) {
+  const ids = items.flatMap((item) => (typeof item === 'number' ? [item] : []))
+  const credentials = items.flatMap((item) =>
+    typeof item === 'number' ? [] : [item]
+  )
+  return authResult<AccountUsageBatchItem[]>(
+    api.post(
+      '/api/account/batch/refresh-usage',
+      { ids, items: credentials },
+      { signal }
+    )
+  )
+}
+
+// Local-account batch edit. Only explicitly checked fields are sent; the server
+// validates each account and answers per item.
+export async function batchUpdateAccounts(
+  ids: number[],
+  patch: AccountBatchUpdatePatch,
+  signal?: AbortSignal
+) {
+  return authResult<AccountBatchUpdateResult[]>(
+    api.post('/api/account/batch/update', { ids, patch }, { signal })
   )
 }
 

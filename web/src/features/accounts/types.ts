@@ -149,6 +149,32 @@ export interface AccountImportResult {
   errors?: { kind: string; name?: string; message: string }[]
 }
 
+// Patch fields a batch edit may submit. Only the checked fields are sent; every
+// omitted key stays untouched on the server for every selected account.
+export interface AccountBatchUpdatePatch {
+  status?: string
+  priority?: number
+  weight?: number
+  concurrency?: number
+  rate_multiplier?: number
+  proxy_id?: number | null
+}
+
+export interface AccountBatchUpdateResult {
+  id: number
+  success: boolean
+  message?: string
+}
+
+export interface AccountUsageBatchItem {
+  id?: number
+  source_id?: number
+  auth_index?: string
+  success: boolean
+  usage_snapshot?: AccountUsage | null
+  message?: string
+}
+
 export type AccountAction =
   | 'create'
   | 'update'
@@ -197,4 +223,6 @@ export type UnifiedAccountRow =
       group_name?: string
       tags?: string[]
       credential: import('./cpa-types').CpaCredential
+      usage_snapshot?: import('./cpa-types').CpaUsageSnapshot | null
+      usage_supported?: boolean
     }
