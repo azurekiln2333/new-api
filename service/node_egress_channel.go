@@ -302,7 +302,7 @@ func ChannelEgressAllowedDestination(decision *nodeEgressDecision, purpose Chann
 	if decision == nil || decision.channel == nil || purpose == "" || !purpose.valid() {
 		return false
 	}
-	if purpose == ChannelEgressRelayRequest && (decision.channel.Type == constant.ChannelTypeOpenAI || decision.channel.Type == constant.ChannelTypeAnthropic) {
+	if purpose == ChannelEgressRelayRequest && channelEgressRelayKeepsPathRules(decision.channel.Type) {
 		// The client relay keeps its reviewed per-path provider rules.
 		_, err := nodeEgressUpstreamURL(decision, method, raw, host)
 		return err == nil

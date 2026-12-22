@@ -1950,9 +1950,10 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		}
 		digestVersion := nodeEgressPeerDigestVersion(live)
 		// A non-relay purpose needs the scoped-digest control, so a target that
-		// only reads the legacy shape cannot carry it. A blank purpose is plain
-		// relay, which an old target still serves.
-		if transport.purpose != "" && transport.purpose != ChannelEgressRelayRequest && digestVersion != NodeEgressDigestVersion {
+		// only reads the legacy shape cannot carry it. Only the reviewed relay
+		// shapes keep the old wire format; every other request names its purpose,
+		// so a target that cannot read the purpose cannot serve it either.
+		if transport.purpose != "" && channelEgressPurposeNeedsWire(transport.purpose, decision.channel.Type) && digestVersion != NodeEgressDigestVersion {
 			purposeUnsupported = true
 			continue
 		}
@@ -1984,7 +1985,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	if len(candidates) == 0 {
 		// A live target that cannot carry this purpose is a version gap, not an
 		// outage, and it is reported as such instead of falling back locally.
-		if transport.purpose != "" && transport.purpose != ChannelEgressRelayRequest && purposeUnsupported {
+		if transport.purpose != "" && channelEgressPurposeNeedsWire(transport.purpose, decision.channel.Type) && purposeUnsupported {
 			return nil, channelEgressTooOldError()
 		}
 		return nil, nodeEgressErrorf(nodeEgressReasonOffline, transport.channelID, "")
@@ -2009,11 +2010,12 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 			return nil, nodeEgressErrorf(nodeEgressReasonRejected, transport.channelID, "")
 		}
 	}
-	// Plain relay must keep the old wire format so an older target can still
-	// serve it. Non-relay purposes are only sent after candidate filtering has
-	// confirmed the target advertises them.
+	// Plain relay of a channel whose paths are reviewed keeps the old wire
+	// format so an older target can still serve it. Every other request names its
+	// purpose and is only sent after candidate filtering confirmed the target
+	// advertises it.
 	purposeOnWire := transport.purpose
-	if purposeOnWire == ChannelEgressRelayRequest {
+	if purposeOnWire == ChannelEgressRelayRequest && channelEgressRelayKeepsPathRules(decision.channel.Type) {
 		purposeOnWire = ""
 	}
 	control := nodeEgressRelayRequest{Version: NodeEgressProtocolVersion, Action: "relay", Source: sourceName, SourceStartedAt: source.StartedAt,
@@ -2623,7 +2625,7 @@ func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, e
 // before it is sent to a bound node. A blank purpose keeps the original relay
 // path check, so an unupgraded sender is handled exactly as before.
 func nodeEgressSenderDestination(decision *nodeEgressDecision, purpose ChannelEgressPurpose, method, raw, host string) (*url.URL, error) {
-	if purpose == "" || purpose == ChannelEgressRelayRequest {
+	if purpose == "" {
 		return nodeEgressUpstreamURL(decision, method, raw, host)
 	}
 	if !ChannelEgressAllowedDestination(decision, purpose, method, raw, host) {
@@ -2644,6 +2646,24 @@ func nodeEgressReceiverURL(decision *nodeEgressDecision, purpose, method, raw, h
 		return nil, ErrNodeEgressUnavailable
 	}
 	return url.Parse(raw)
+}
+
+// channelEgressRelayKeepsPathRules reports whether a relay request of this
+// channel type is restricted to the reviewed provider path list. The list only
+// covers the OpenAI and Anthropic shapes, so every other channel type relays
+// under the same channel-host and safe-path check as a named purpose; otherwise
+// a bound channel of any other provider could never be relayed at all.
+func channelEgressRelayKeepsPathRules(channelType int) bool {
+	return channelType == constant.ChannelTypeOpenAI || channelType == constant.ChannelTypeAnthropic
+}
+
+// channelEgressPurposeNeedsWire reports whether a purpose has to travel in the
+// signed control. A relay request of a reviewed channel shape is the only case
+// that still fits the older wire format, so an unchanged target keeps serving
+// it; every other request names its purpose and therefore needs a target that
+// can read it back.
+func channelEgressPurposeNeedsWire(purpose ChannelEgressPurpose, channelType int) bool {
+	return purpose != ChannelEgressRelayRequest || !channelEgressRelayKeepsPathRules(channelType)
 }
 
 // P1 verifies only provider paths whose URL rules have been reviewed here.

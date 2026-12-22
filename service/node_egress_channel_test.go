@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
@@ -469,6 +470,31 @@ func TestChannelEgressCheckinLeavesFromBoundNode(t *testing.T) {
 	assert.Contains(t, trace, "GET /api/user/checkin")
 	assert.Contains(t, trace, "POST /api/user/checkin")
 	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never check in from this node")
+}
+
+// TestChannelEgressMidjourneyRequestLeavesFromBoundNode drives the real
+// Midjourney request helper: the task lookup goes through the channel egress
+// entry point, so the bound node performs the only upstream call.
+func TestChannelEgressMidjourneyRequestLeavesFromBoundNode(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	fixture.upstreamReply.Store(`{"code":1,"description":"ok","result":"task-1"}`)
+	fixture.retypeChannel(t, constant.ChannelTypeMidjourney)
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/mj/task/task-1/fetch", nil)
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, fixture.settings)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "mj-test-secret")
+	c.Set("channel_id", fixture.channel.Id)
+
+	response, body, err := DoMidjourneyHttpRequest(c, 10*time.Second, "https://api.openai.com/mj/task/task-1/fetch", false)
+	require.NoError(t, err)
+	require.NotNil(t, response)
+	assert.Equal(t, http.StatusOK, response.StatusCode)
+	assert.Equal(t, 1, response.Response.Code)
+	assert.Contains(t, string(body), "task-1")
+	assert.Equal(t, int32(1), fixture.upstreamHits.Load(), "the bound node must make the only Midjourney call")
+	assert.Equal(t, "GET https://api.openai.com/mj/task/task-1/fetch", fixture.upstreamURL.Load())
+	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never call Midjourney from this node")
 }
 
 // TestChannelEgressPluginFetchLeavesFromBoundNode drives the real channel
