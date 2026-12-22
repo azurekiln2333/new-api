@@ -1,0 +1,389 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/lmfp"
+	"github.com/klauspost/compress/zstd"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// publishedBankFixture is one complete published release: bundle.json plus the
+// zstd-compressed detector parts its files section names.
+type publishedBankFixture struct {
+	builtAt   string
+	bundle    []byte
+	detector  []byte
+	parts     map[string][]byte
+	partNames []string
+}
+
+// newPublishedBankFixture rebuilds a genuinely loadable detector for a new
+// build time, matching the layout the SDK reads.
+func newPublishedBankFixture(t *testing.T, builtAt string, modelIDs []string) *publishedBankFixture {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "pkg", "lmfp", "data", "shared_detector.bin"))
+	require.NoError(t, err)
+	headerLen := binary.LittleEndian.Uint32(raw[:4])
+	start := (4 + int(headerLen) + 3) / 4 * 4
+	var header map[string]any
+	require.NoError(t, json.Unmarshal(raw[4:4+int(headerLen)], &header))
+	header["bank_built_at"] = builtAt
+	if modelIDs != nil {
+		header["model_ids"] = modelIDs
+	}
+	encodedHeader, err := json.Marshal(header)
+	require.NoError(t, err)
+	padded := (len(encodedHeader) + 3) / 4 * 4
+	decoded := make([]byte, 4, 4+padded+len(raw)-start)
+	binary.LittleEndian.PutUint32(decoded, uint32(len(encodedHeader)))
+	decoded = append(decoded, encodedHeader...)
+	decoded = append(decoded, make([]byte, padded-len(encodedHeader))...)
+	decoded = append(decoded, raw[start:]...)
+
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	require.NoError(t, err)
+	compressed := encoder.EncodeAll(decoded, nil)
+	encoder.Close()
+
+	// Two parts keep the multi-part merge path exercised.
+	mid := len(compressed) / 2
+	names := []string{"shared_detector.bin.0.zst", "shared_detector.bin.1.zst"}
+	fixture := &publishedBankFixture{
+		builtAt:   builtAt,
+		detector:  decoded,
+		parts:     map[string][]byte{names[0]: compressed[:mid], names[1]: compressed[mid:]},
+		partNames: names,
+	}
+	fixture.bundle = bundleJSONFor(t, builtAt, fixture.parts, names, decoded)
+	return fixture
+}
+
+func bundleJSONFor(t *testing.T, builtAt string, parts map[string][]byte, names []string, detector []byte) []byte {
+	t.Helper()
+	vendored, err := os.ReadFile(filepath.Join("..", "pkg", "lmfp", "data", "unified_bank.json"))
+	require.NoError(t, err)
+	var bundle map[string]any
+	require.NoError(t, json.Unmarshal(vendored, &bundle))
+	bundle["built_at"] = builtAt
+	bytesTotal := 0
+	for _, name := range names {
+		bytesTotal += len(parts[name])
+	}
+	files := bundle["files"].(map[string]any)
+	det := files["shared_detector.bin"].(map[string]any)
+	det["parts"] = names
+	det["bytes"] = bytesTotal
+	det["sha256"] = fingerprintBankSHA256Hex(detector)
+	encoded, err := json.Marshal(bundle)
+	require.NoError(t, err)
+	return encoded
+}
+
+func fingerprintBankSHA256Hex(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// newPublishedBankServer serves one fixture under the published /data/ layout.
+func newPublishedBankServer(t *testing.T, fixture *publishedBankFixture) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/data/bundle.json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(fixture.bundle)
+	})
+	for name, content := range fixture.parts {
+		content := content
+		mux.HandleFunc("/data/chunks/"+name, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(content)
+		})
+	}
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server
+}
+
+// useFingerprintBankTestDB installs the bank tables on the isolated test
+// database and restores the in-memory fingerprint state afterwards.
+func useFingerprintBankTestDB(t *testing.T) {
+	t.Helper()
+	database := useNodeSync(t)
+	require.NoError(t, database.AutoMigrate(&model.FingerprintBank{}, &model.FingerprintBankChunk{}))
+	t.Cleanup(func() {
+		require.NoError(t, database.Migrator().DropTable(&model.FingerprintBank{}, &model.FingerprintBankChunk{}))
+	})
+	resetFingerprintBankState()
+}
+
+func resetFingerprintBankState() {
+	fingerprintBankState.mu.Lock()
+	fingerprintBankState.detector = nil
+	fingerprintBankState.status = fingerprintBankStatus{}
+	fingerprintBankState.loadedSelection = ""
+	fingerprintBankState.mu.Unlock()
+}
+
+// testFetcher builds the production fetcher against a local test server instead
+// of the two fixed official hosts.
+func testFetcher(sources ...string) *fingerprintBankFetcher {
+	return &fingerprintBankFetcher{client: &http.Client{}, sources: sources}
+}
+
+func mustVendoredModelIDs(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "pkg", "lmfp", "data", "unified_bank.json"))
+	require.NoError(t, err)
+	bundle, err := lmfp.ParseBundle(raw)
+	require.NoError(t, err)
+	ids := make([]string, len(bundle.Models))
+	for i, item := range bundle.Models {
+		ids[i] = item.ID
+	}
+	return ids
+}
+
+// fingerprintBankAdoptForTest stores and activates one fixture through the
+// production adoption path.
+func fingerprintBankAdoptForTest(t *testing.T, fixture *publishedBankFixture) error {
+	t.Helper()
+	server := newPublishedBankServer(t, fixture)
+	_, err := fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	require.NoError(t, err)
+	return nil
+}
+
+func TestFingerprintBankCheckReportsUpToDate(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	current := newPublishedBankFixture(t, "2026-12-22T02:55:47Z", nil)
+	server := newPublishedBankServer(t, current)
+	fetcher := testFetcher(server.URL + "/data/")
+
+	require.NoError(t, fingerprintBankAdoptForTest(t, current))
+	status, err := fingerprintBankCheck(context.Background(), fetcher)
+	require.NoError(t, err)
+	assert.True(t, status.UpToDate)
+	assert.Equal(t, current.builtAt, status.BuiltAt)
+	assert.Empty(t, status.LastError)
+}
+
+func TestFingerprintBankCheckDiffsNewVersion(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	require.NoError(t, fingerprintBankAdoptForTest(t, newPublishedBankFixture(t, "2026-12-22T02:55:47Z", nil)))
+
+	// The new release adds one model and drops one, keeping detector order.
+	vendored := mustVendoredModelIDs(t)
+	newIDs := append([]string{"brand-new-model"}, vendored[1:]...)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", newIDs)
+	server := newPublishedBankServer(t, latest)
+	fetcher := testFetcher(server.URL + "/data/")
+
+	status, err := fingerprintBankCheck(context.Background(), fetcher)
+	require.NoError(t, err)
+	assert.False(t, status.UpToDate)
+	require.NotNil(t, status.Latest)
+	assert.Equal(t, "2026-12-23T00:00:00Z", status.Latest.BuiltAt)
+	assert.Equal(t, 1, status.AddedModels)
+	assert.Equal(t, 1, status.RemovedModels)
+	// A check never persists or activates the new release.
+	active, err := model.ActiveFingerprintBank(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, active)
+	assert.Equal(t, "2026-12-22T02:55:47Z", active.BuiltAt)
+}
+
+func TestFingerprintBankUpdateAdoptsAndPersists(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := newPublishedBankServer(t, latest)
+	fetcher := testFetcher(server.URL + "/data/")
+
+	status, err := fingerprintBankUpdate(context.Background(), fetcher, 7)
+	require.NoError(t, err)
+	assert.Equal(t, "official", status.Source)
+	assert.Equal(t, latest.builtAt, status.BuiltAt)
+	assert.Equal(t, len(mustVendoredModelIDs(t)), status.ModelCount)
+	assert.Equal(t, fingerprintBankSHA256Hex(latest.bundle), status.BankSHA256)
+	assert.Equal(t, fingerprintBankSHA256Hex(latest.detector), status.DetectorSHA256)
+
+	// The stored bank is what a restarted instance loads from the database.
+	detector, err := loadFingerprintDetector(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, latest.builtAt, detector.Version())
+	assert.Equal(t, "official", detector.Source())
+	bank, bankSum := detector.Checksums()
+	assert.Equal(t, status.BankSHA256, bank)
+	assert.Equal(t, status.DetectorSHA256, bankSum)
+}
+
+func TestFingerprintBankUpdateRejectsChecksumMismatch(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	require.NoError(t, fingerprintBankAdoptForTest(t, newPublishedBankFixture(t, "2026-12-22T02:55:47Z", nil)))
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	// A corrupted part decompresses to bytes that no longer match the digest
+	// bundle.json publishes.
+	latest.parts[latest.partNames[0]] = append([]byte(nil), latest.parts[latest.partNames[0]]...)
+	latest.parts[latest.partNames[0]][0] ^= 0xff
+	server := newPublishedBankServer(t, latest)
+
+	_, err := fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	require.Error(t, err)
+	assert.Equal(t, "2026-12-22T02:55:47Z", currentFingerprintBankStatus().BuiltAt)
+	assert.Equal(t, "official", currentFingerprintBankStatus().Source)
+}
+
+func TestFingerprintBankUpdateFallsBackToMirror(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(primary.Close)
+	mirror := newPublishedBankServer(t, latest)
+
+	status, err := fingerprintBankUpdate(context.Background(), testFetcher(primary.URL+"/data/", mirror.URL+"/data/"), 7)
+	require.NoError(t, err)
+	assert.Equal(t, latest.builtAt, status.BuiltAt)
+}
+
+func TestFingerprintBankUpdateRejectsOversizedResponses(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "bundle.json") {
+			_, _ = w.Write(bytes.Repeat([]byte(" "), 2<<20))
+			return
+		}
+		_, _ = w.Write(bytes.Repeat([]byte{0}, 9<<20))
+	}))
+	t.Cleanup(server.Close)
+
+	_, err := fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	require.Error(t, err)
+	assert.Equal(t, "builtin", currentFingerprintBankStatus().Source)
+	_ = latest
+}
+
+func TestFingerprintBankUpdateKeepsCurrentOnLoadFailure(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	require.NoError(t, fingerprintBankAdoptForTest(t, newPublishedBankFixture(t, "2026-12-22T02:55:47Z", nil)))
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	// Valid digest, but the detector header declares another build: the SDK
+	// refuses it, so the adoption must fail before anything is persisted.
+	broken := bundleJSONFor(t, "2026-12-25T00:00:00Z", latest.parts, latest.partNames, latest.detector)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "bundle.json") {
+			_, _ = w.Write(broken)
+			return
+		}
+		for name, content := range latest.parts {
+			if strings.HasSuffix(r.URL.Path, name) {
+				_, _ = w.Write(content)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	_, err := fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	require.Error(t, err)
+	status := currentFingerprintBankStatus()
+	assert.Equal(t, "2026-12-22T02:55:47Z", status.BuiltAt)
+	assert.Equal(t, "official", status.Source)
+}
+
+func TestFingerprintBankSyncsAcrossInstances(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	RegisterSyncTopic(model.SyncTopicFingerprintBank, func(ctx context.Context) error {
+		return fingerprintBankReload(ctx)
+	})
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := newPublishedBankServer(t, latest)
+	// Instance A downloads and persists the release.
+	_, err := fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	require.NoError(t, err)
+	require.Equal(t, latest.builtAt, currentFingerprintBankStatus().BuiltAt)
+
+	// Instance B starts from its own in-memory state and applies the sync task.
+	resetFingerprintBankState()
+	require.NoError(t, model.LoadOptionsFromDatabase())
+	require.Equal(t, "builtin", currentFingerprintBankStatus().Source)
+	require.True(t, syncNodeTopics(context.Background()))
+	assert.Equal(t, latest.builtAt, currentFingerprintBankStatus().BuiltAt)
+	assert.Equal(t, "official", currentFingerprintBankStatus().Source)
+	detector, err := loadFingerprintDetector(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, latest.builtAt, detector.Version())
+}
+
+func TestFingerprintBankResetRestoresBuiltin(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := newPublishedBankServer(t, latest)
+	_, err := fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	require.NoError(t, err)
+
+	status, err := fingerprintBankReset(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "builtin", status.Source)
+	assert.Equal(t, "2026-11-19T05:26:09.347356+00:00", status.BuiltAt)
+	detector, err := loadFingerprintDetector(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "builtin", detector.Source())
+}
+
+func TestFingerprintBankDirectoryOverrideStaysFirst(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := newPublishedBankServer(t, latest)
+	_, err := fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	bundlePath := filepath.Join(dir, "unified_bank.json")
+	detectorPath := filepath.Join(dir, "shared_detector.bin")
+	require.NoError(t, os.WriteFile(bundlePath, latest.bundle, 0o644))
+	require.NoError(t, os.WriteFile(detectorPath, latest.detector, 0o644))
+	t.Setenv("FINGERPRINT_DATA_DIR", dir)
+	t.Setenv("FINGERPRINT_BANK_SHA256", fingerprintBankSHA256Hex(latest.bundle))
+	t.Setenv("FINGERPRINT_DETECTOR_SHA256", fingerprintBankSHA256Hex(latest.detector))
+
+	detector, err := loadFingerprintDetector(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "directory", detector.Source())
+	status := currentFingerprintBankStatus()
+	assert.Equal(t, "directory", status.Source)
+	assert.True(t, status.DirectoryOverride)
+	assert.NotEmpty(t, status.DisabledReason)
+	_, err = fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
+	require.Error(t, err)
+}
+
+func TestFingerprintBankFallsBackToBuiltinOnLoadError(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	// A selection that names a missing bank keeps the built-in bank and reports
+	// the failure instead of failing every check.
+	common.OptionMap[model.FingerprintBankActiveOptionKey] = "424242"
+	defer delete(common.OptionMap, model.FingerprintBankActiveOptionKey)
+
+	detector, err := loadFingerprintDetector(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "builtin", detector.Source())
+	status := currentFingerprintBankStatus()
+	assert.Equal(t, "builtin", status.Source)
+	assert.NotEmpty(t, status.LastError)
+}
