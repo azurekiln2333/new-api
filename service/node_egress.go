@@ -42,11 +42,29 @@ const (
 	NodeEgressProtocolVersion      = 1
 	NodeEgressInternalPath         = "/api/internal/node-egress-relay"
 	nodeEgressProbeTimeout         = 4 * time.Second
+	nodeEgressDomainProbeTimeout   = 10 * time.Second
 	nodeEgressProbeMaxAge          = 60 * time.Second
 	nodeEgressProbeRefreshInterval = 10 * time.Second
 	nodeEgressProbePageSize        = 64
 	nodeEgressProbeMaxPages        = 4
 	nodeEgressProbeConcurrency     = 64
+
+	// nodeEgressProbeFailureThreshold is how many consecutive failures turn a
+	// reachable target into a failed one. A single timeout must not erase a
+	// working node from the list while its result is still valid.
+	nodeEgressProbeFailureThreshold = 3
+
+	// nodeEgressProbeRecordTTL keeps a probe result long enough to survive a
+	// refresh, an instance restart and an observer switch, so the list shows the
+	// same recent result on every instance.
+	nodeEgressProbeRecordTTL = 7 * 24 * time.Hour
+
+	// Probe states are what the console shows. They are separate from the local
+	// forwarding eligibility, which is never derived from another instance.
+	NodeEgressProbeStateOnline  = "online"
+	NodeEgressProbeStateFailed  = "failed"
+	NodeEgressProbeStateSyncing = "syncing"
+	NodeEgressProbeStateUnknown = "unknown"
 
 	// NodeEgressDigestVersion scopes the forwarding digest to the channel and
 	// the endpoints it references. Version 0 is the legacy digest, whose global
