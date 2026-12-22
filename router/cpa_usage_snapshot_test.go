@@ -412,6 +412,27 @@ func TestCPACredentialStatusToggle(t *testing.T) {
 	assert.False(t, toggled.Data.Items[2].Success)
 	assert.NotContains(t, response.Body.String(), "synthetic-cpa-usage-key")
 	assert.Equal(t, "", toggled.Data.Items[0].Message)
+
+	var audits []model.AuditEventOutbox
+	require.NoError(t, fixture.database.Where("action = ?", "cpa.credentials.status").Find(&audits).Error)
+	require.Len(t, audits, 1)
+	var params struct {
+		SourceID int `json:"source_id"`
+		Items []struct {
+			AuthIndex string `json:"auth_index"`
+			Disabled bool `json:"disabled"`
+			Success bool `json:"success"`
+		} `json:"items"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(audits[0].ParamsJson, &params))
+	assert.Equal(t, sourceID, params.SourceID)
+	require.Len(t, params.Items, 3)
+	assert.Equal(t, "kimi-row", params.Items[0].AuthIndex)
+	assert.True(t, params.Items[0].Disabled)
+	assert.True(t, params.Items[0].Success)
+	assert.Equal(t, "missing-row", params.Items[2].AuthIndex)
+	assert.False(t, params.Items[2].Success)
+	assert.NotContains(t, audits[0].ParamsJson, "synthetic-cpa-usage-key")
 }
 
 func mustMarshal(t *testing.T, value any) []byte {

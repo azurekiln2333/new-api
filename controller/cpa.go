@@ -481,6 +481,22 @@ func PatchCPACredentialStatus(c *gin.Context) {
 		}
 		items = append(items, result)
 	}
+	// The toggle changes upstream credential state, so it carries the same
+	// durable audit obligation as the other CPA credential mutations. Only the
+	// source id, auth indices, requested state and per-item outcome are recorded.
+	auditItems := make([]map[string]any, 0, len(input.Items))
+	for index, item := range input.Items {
+		auditItems = append(auditItems, map[string]any{
+			"auth_index": item.AuthIndex, "disabled": *item.Disabled, "success": items[index]["success"],
+		})
+	}
+	if _, err := model.RecordManagementAuditDurable(c.Request.Context(), buildAuditDraft(snapshotAuditActor(c), "cpa.credentials.status", map[string]any{
+		"source_id": sourceID, "items": auditItems, "verification_method": "session",
+	})); err != nil {
+		writeCPAError(c, err)
+		return
+	}
+	markAuditLogged(c)
 	common.ApiSuccess(c, gin.H{"items": items})
 }
 
