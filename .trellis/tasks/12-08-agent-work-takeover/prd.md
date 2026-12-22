@@ -806,3 +806,7 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - 凭证管理页（p5C，`feat/accounts-page-redesign-20261222`）：列表和卡片重做，加批量编辑，保留全部旧功能，同时完成 R78 未完成项。
 - main 定时 CI 的 `TestChannelWaitPoolGrantLostReplyRetriesExactCleanup` 数据竞争（p58，`fix/channel-wait-test-race-20261222`）。
 - 模型路由优先级（`fix/route-priority-ranking-20261222`）：全 0 列表里拖到同档中间时拆开该档，优先级随拖动变化；加「一键排序」，按当前顺序从 N 编到 1（数字越大越先用），可撤销。从别的档拖入仍按 #228 加入该档。
+- 线上故障 `node_egress_unavailable`（p3F，egress-probe 任务书追加 A–F，单独先发）：转发一致性只比较本次请求相关的渠道与出口配置，无关渠道变动不得影响转发；认证和单跳限制不放宽；节点不可用时仍失败，不走本机。
+- 绑定节点覆盖全部上游请求（p40，`feat/egress-node-coverage-20261222`）：拉模型、余额、Codex 用量、换令牌、AWS、Coze、Dify、Replicate、百度、Vertex、Midjourney、任务插件、视频下载、WebSocket。
+- 渠道表单的出口节点放在代理设置上面（p59）。
+- 审查、PR、CI、合并、发布由 Codex wAC:p5E 负责，任务书 `brief-codex-root-20261222.md`。
