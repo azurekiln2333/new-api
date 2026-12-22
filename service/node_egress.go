@@ -793,10 +793,12 @@ func refreshNodeEgressProbeTargetsWithLimits(ctx context.Context, targets []node
 	if len(targets) == 0 || pageSize <= 0 || maxPages <= 0 || concurrency <= 0 || cursor == nil || probe == nil || ctx.Err() != nil {
 		return 0
 	}
-	// Each round visits a contiguous slice of at most concurrency targets from
-	// the rotating cursor. A window larger than the worker count would leave
-	// slow targets unfinished when the next 20s round starts, starving them.
-	limit := min(len(targets), concurrency)
+	// Each round visits a contiguous window of pageSize targets, at most
+	// pageSize*maxPages, from the rotating cursor. The worker count stays a
+	// separate, smaller budget so a slow target never widens CPU use. A window
+	// that only matched the worker count would make a large directory fall behind
+	// its 60s record lifetime.
+	limit := min(len(targets), pageSize*maxPages)
 	start := int(cursor.Add(uint64(limit))-uint64(limit)) % len(targets)
 	selected := make([]nodeEgressProbeTarget, 0, limit)
 	for index := range limit {
