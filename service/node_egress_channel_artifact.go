@@ -571,13 +571,20 @@ func HandleNodeEgressArtifactRelay(w http.ResponseWriter, r *http.Request, expec
 	// The sender names a task, not a destination: only the URL this receiver
 	// stored for that same channel-owned task may be forwarded.
 	storedURL, err := nodeEgressArtifactURLLookup(r.Context(), control.ChannelID, control.TaskIdentity)
-	if err != nil || storedURL != control.URL || control.Host != "" || control.Headers != nil && nodeEgressArtifactHeadersValid(control.Headers) != nil {
+	if err != nil || storedURL != control.URL {
 		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
 		return
 	}
 	upstreamURL, err := url.Parse(storedURL)
 	if err != nil || upstreamURL.Scheme != "https" || upstreamURL.User != nil || upstreamURL.Fragment != "" ||
 		upstreamURL.Hostname() == "" || nodeEgressUnsafePath(upstreamURL) {
+		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
+		return
+	}
+	// net/http fills Request.Host from the URL, so a caller repeats the host it
+	// is already fetching. Any other value would select a virtual host the
+	// stored URL does not name, and is refused.
+	if control.Host != "" && !strings.EqualFold(control.Host, upstreamURL.Host) {
 		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
 		return
 	}
