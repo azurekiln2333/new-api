@@ -141,9 +141,17 @@ func TestCPAUsageSnapshotSurvivesRestartAndKeepsLastGood(t *testing.T) {
 	assert.Equal(t, "GET", xaiCall["method"])
 	assert.Equal(t, "https://cli-chat-proxy.grok.com/v1/billing?format=credits", xaiCall["url"])
 	xaiHeaders := xaiCall["header"].(map[string]any)
-	assert.Equal(t, "Bearer $TOKEN$", xaiHeaders["Authorization"])
-	assert.Equal(t, "xai-grok-cli", xaiHeaders["x-xai-token-auth"])
-	assert.Equal(t, "interactive", xaiHeaders["x-grok-client-mode"])
+	assert.Equal(t, map[string]any{
+		"Authorization":         "Bearer $TOKEN$",
+		"Accept":                "application/json",
+		"Content-Type":          "application/json",
+		"x-xai-token-auth":      "xai-grok-cli",
+		"x-grok-client-version": "1.0.46",
+		"User-Agent":            cpaXaiCLIUserAgent(),
+		"x-grok-client-mode":    "interactive",
+	}, xaiHeaders)
+	// The UA must look like the reference CLI identity, not a bare product name.
+	assert.Regexp(t, `^grok-pager/1\.0\.46 grok-shell/1\.0\.46 \([^;]+; [^)]+\)$`, xaiHeaders["User-Agent"])
 	assert.Equal(t, "POST", agCall["method"])
 	assert.Equal(t, "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels", agCall["url"])
 	assert.Equal(t, `{"project":"project-1"}`, agCall["data"])

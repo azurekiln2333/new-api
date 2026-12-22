@@ -3,6 +3,7 @@ package service
 import (
 	"math"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +21,29 @@ const (
 	cpaUsageRateLimited   = "rate_limit"
 	cpaUsageResponseError = "response"
 )
+
+// cpaXaiCLIVersion mirrors the pinned Grok CLI version the reference billing
+// client advertises. The version and the user agent must agree.
+const cpaXaiCLIVersion = "1.0.46"
+
+// cpaXaiCLIUserAgent renders the reference CLI identity: the official
+// interactive client reports both its pager and shell components plus the
+// Rust-style platform/arch pair (macos/x86_64/aarch64/x86).
+func cpaXaiCLIUserAgent() string {
+	platform, arch := runtime.GOOS, runtime.GOARCH
+	if platform == "darwin" {
+		platform = "macos"
+	}
+	switch arch {
+	case "amd64":
+		arch = "x86_64"
+	case "arm64":
+		arch = "aarch64"
+	case "386":
+		arch = "x86"
+	}
+	return "grok-pager/" + cpaXaiCLIVersion + " grok-shell/" + cpaXaiCLIVersion + " (" + platform + "; " + arch + ")"
+}
 
 // cpaUsageProvider normalizes CPA's provider spelling. CPA auth files use
 // "xai"; older records may say "grok". They share one provider.
@@ -69,8 +93,10 @@ func cpaUsageRequest(credential CPACredential) (cpaUsageRequestPayload, error) {
 		headers["Accept"] = "application/json"
 		headers["Content-Type"] = "application/json"
 		headers["x-xai-token-auth"] = "xai-grok-cli"
-		headers["x-grok-client-version"] = "1.0.46"
-		headers["User-Agent"] = "grok-cli/1.0.46"
+		headers["x-grok-client-version"] = cpaXaiCLIVersion
+		// The reference implementation advertises the interactive Grok CLI
+		// identity; a bare product/version string is not the same client.
+		headers["User-Agent"] = cpaXaiCLIUserAgent()
 		headers["x-grok-client-mode"] = "interactive"
 	case "antigravity":
 		if credential.ProjectID == "" {
