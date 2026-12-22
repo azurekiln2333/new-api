@@ -46,6 +46,7 @@ import {
 import { CHANNEL_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import type {
   ChannelTestDiagnostic,
+  ChannelTestKeyFailureReason,
   ChannelTestResponse,
   ChannelTestUpstreamError,
   CopyChannelParams,
@@ -123,6 +124,18 @@ function getChannelTestDiagnostic(
   const truncated = encodedBody.length > bodyLimit
   const keyIndex = response?.key_index
   const keyName = response?.key_name
+  const keyFailureReasons = Array.isArray(response?.key_failure_reasons)
+    ? response.key_failure_reasons.filter(
+        (reason): reason is ChannelTestKeyFailureReason =>
+          !!reason &&
+          typeof reason === 'object' &&
+          typeof reason.code === 'string' &&
+          Array.isArray(reason.keys) &&
+          reason.keys.every(
+            (key) => Number.isInteger(key) && key > 0
+          )
+      )
+    : []
   return {
     upstreamStatus:
       typeof upstreamStatus === 'number' &&
@@ -147,6 +160,7 @@ function getChannelTestDiagnostic(
         : null,
     keyName:
       typeof keyName === 'string' && keyName.trim() ? keyName.trim() : null,
+    keyFailureReasons,
   }
 }
 

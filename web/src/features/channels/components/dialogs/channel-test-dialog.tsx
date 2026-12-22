@@ -103,6 +103,8 @@ import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
 import {
   channelsQueryKeys,
   formatResponseTime,
+  formatTestKeyFailureSummary,
+  formatTestKeyLabel,
   handleTestChannel,
   parseChannelSettings,
   supportsChannelDiagnosticEndpoint,
@@ -110,6 +112,7 @@ import {
 } from '../../lib'
 import type {
   Channel,
+  ChannelTestKeyFailureReason,
   ChannelTestUpstreamError,
   GetChannelsResponse,
   KeyStatus,
@@ -147,6 +150,8 @@ type TestResult = {
   /** The key that served a manual test, named by number and operator name. */
   keyIndex?: number | null
   keyName?: string | null
+  /** Structured reasons when no key could be tested, translated by the UI. */
+  keyFailureReasons?: ChannelTestKeyFailureReason[]
   keyEntryId?: string
   keyRevision?: number
   outOfScope?: boolean
@@ -2003,22 +2008,6 @@ function getResponseSummaryLine(
   return normalizeInlineError(upstreamText || failureSummary)
 }
 
-function formatTestKeyLabel(
-  result: TestResult,
-  t: (key: string, options?: Record<string, unknown>) => string
-): string {
-  if (result.keyName) {
-    return typeof result.keyIndex === 'number'
-      ? t('Key #{{index}} ({{name}})', {
-          index: result.keyIndex + 1,
-          name: result.keyName,
-        })
-      : result.keyName
-  }
-  return typeof result.keyIndex === 'number'
-    ? t('Key #{{index}}', { index: result.keyIndex + 1 })
-    : ''
-}
 
 function TestResultCell({
   result,
@@ -2045,6 +2034,10 @@ function TestResultCell({
   }
 
   const isModelPriceError = result.errorCode === MODEL_PRICE_ERROR_CODE
+  const keyFailureSummary = formatTestKeyFailureSummary(
+    result.keyFailureReasons,
+    t
+  )
   const failureSummary = getFailureStatusDisplay({
     errorText: result.error,
     fallbackSummary: t('Test failed'),
@@ -2053,7 +2046,10 @@ function TestResultCell({
       'Model price is not configured. Please complete model pricing in settings.'
     ),
   })
-  const summary = getResponseSummaryLine(result, failureSummary)
+  const summary = getResponseSummaryLine(
+    result,
+    keyFailureSummary || failureSummary
+  )
   const responseTime =
     typeof result.responseTime === 'number'
       ? formatResponseTime(result.responseTime, t)
@@ -2179,6 +2175,10 @@ function TestDetailsSheet(props: {
     upstreamErrorBody !== capturedBody
   const responseBody = capturedBody || upstreamErrorBody
   const truncated = result?.responseBodyTruncated
+  const keyFailureSummary = formatTestKeyFailureSummary(
+    result?.keyFailureReasons,
+    t
+  )
   const failureSummary = getFailureStatusDisplay({
     errorText: result?.error,
     fallbackSummary: t('Test failed'),
@@ -2248,7 +2248,7 @@ function TestDetailsSheet(props: {
                 <TestStatusCell result={result} />
                 {result.status === 'error' && (
                   <p className='text-muted-foreground text-sm leading-relaxed wrap-break-word'>
-                    {result.error?.trim() || failureSummary}
+                    {keyFailureSummary || result.error?.trim() || failureSummary}
                   </p>
                 )}
               </section>
