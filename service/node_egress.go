@@ -718,17 +718,21 @@ func StartNodeEgressProbeRefresh(ctx context.Context) {
 	}()
 }
 
+// refreshNodeEgressProbes runs one background round. A round answers only
+// whether a node can be reached; a snapshot that lags its sync topic, or is not
+// published yet, must not suspend probing, otherwise a channel change hides the
+// real state of every node until the next publication.
 func refreshNodeEgressProbes(ctx context.Context) int {
 	if ctx.Err() != nil || !nodeEgressProbeRefreshMu.TryLock() {
 		return 0
 	}
 	defer nodeEgressProbeRefreshMu.Unlock()
-	publication := nodeEgressSnapshotPublication.Load()
-	if publication == nil || !nodeEgressSnapshotIsCurrent(publication.runtime) {
-		return 0
+	var snapshot *model.EgressRuntimeSnapshot
+	if publication := nodeEgressSnapshotPublication.Load(); publication != nil {
+		snapshot = publication.runtime
 	}
 	now := common.GetTimestamp()
-	targets := nodeEgressProbeTargets(publication.runtime, now)
+	targets := nodeEgressProbeTargets(snapshot, now)
 	return refreshNodeEgressProbeTargets(ctx, targets, now, nodeEgressProbeRunner)
 }
 
@@ -736,20 +740,19 @@ func refreshNodeEgressProbes(ctx context.Context) int {
 // live heartbeat row is fresh. Liveness comes from the registry's latest row,
 // never from the older heartbeat copies kept inside a published snapshot.
 func nodeEgressProbeTargets(snapshot *model.EgressRuntimeSnapshot, now int64) []nodeEgressProbeTarget {
-	if snapshot == nil {
-		return nil
-	}
 	endpoints := make(map[string]bool)
-	for _, endpoint := range snapshot.Endpoints {
-		if endpoint.Kind == model.EgressEndpointKindClusterNode && endpoint.Enabled {
-			endpoints[endpoint.SourceKey] = true
+	if snapshot != nil {
+		for _, endpoint := range snapshot.Endpoints {
+			if endpoint.Kind == model.EgressEndpointKindClusterNode && endpoint.Enabled {
+				endpoints[endpoint.SourceKey] = true
+			}
 		}
 	}
-	names := make([]string, 0, len(endpoints))
-	for name := range endpoints {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	// The local node always joins the round. On a single-node deployment it is
+	// the only exit, its readiness comes from the local Redis self check, and a
+	// missing runtime snapshot must not leave it permanently unprobed.
+	endpoints[common.GetNodeIdentity().Name] = true
+	names := slices.Sorted(maps.Keys(endpoints))
 	targets := make([]nodeEgressProbeTarget, 0, len(names))
 	for _, name := range names {
 		instance := nodeEgressInstanceLookup(name, now)
@@ -790,14 +793,17 @@ func refreshNodeEgressProbeTargetsWithLimits(ctx context.Context, targets []node
 	if len(targets) == 0 || pageSize <= 0 || maxPages <= 0 || concurrency <= 0 || cursor == nil || probe == nil || ctx.Err() != nil {
 		return 0
 	}
-	limit := min(len(targets), pageSize*maxPages)
+	// Each round visits a contiguous slice of at most concurrency targets from
+	// the rotating cursor. A window larger than the worker count would leave
+	// slow targets unfinished when the next 20s round starts, starving them.
+	limit := min(len(targets), concurrency)
 	start := int(cursor.Add(uint64(limit))-uint64(limit)) % len(targets)
 	selected := make([]nodeEgressProbeTarget, 0, limit)
 	for index := range limit {
 		selected = append(selected, targets[(start+index)%len(targets)])
 	}
 	workerCount := min(concurrency, len(selected))
-	jobs := make(chan nodeEgressProbeTarget, pageSize)
+	jobs := make(chan nodeEgressProbeTarget, workerCount)
 	var workers sync.WaitGroup
 	for range workerCount {
 		workers.Go(func() {
@@ -821,8 +827,8 @@ func refreshNodeEgressProbeTargetsWithLimits(ctx context.Context, targets []node
 	}
 	started := 0
 	cancelled := false
-	for start := 0; start < len(selected) && !cancelled; start += pageSize {
-		end := min(start+pageSize, len(selected))
+	for start := 0; start < len(selected) && !cancelled; start += workerCount {
+		end := min(start+workerCount, len(selected))
 		for _, target := range selected[start:end] {
 			select {
 			case jobs <- target:
