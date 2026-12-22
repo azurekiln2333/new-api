@@ -221,14 +221,9 @@ function AccountsTableContent() {
   const [cpaSourceStops, setCpaSourceStops] = useState<Map<number, string>>(
     () => new Map()
   )
-  // Snapshots produced by a manual refresh on this page. The list refetch that
-  // follows a refresh can still carry the snapshot the server held when the
-  // request started, so the newer local result is kept until the server reports
-  // an equal or newer `fetched_at`. Without this the row, its card and the
-  // details dialog would roll back to the older value right after a refresh.
-  const [refreshedUsage, setRefreshedUsage] = useState<
-    Map<string, AccountUsage>
-  >(() => new Map())
+  // Refresh results are written into the list cache before the refetch settles
+  // so the row, its card and the details dialog all show the new snapshot
+  // immediately. The refetch then reconciles with the stored server value.
   const stopCpaSource = useCallback((sourceId: number, code: string) => {
     setCpaSourceStops((previous) => {
       if (previous.get(sourceId) === code) return previous
@@ -394,29 +389,6 @@ function AccountsTableContent() {
     () => new Map(cpaSources.map((source) => [source.id, source.name])),
     [cpaSources]
   )
-  const freshUsage = useCallback(
-    (key: string, server: AccountUsage | null | undefined) => {
-      const snapshot = refreshedUsage.get(key)
-      if (!snapshot) return server ?? null
-      if ((snapshot.fetched_at ?? 0) < (server?.fetched_at ?? 0)) return server
-      return snapshot
-    },
-    [refreshedUsage]
-  )
-
-  const freshCpaUsage = useCallback(
-    (
-      key: string,
-      server: CpaUsageSnapshot | AccountUsage | null | undefined
-    ): CpaUsageSnapshot | null => {
-      const stored = normalizeCpaUsageSnapshot(server)
-      const usage = freshUsage(key, stored?.usage)
-      if (!usage) return stored
-      return { ...stored, usage, fetched_at: usage.fetched_at }
-    },
-    [freshUsage]
-  )
-
   const unifiedRows = useMemo<UnifiedAccountRow[]>(() => {
     return (credentials?.items ?? []).map((row) => {
       const raw = row as unknown as Record<string, unknown>
@@ -459,8 +431,7 @@ function AccountsTableContent() {
           hidden: Boolean(raw.hidden),
           group_name: typeof raw.group_name === 'string' ? raw.group_name : '',
           tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
-          usage_snapshot: freshCpaUsage(
-            `cpa:${sourceId}:${cpa.credential?.auth_index ?? ''}`,
+          usage_snapshot: normalizeCpaUsageSnapshot(
             cpa.usage_snapshot ?? cpa.credential?.usage_snapshot
           ),
           usage_supported:
@@ -492,28 +463,14 @@ function AccountsTableContent() {
         hidden: Boolean(raw.hidden),
         group_name: typeof raw.group_name === 'string' ? raw.group_name : '',
         tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
-        account: {
-          ...account,
-          id: accountId,
-          usage_snapshot: freshUsage(
-            `local:${accountId}`,
-            account.usage_snapshot
-          ) ?? null,
-        },
+        account: { ...account, id: accountId },
         cnb:
           canonicalPlatform(local.platform || account.platform || '') === 'cnb'
             ? cnbByAccountId.get(accountId)
             : undefined,
       }
     })
-  }, [
-    cnbByAccountId,
-    credentials?.items,
-    freshCpaUsage,
-    freshUsage,
-    sourceNameMap,
-    t,
-  ])
+  }, [cnbByAccountId, credentials?.items, sourceNameMap, t])
 
   const accounts = useMemo(
     () =>
@@ -757,32 +714,27 @@ function AccountsTableContent() {
   // Refresh results are written into the list cache before the refetch settles
   // so the row, its card and the details dialog all show the new snapshot
   // immediately. The refetch then reconciles with the stored server value.
+  // Refresh results are written into the list cache before the refetch settles
+  // so the row, its card and the details dialog all show the new snapshot
+  // immediately. The refetch then reconciles with the stored server value.
   const applyUsageResults = useCallback(
     (results: AccountUsageBatchItem[]) => {
       const byAccount = new Map<number, AccountUsage>()
       const byCredential = new Map<string, AccountUsage>()
       for (const result of results) {
-        const snapshot = result.usage_snapshot
-        if (!snapshot) continue
+        // CPA results carry `{usage, fetched_at}`; local results carry the
+        // usage object itself. Both are reduced to the rendered snapshot.
+        const usage = normalizeCpaUsageSnapshot(result.usage_snapshot)?.usage
+        if (!usage) continue
         if (typeof result.id === 'number') {
-          byAccount.set(result.id, snapshot)
+          byAccount.set(result.id, usage)
           continue
         }
         if (result.source_id && result.auth_index) {
-          byCredential.set(`${result.source_id}:${result.auth_index}`, snapshot)
+          byCredential.set(`${result.source_id}:${result.auth_index}`, usage)
         }
       }
       if (byAccount.size === 0 && byCredential.size === 0) return
-      setRefreshedUsage((previous) => {
-        const next = new Map(previous)
-        for (const [id, snapshot] of byAccount) {
-          next.set(`local:${id}`, snapshot)
-        }
-        for (const [key, snapshot] of byCredential) {
-          next.set(`cpa:${key}`, snapshot)
-        }
-        return next
-      })
       // Only the pages currently on screen are rewritten. Other cached pages
       // were invalidated by a filter change; writing them would also clear the
       // invalidated flag and show stale rows again on return.
@@ -1355,7 +1307,6 @@ function AccountsTableContent() {
       } else {
         setBatchEdit(null)
         setBatchFailures([])
-        table.resetRowSelection()
       }
       await client.invalidateQueries({ queryKey: scope.queryKey })
     } finally {
