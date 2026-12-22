@@ -228,6 +228,11 @@ function cpaError(code: string) {
   )
 }
 
+/** Opens the header More menu (CPA sources, Import, Export). */
+async function openHeaderMore(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: 'More' }))
+}
+
 async function mountAccounts(initialPath = '/accounts') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -356,12 +361,26 @@ test('unified accounts table merges local and multiple CPA sources without tabs 
   })
   expect(within(cpaTwoRow).getByText('CPA · Backup CPA')).toBeVisible()
 
-  // Local action buttons remain visible in the unified page header.
+  // Local action buttons remain visible; CPA sources moved into the header
+  // More menu.
+  const user = userEvent.setup()
   expect(screen.getByRole('button', { name: 'Create account' })).toBeVisible()
-  expect(screen.getByRole('button', { name: 'CPA sources (2)' })).toBeVisible()
+  await openHeaderMore(user)
+  expect(
+    screen.getByRole('menuitem', { name: 'CPA sources (2)' })
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  )
 
-  // Per-row CPA usage calls multi-source endpoint and preserves true 0%.
-  await userEvent.setup().click(
+  // The list payload now includes a fresh usage snapshot; there is no
+  // per-row usage request on mount, and true 0% renders from that snapshot.
+  expect(
+    within(cpaOneRow).getByRole('progressbar', { name: '5h' })
+  ).toHaveAttribute('aria-valuenow', '0')
+  // Per-row CPA usage calls the mixed batch endpoint and preserves true 0%.
+  await user.click(
     within(cpaOneRow).getByRole('button', {
       name: 'Refresh usage for Synthetic CPA Claude',
     })
@@ -374,8 +393,12 @@ test('unified accounts table merges local and multiple CPA sources without tabs 
     within(cpaOneRow).queryByRole('progressbar', { name: '7d Opus' })
   ).not.toBeInTheDocument()
   expect(post.mock.calls.map(([url]) => url)).toEqual([
-    '/api/cpa/sources/1/credentials/synthetic-claude-index/usage',
+    '/api/account/batch/refresh-usage',
   ])
+  expect(post.mock.calls[0]?.[1]).toEqual({
+    ids: [],
+    items: [{ source_id: 1, auth_index: 'synthetic-claude-index' }],
+  })
 })
 
 test('CPA rows show the account above the searchable credential filename', async () => {
@@ -393,8 +416,7 @@ test('CPA rows show the account above the searchable credential filename', async
   await mountAccounts(`/accounts?filter=${filename}`)
   const row = await screen.findByRole('row', { name: email })
   expect(within(row).getByText(email)).toBeVisible()
-  expect(within(row).getByText(filename)).toBeVisible()
-  expect(within(row).getByText('plus')).toBeVisible()
+  expect(within(row).getByText(`${filename} · plus`)).toBeVisible()
   expect(
     within(row).getByRole('button', { name: `Refresh usage for ${email}` })
   ).toBeEnabled()
@@ -443,25 +465,34 @@ test.each([20, 21])(
     })
 
     await mountAccounts()
-    const names = () =>
-      screen.getAllByText(/^(Local|CPA) row /).map((row) => row.textContent)
     const next = () => screen.getByRole('button', { name: 'Go to next page' })
     await screen.findByText(String(localCount + credentials.length))
-    expect(names()).toEqual(locals.slice(0, 20).map((item) => item.name))
+    // Text providers are the title plus the "file · plan" subtitle; keep the
+    // account titles only so page membership stays assertable.
+    const titles = () =>
+      screen
+        .getAllByText(/^(Local|CPA) row /)
+        .filter((node) => !/ · (pro|plus)$/.test(node.textContent ?? ''))
+        .map((node) => node.textContent)
+    expect(titles()).toEqual(locals.slice(0, 20).map((item) => item.name))
     await user.click(next())
     await screen.findByText('CPA row 1')
     const cpaNames = credentials.map((item) => item.name)
     if (localCount === 20) {
-      expect(names()).toEqual(cpaNames)
+      expect(titles()).toEqual(cpaNames)
     } else {
-      expect(names()).toEqual(['Local row 21', ...cpaNames.slice(0, 19)])
+      expect(titles()).toEqual(['Local row 21', ...cpaNames.slice(0, 19)])
       await user.click(next())
       await screen.findByText('CPA row 20')
-      expect(names()).toEqual(['CPA row 20'])
+      expect(titles()).toEqual(['CPA row 20'])
     }
     expect(next()).toBeDisabled()
-    const exportButton = screen.getByRole('button', { name: 'Export accounts' })
-    expect(exportButton).toBeDisabled()
+    // Export lives in the header More menu and stays disabled when the
+    // selection scope holds no local accounts.
+    await openHeaderMore(user)
+    expect(
+      screen.getByRole('menuitem', { name: 'Export accounts' })
+    ).toBeDisabled()
   }
 )
 
@@ -491,7 +522,9 @@ test('a direct mixed page waits for the unified count before rendering the reque
     return { data: { success: true, data: { items, total: 1 } } }
   })
   await mountAccounts('/accounts?page=2&pageSize=2')
-  await screen.findByRole('button', { name: 'CPA sources (2)' })
+  await openHeaderMore(userEvent.setup())
+  expect(screen.getByRole('menuitem', { name: 'CPA sources (2)' })).toBeVisible()
+  await userEvent.keyboard('{Escape}')
   // The page must not silently fall back to an unfiltered legacy list while
   // the unified request is still pending.
   expect(screen.queryByRole('row', { name: credOne.name })).toBeNull()
@@ -552,11 +585,17 @@ test('a saved source probe restores only its stopped rows without reloading the 
     .mockResolvedValueOnce({
       data: {
         success: true,
-        data: {
-          source_id: 1,
-          auth_index: credOne.auth_index,
-          usage: { fetched_at: 103, five_hour: { utilization: 37 } },
-        },
+        data: [
+          {
+            source_id: 1,
+            auth_index: credOne.auth_index,
+            success: true,
+            usage_snapshot: {
+              fetched_at: 103,
+              usage: { fetched_at: 103, five_hour: { utilization: 37 } },
+            },
+          },
+        ],
       },
     })
   await mountAccounts()
@@ -571,7 +610,8 @@ test('a saved source probe restores only its stopped rows without reloading the 
     expect(screen.getByRole('alert')).toHaveTextContent('Backup CPA:')
   })
 
-  await user.click(screen.getByRole('button', { name: 'CPA sources (2)' }))
+  await openHeaderMore(user)
+  await user.click(screen.getByRole('menuitem', { name: 'CPA sources (2)' }))
   const dialog = screen.getByRole('dialog', { name: 'CPA sources' })
   await user.click(within(dialog).getAllByRole('button', { name: 'Test' })[0])
   await within(dialog).findByText('Connected (1 credentials)')
@@ -659,7 +699,8 @@ test('a new CPA source requires verification to save its key but not to test', a
   })
 
   await mountAccounts()
-  await user.click(screen.getByRole('button', { name: 'CPA sources' }))
+  await openHeaderMore(user)
+  await user.click(screen.getByRole('menuitem', { name: 'CPA sources' }))
 
   // When no CPA sources exist yet, dialog opens straight into Add CPA source form.
   const dialog = screen.getByRole('dialog', { name: 'Add CPA source' })

@@ -56,6 +56,7 @@ import { useRowDetails } from '@/hooks/use-row-details'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { handleServerError } from '@/lib/handle-server-error'
+import { AuthOperationError } from '@/lib/secure-verification'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -103,6 +104,7 @@ import {
 } from './accounts-batch-edit-dialog'
 import { AccountsCard } from './accounts-card'
 import { useAccountsColumns } from './accounts-columns'
+import { cpaSourceStopCode } from '../lib/cpa-usage'
 import { AccountsDetailsDialog } from './accounts-details-dialog'
 import { AccountsExportDialog } from './accounts-export-dialog'
 import { AccountsImportDialog } from './accounts-import-dialog'
@@ -198,6 +200,19 @@ function AccountsTableContent() {
     total: number
     failed: number
   } | null>(null)
+  // Per-row refresh failures that isolate one CPA source until a saved probe
+  // succeeds, so further clicks on that source cannot hammer a failing upstream.
+  const [cpaSourceStops, setCpaSourceStops] = useState<Map<number, string>>(
+    () => new Map()
+  )
+  const stopCpaSource = useCallback((sourceId: number, code: string) => {
+    setCpaSourceStops((previous) => {
+      if (previous.get(sourceId) === code) return previous
+      const next = new Map(previous)
+      next.set(sourceId, code)
+      return next
+    })
+  }, [])
 
   const state = useTableUrlState({
     search: route.useSearch(),
@@ -485,8 +500,17 @@ function AccountsTableContent() {
         })
       }
     }
+    for (const [sourceId, code] of cpaSourceStops) {
+      if (!bySource.has(sourceId)) {
+        bySource.set(sourceId, {
+          sourceId,
+          sourceName: sourceNameMap.get(sourceId) || 'CPA',
+          code,
+        })
+      }
+    }
     return [...bySource.values()]
-  }, [cpaErrors, runtimeStoppedSources, sourceNameMap])
+  }, [cpaErrors, runtimeStoppedSources, cpaSourceStops, sourceNameMap])
 
   const totalCount = credentials?.total ?? 0
 
@@ -735,21 +759,38 @@ function AccountsTableContent() {
           ? row.account.id
           : { source_id: row.sourceId, auth_index: row.credential.auth_index }
       const key = refreshItemKey(item)
+      if (row.kind === 'cpa' && cpaSourceStops.has(row.sourceId)) return
       markRefreshing([key], true)
       try {
         const results = await batchRefreshAccountUsage([item])
         const failedEntry = (results ?? []).find(
           (entry: AccountUsageBatchItem) => entry.success === false
         )
-        if (failedEntry) handleServerError(new Error(failedEntry.message))
+        if (failedEntry) {
+          if (row.kind === 'cpa') {
+            stopCpaSource(row.sourceId, 'CPA_AUTH_FAILED')
+          } else {
+            handleServerError(new Error(failedEntry.message))
+          }
+        }
         await client.invalidateQueries({ queryKey: scope.queryKey })
       } catch (error) {
-        handleServerError(error)
+        if (row.kind === 'cpa') {
+          const parsed = AuthOperationError.from(error)
+          stopCpaSource(
+            row.sourceId,
+            cpaSourceStopCode(parsed.code)
+              ? parsed.code || 'CPA_AUTH_FAILED'
+              : 'CPA_AUTH_FAILED'
+          )
+        } else {
+          handleServerError(error)
+        }
       } finally {
         markRefreshing([key], false)
       }
     },
-    [client, markRefreshing, scope.queryKey]
+    [client, cpaSourceStops, markRefreshing, scope.queryKey, stopCpaSource]
   )
 
   const deletion = useMutation({
@@ -856,6 +897,12 @@ function AccountsTableContent() {
   })
 
   const handleCpaSourceRecovered = useCallback((source: CpaSource) => {
+    setCpaSourceStops((previous) => {
+      if (!previous.has(source.id)) return previous
+      const next = new Map(previous)
+      next.delete(source.id)
+      return next
+    })
     setRuntimeStops((previous) => {
       if (previous[source.id]?.revision !== source.revision) return previous
       const next = { ...previous }
@@ -929,6 +976,7 @@ function AccountsTableContent() {
   const columns = useAccountsColumns({
     sourceRevisionMap,
     refreshingRowIds,
+    stoppedSourceIds: new Set(cpaSourceStops.keys()),
     onRefreshUsage: refreshOne,
     onEdit: setEditor,
     onDelete: (account) => setDeleteTargets([account]),
@@ -1191,8 +1239,10 @@ function AccountsTableContent() {
 
   const isLoading = credentialsQuery.isLoading
   const isFetching = credentialsQuery.isFetching
+  // Mobile keeps the compact single-column list; the card-grid view and its
+  // 2/3-column breakpoints only apply to desktop widths.
   const isMobileViewport = useMediaQuery('(max-width: 640px)')
-  void isMobileViewport
+
 
   return (
     <>
@@ -1323,7 +1373,7 @@ function AccountsTableContent() {
                   )}
                   applyHeaderSize
                   showMobileBulkActions
-                  enableCardView
+                  enableCardView={!isMobileViewport}
                   viewMode={viewMode}
                   onViewModeChange={setViewMode}
                   renderCard={(row, { isSelected }) => {

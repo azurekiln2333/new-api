@@ -145,6 +145,8 @@ export function cpaExpiry(credential: {
 export function useAccountsColumns(props: {
   sourceRevisionMap: Map<number, string>
   refreshingRowIds: Set<string>
+  /** CPA sources whose last usage refresh failed; their rows cannot retry. */
+  stoppedSourceIds: Set<number>
   onRefreshUsage: (row: UnifiedAccountRow) => void
   onEdit: (account: Account) => void
   onDelete: (account: Account) => void
@@ -250,14 +252,20 @@ export function useAccountsColumns(props: {
                     className='text-primary size-3 shrink-0'
                   />
                 )}
-                <TruncatedCell className='text-sm font-medium'>
+                <p
+                  className='min-w-0 truncate text-sm font-medium'
+                  title={title}
+                >
                   {title}
-                </TruncatedCell>
+                </p>
               </div>
               {subtitle && (
-                <TruncatedCell className='text-muted-foreground text-xs'>
+                <p
+                  className='text-muted-foreground min-w-0 truncate text-xs'
+                  title={subtitle}
+                >
                   {subtitle}
-                </TruncatedCell>
+                </p>
               )}
             </div>
           </div>
@@ -584,7 +592,10 @@ export function useAccountsColumns(props: {
                   aria-hidden='true'
                 />
               ),
-              disabled: refreshing,
+              disabled:
+                refreshing ||
+                (original.kind === 'cpa' &&
+                  props.stoppedSourceIds.has(original.sourceId)),
               onSelect: () => props.onRefreshUsage(original),
             })}
             {original.kind === 'native'
