@@ -134,7 +134,10 @@ for (const width of [1440, 375]) {
       await expect(
         page.getByRole('dialog', { name: 'Security verification' })
       ).toHaveCount(0)
-      await check.getByRole('button', { name: 'Close', exact: true }).click()
+      await check
+        .locator('[data-slot="dialog-footer"]')
+        .getByRole('button', { name: 'Close', exact: true })
+        .click()
       await page.getByRole('button', { name: `Check quality ${name}-edited`, exact: true }).click()
       const quality = page.getByRole('dialog', { name: 'Proxy quality', exact: true })
       const qualityResponse = page.waitForResponse(
@@ -147,7 +150,10 @@ for (const width of [1440, 375]) {
       await expect(
         page.getByRole('dialog', { name: 'Security verification' })
       ).toHaveCount(0)
-      await quality.getByRole('button', { name: 'Close', exact: true }).click()
+      await quality
+        .locator('[data-slot="dialog-footer"]')
+        .getByRole('button', { name: 'Close', exact: true })
+        .click()
       page.off('request', onVerify)
       expect(verificationRequests).toHaveLength(0)
 
