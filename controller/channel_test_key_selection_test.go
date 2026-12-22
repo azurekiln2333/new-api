@@ -93,6 +93,11 @@ func multiKeyInfo(size int, models map[int][]string, status map[int]int) model.C
 
 func markModelUnavailable(t *testing.T, channelID int, originModel, key, mapping, upstreamModel string) {
 	t.Helper()
+	stored, err := model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	if mapping == "" {
+		mapping = stored.GetModelMapping()
+	}
 	written, err := model.RecordChannelModelUnavailability(channelID, originModel, key, mapping, upstreamModel, http.StatusNotFound, model.ChannelModelUnavailableEvidenceCode)
 	require.NoError(t, err)
 	require.True(t, written, "the upstream refusal must be recorded")
@@ -273,13 +278,14 @@ func TestChannelManualTestExplainsWhyNoKeyServes(t *testing.T) {
 	_, server := newChannelTestServer(t, "sk-first", "sk-second", "sk-third")
 	channel := insertChannelTestChannel(t, "sk-first\nsk-second\nsk-third", "gpt-4.1,gpt-5.1", "",
 		model.ChannelInfo{
-			IsMultiKey:                true,
-			MultiKeySize:              3,
-			MultiKeyMode:              constant.MultiKeyModePolling,
-			MultiKeyModels:            map[int][]string{0: {"gpt-5.1"}, 1: {"gpt-4.1"}, 2: {"gpt-4.1"}},
-			MultiKeyStatusList:        map[int]int{1: common.ChannelStatusManuallyDisabled},
-			MultiKeyModelMappingModes: map[int]string{2: "invalid-mode"},
+			IsMultiKey:         true,
+			MultiKeySize:       3,
+			MultiKeyMode:       constant.MultiKeyModePolling,
+			MultiKeyModels:     map[int][]string{0: {"gpt-5.1"}, 1: {"gpt-4.1"}, 2: {"gpt-4.1"}},
+			MultiKeyStatusList: map[int]int{1: common.ChannelStatusManuallyDisabled},
 		}, server.URL)
+	require.NoError(t, model.DB.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.ChannelKeyEntryID(2)).Update("model_mapping_mode", "invalid-mode").Error)
+	channel = loadTestChannel(t, channel.Id)
 
 	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: "gpt-4.1"})
 	require.False(t, resultSucceeded(result))
@@ -335,9 +341,9 @@ func TestChannelManualTestLeavesRealRequestSelectionUnchanged(t *testing.T) {
 // key in the manual-test explanation instead of a generic message.
 func TestChannelManualTestNamesManuallyDisabledKeys(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
-	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Key: "sk-a\nsk-b", Models: "gpt-4.1", Group: "default",
-		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling,
-			MultiKeyStatusList: map[int]int{0: common.ChannelStatusManuallyDisabled, 1: common.ChannelStatusManuallyDisabled}}}
+	_, server := newChannelTestServer(t, "sk-a", "sk-b")
+	channel := insertChannelTestChannel(t, "sk-a\nsk-b", "gpt-4.1", "",
+		multiKeyInfo(2, nil, map[int]int{0: common.ChannelStatusManuallyDisabled, 1: common.ChannelStatusManuallyDisabled}), server.URL)
 
 	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, model: "gpt-4.1"})
 	require.False(t, resultSucceeded(result))
