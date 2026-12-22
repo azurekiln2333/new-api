@@ -41,13 +41,20 @@ const official: BankStatus = {
   stored_available: true,
 }
 
+/** The console renders timestamps in the viewer's local time zone. */
+function localStamp(iso: string): string {
+  const date = new Date(iso)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
 /**
  * The official release is stubbed at the browser boundary: the gateway's own
  * download, checksum and SDK load run in the backend tests. Here the console's
  * button, dialog, diff and refresh behavior is what gets exercised.
  */
-async function stubBankApi(page: Page, options: { upToDate: boolean }) {
-  let current: BankStatus = builtin
+async function stubBankApi(page: Page, options: { upToDate: boolean; initial?: BankStatus }) {
+  let current: BankStatus = options.initial ?? builtin
   const calls = { check: 0, update: 0, reset: 0 }
   await page.route('**/api/option/fingerprint_bank**', async (route) => {
     const request = route.request()
@@ -133,7 +140,12 @@ for (const viewport of [
       expect(calls.update).toBe(1)
       expect(calls.check).toBe(1)
       await expect(dialog).toHaveCount(0)
-      await expect(page.getByText('Reference bank · Official · 2026-12-22 10:55:47 · 80 models', { exact: true })).toBeVisible()
+      await expect(
+        page.getByText(
+          `Reference bank · Official · ${localStamp(official.built_at)} · 80 models`,
+          { exact: true }
+        )
+      ).toBeVisible()
       await expect(page.getByRole('button', { name: 'Use built-in bank', exact: true })).toBeVisible()
 
       await page.screenshot({ path: testInfo.outputPath(`fingerprint-bank-${viewport.width}.png`), fullPage: true })
@@ -141,7 +153,7 @@ for (const viewport of [
 
     test('reports an up-to-date bank without confirming and can restore the built-in bank', async ({ page }) => {
       await loginAsRoot(page)
-      const calls = await stubBankApi(page, { upToDate: true })
+      const calls = await stubBankApi(page, { upToDate: true, initial: official })
       await page.goto('/service-status/fingerprint')
 
       await page.getByRole('button', { name: 'Update fingerprint bank', exact: true }).click()
