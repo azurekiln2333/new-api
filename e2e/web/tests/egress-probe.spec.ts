@@ -7,6 +7,7 @@ interface EgressProbeEndpoint {
   id: string
   source_key: string
   name: string
+  eligible?: boolean
   probe_state?: string
   failure_reason?: string
   failure_detail?: string
@@ -142,6 +143,9 @@ for (const width of [1440, 390]) {
     const alert = reloadedRow.getByRole('alert')
     await expect(alert).toContainText('Test failed:')
     const manual = await readLocalEndpoint(page)
+    // This spec runs against the isolated E2E server, which has no Redis, so
+    // the local self check must report its concrete failure reason here.
+    expect(manual.eligible).toBe(false)
     expect(manual.failure_reason).toBeTruthy()
     await expect(alert).toContainText(reasonText(manual))
     await expect(reloadedStatus).toContainText(reasonText(manual))
