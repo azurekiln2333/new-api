@@ -149,6 +149,34 @@ export async function batchUpdateAccounts(
   )
 }
 
+// Enables or disables credentials. Local accounts use `ids` plus a status
+// patch; CPA credentials travel as `{source_id, auth_index}` items because the
+// pair, not the visible name, identifies them upstream.
+export async function setAccountEnabled(
+  input: {
+    ids: number[]
+    cpa: CpaUsageItem[]
+    disabled: boolean
+  },
+  signal?: AbortSignal
+) {
+  return authResult<
+    { id?: number; source_id?: number; auth_index?: string; success: boolean; message?: string }[]
+  >(
+    api.post(
+      '/api/account/batch/update',
+      {
+        ids: input.ids,
+        items: input.cpa,
+        patch: input.disabled
+          ? { status: 'disabled', disabled: true }
+          : { status: 'active', disabled: false },
+      },
+      { signal }
+    )
+  )
+}
+
 export async function testAccount(id: number, signal?: AbortSignal) {
   return authResult<AccountUsage>(
     api.post(`/api/account/${id}/test`, {}, { signal })

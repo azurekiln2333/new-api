@@ -80,6 +80,8 @@ export type BatchEditField = keyof BatchEditFieldChecks
 export interface AccountsBatchEditDialogProps {
   targets: BatchEditTarget[]
   initialField?: BatchEditField
+  /** Per-item failures from the previous submission; failed rows stay checked. */
+  failures?: { rowId: string; name: string; message: string }[]
   isPending: boolean
   onClose: () => void
   onSubmit: (submission: BatchEditSubmission) => void
@@ -123,7 +125,9 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
   const groupId = useId()
   const tagsId = useId()
   const [checks, setChecks] = useState<BatchEditFieldChecks>(() =>
-    props.initialField ? { ...EMPTY_CHECKS, [props.initialField]: true } : EMPTY_CHECKS
+    props.initialField
+      ? { ...EMPTY_CHECKS, [props.initialField]: true }
+      : EMPTY_CHECKS
   )
   const [group, setGroup] = useState('')
   const [tagMode, setTagMode] = useState<TagEditMode>('append')
@@ -180,7 +184,9 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
       const parsed = items.length === 0 ? null : validateTags(items)
       if (parsed && !parsed.ok) {
         if (parsed.reason === 'too_many') {
-          setError(t('At most {{count}} tags are allowed', { count: TAGS_MAX_COUNT }))
+          setError(
+            t('At most {{count}} tags are allowed', { count: TAGS_MAX_COUNT })
+          )
         } else if (parsed.reason === 'duplicate') {
           setError(t('Tags must be unique'))
         } else {
@@ -510,12 +516,11 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
                     onCheckedChange={(checked) =>
                       toggle(field, Boolean(checked))
                     }
-                    aria-label={label}
                   />
                   {label}
                 </label>
                 <Input
-                  aria-label={label}
+                  aria-label={t('{{field}} value', { field: label })}
                   inputMode='decimal'
                   disabled={
                     !checks[field] || props.isPending || localFieldDisabled
@@ -577,6 +582,22 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
           <p role='alert' className='text-destructive text-sm'>
             {error}
           </p>
+        )}
+        {props.failures && props.failures.length > 0 && (
+          <div role='alert' className='space-y-1'>
+            <p className='text-destructive text-sm font-medium'>
+              {t('{{count}} accounts were not updated', {
+                count: props.failures.length,
+              })}
+            </p>
+            <ul className='text-destructive list-inside list-disc space-y-0.5 text-xs'>
+              {props.failures.map((failure) => (
+                <li key={`${failure.rowId}:${failure.message}`}>
+                  {failure.name || failure.rowId}: {failure.message}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </div>
     </Dialog>

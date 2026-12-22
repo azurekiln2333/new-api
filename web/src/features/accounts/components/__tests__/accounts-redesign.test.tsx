@@ -199,7 +199,9 @@ test('stored CPA usage renders from the list payload without a browser-memory fe
 
   await mountAccounts()
 
-  const row = await screen.findByRole('row', { name: /cpa-record\.json/ })
+  const row = await screen.findByRole('row', {
+    name: /cpa-user@example\.test/,
+  })
   // Title is the account identity (email), subtitle the credential file name.
   expect(within(row).getByText('cpa-user@example.test')).toBeVisible()
   expect(within(row).getByText(/cpa-record\.json/)).toBeVisible()
@@ -247,7 +249,9 @@ test('server expiry, not last refresh, drives the CPA expiry column', async () =
   })
 
   await mountAccounts()
-  const row = await screen.findByRole('row', { name: /cpa-record\.json/ })
+  const row = await screen.findByRole('row', {
+    name: /cpa-user@example\.test/,
+  })
   expect(within(row).getByText(/2031-05-06/)).toBeVisible()
   expect(within(row).queryByText(/2030-01-02/)).not.toBeInTheDocument()
 })
@@ -275,7 +279,9 @@ test('batch edit submits only the checked local fields for a mixed selection', a
 
   await mountAccounts()
   const localRowElement = await screen.findByRole('row', { name: /Local Claude/ })
-  const cpaRowElement = await screen.findByRole('row', { name: /cpa-record\.json/ })
+  const cpaRowElement = await screen.findByRole('row', {
+    name: /cpa-user@example\.test/,
+  })
   await user.click(within(localRowElement).getByRole('checkbox'))
   await user.click(within(cpaRowElement).getByRole('checkbox'))
 
@@ -288,7 +294,10 @@ test('batch edit submits only the checked local fields for a mixed selection', a
   ).toBeVisible()
 
   await user.click(within(dialog).getByRole('checkbox', { name: 'Priority' }))
-  await user.type(within(dialog).getByLabelText('Priority'), '7')
+  await user.type(
+    within(dialog).getByLabelText('Priority value'),
+    '7'
+  )
   await user.click(
     within(dialog).getByRole('button', { name: 'Save changes' })
   )
@@ -346,7 +355,10 @@ test('partial batch failure keeps failed rows selected and names each reason', a
   await user.click(within(bulk).getByRole('button', { name: 'Batch edit' }))
   const dialog = await screen.findByRole('dialog', { name: 'Batch edit' })
   await user.click(within(dialog).getByRole('checkbox', { name: 'Concurrency' }))
-  await user.type(within(dialog).getByLabelText('Concurrency'), '4')
+  await user.type(
+    within(dialog).getByLabelText('Concurrency value'),
+    '4'
+  )
   await user.click(
     within(dialog).getByRole('button', { name: 'Save changes' })
   )
@@ -391,9 +403,9 @@ test('both views render every row without duplicating group and pin markers', as
   await user.click(screen.getByRole('button', { name: 'Card view' }))
   const cards = await screen.findAllByText('Local Claude')
   expect(cards.length).toBeGreaterThan(0)
-  // The group appears once (footer) and the pin is a single icon, not a badge.
+  // The group appears once (footer); tags are not repeated on the card.
   expect(screen.getAllByText('Team Alpha')).toHaveLength(1)
-  expect(screen.getAllByText('prod')).toHaveLength(1)
+  expect(screen.queryByText('prod')).not.toBeInTheDocument()
 
   await user.click(screen.getByRole('button', { name: 'Table view' }))
   expect(await screen.findByRole('row', { name: /Local Claude/ })).toBeVisible()

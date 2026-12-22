@@ -31,6 +31,8 @@ export interface Account {
   proxy_pending: boolean
   concurrency: number
   priority: number
+  /** Scheduler weight; older payloads omit it. */
+  weight?: number
   rate_multiplier: number
   status: string
   error_message: string
@@ -158,6 +160,8 @@ export interface AccountBatchUpdatePatch {
   concurrency?: number
   rate_multiplier?: number
   proxy_id?: number | null
+  /** CPA credentials only: enables or disables the credential upstream. */
+  disabled?: boolean
 }
 
 export interface AccountBatchUpdateResult {
