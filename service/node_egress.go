@@ -1943,9 +1943,10 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 			continue
 		}
 		digestVersion := nodeEgressPeerDigestVersion(live)
-		// A non-relay purpose rides inside the scoped-digest control, so a target
-		// that only reads the legacy shape cannot carry it either.
-		if transport.purpose != ChannelEgressRelayRequest && digestVersion != NodeEgressDigestVersion {
+		// A non-relay purpose needs the scoped-digest control, so a target that
+		// only reads the legacy shape cannot carry it. A blank purpose is plain
+		// relay, which an old target still serves.
+		if transport.purpose != "" && transport.purpose != ChannelEgressRelayRequest && digestVersion != NodeEgressDigestVersion {
 			purposeUnsupported = true
 			continue
 		}
@@ -1977,7 +1978,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	if len(candidates) == 0 {
 		// A live target that cannot carry this purpose is a version gap, not an
 		// outage, and it is reported as such instead of falling back locally.
-		if transport.purpose != ChannelEgressRelayRequest && purposeUnsupported {
+		if transport.purpose != "" && transport.purpose != ChannelEgressRelayRequest && purposeUnsupported {
 			return nil, channelEgressTooOldError()
 		}
 		return nil, nodeEgressErrorf(nodeEgressReasonOffline, transport.channelID, "")
@@ -2029,8 +2030,8 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		} else {
 			// An old receiver re-encodes the control and compares the digest it
 			// recomputes itself, so the legacy shape needs the legacy digest, not
-			// an empty field that can never match. It also predates channel_test and
-			// the purpose field, so both must stay absent for this candidate.
+			// an empty field that can never match. Channel testing and purposes are
+			// newer than that shape, so a relay request keeps them absent.
 			control.PolicyDigestVersion, control.PolicyDigest = 0, decision.legacyDigest
 			control.ChannelTest, control.Purpose = false, ""
 		}

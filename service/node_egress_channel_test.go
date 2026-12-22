@@ -76,6 +76,17 @@ func setupChannelEgressTwoInstances(t *testing.T, settingsMutate func(*dto.Chann
 	require.NoError(t, err)
 	remoteEndpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-b")
 	require.NoError(t, err)
+	// Other fixtures in this package register the same node names with their own
+	// generation, so a leftover row or a cached heartbeat would read as stale.
+	require.NoError(t, model.DB.Where("node_name IN ?", []string{"node-a", "node-b"}).Delete(&model.SystemInstance{}).Error)
+	nodeEgressHeartbeatCache.Lock()
+	nodeEgressHeartbeatCache.entries = map[string]nodeEgressHeartbeatEntry{}
+	nodeEgressHeartbeatCache.Unlock()
+	t.Cleanup(func() {
+		nodeEgressHeartbeatCache.Lock()
+		nodeEgressHeartbeatCache.entries = map[string]nodeEgressHeartbeatEntry{}
+		nodeEgressHeartbeatCache.Unlock()
+	})
 
 	settings := dto.ChannelSettings{
 		BaseURLs:       []string{"https://api.openai.com"},
@@ -102,7 +113,7 @@ func setupChannelEgressTwoInstances(t *testing.T, settingsMutate func(*dto.Chann
 		model.SyncTopicEgress:   {Revision: revisions[model.SyncTopicEgress], AppliedAt: now},
 		model.SyncTopicChannels: {Revision: revisions[model.SyncTopicChannels], AppliedAt: now},
 	}
-	infoBytes, err := common.Marshal(SystemInstanceInfo{Sync: syncInfo, Egress: &SystemInstanceEgressInfo{
+	infoBytes, err := common.Marshal(SystemInstanceInfo{Sync: syncInfo, EgressDigestVersion: NodeEgressDigestVersion, Egress: &SystemInstanceEgressInfo{
 		Ready: true, ProtocolVersion: NodeEgressProtocolVersion, Purposes: nodeEgressAdvertisedPurposes(),
 	}})
 	require.NoError(t, err)
