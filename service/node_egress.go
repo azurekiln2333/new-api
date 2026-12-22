@@ -995,11 +995,32 @@ func nodeEgressProbeEligibleForRelay(instance *model.SystemInstance, info *Syste
 	return ok && observation.Eligible
 }
 
+// nodeEgressRoundState names one probe round's outcome. It is not the stable
+// display state: a single failure still shows failed here while the list keeps
+// the last success until the threshold is reached.
+func nodeEgressRoundState(observation NodeEgressProbeObservation) string {
+	if observation.Eligible {
+		return NodeEgressProbeStateOnline
+	}
+	if observation.Reason == "syncing" {
+		return NodeEgressProbeStateSyncing
+	}
+	if observation.CheckedAt == nil {
+		return NodeEgressProbeStateUnknown
+	}
+	return NodeEgressProbeStateFailed
+}
+
 // ProbeNodeEgress sends no user body/URL and authenticates the expected node,
 // origin, generation and challenge. An old address or same-name restart does not
 // inherit another instance's successful observation.
-func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *SystemInstanceEgressInfo) NodeEgressProbeObservation {
-	result := NodeEgressProbeObservation{Reason: "unknown"}
+func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *SystemInstanceEgressInfo) (result NodeEgressProbeObservation) {
+	result = NodeEgressProbeObservation{Reason: "unknown"}
+	defer func() {
+		// The caller sees this round's real result, not the threshold-filtered
+		// display state kept for the list.
+		result.State = nodeEgressRoundState(result)
+	}()
 	if instance == nil {
 		result.Reason = "missing_relay_url"
 		return result

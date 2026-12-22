@@ -436,7 +436,7 @@ func TestEgressEndpoint(c *gin.Context) {
 		proxyWriteError(c, err)
 		return
 	}
-	observation := service.NodeEgressProbeObservation{Reason: "unknown"}
+	observation := service.NodeEgressProbeObservation{Reason: "unknown", State: service.NodeEgressProbeStateUnknown}
 	if !endpoint.Enabled {
 		observation.Reason = "disabled"
 	} else if endpoint.Kind == model.EgressEndpointKindClusterNode {
