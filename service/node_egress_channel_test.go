@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -46,7 +47,14 @@ type channelEgressTwoInstances struct {
 	upstreamHits atomic.Int32
 	upstreamURL  atomic.Value
 	upstreamBody atomic.Value
+	// localDirect counts every dial this node attempts with its own direct
+	// client. The dial itself fails, so a silent local fallback is visible as a
+	// count and never as a successful request to the wrong origin.
+	localDirect *atomic.Int32
 }
+
+// errChannelEgressLocalDirect fails the dial a bound channel must never make.
+var errChannelEgressLocalDirect = errors.New("local direct dial is forbidden for a bound channel")
 
 func setupChannelEgressTwoInstances(t *testing.T, settingsMutate func(*dto.ChannelSettings)) *channelEgressTwoInstances {
 	t.Helper()
@@ -167,6 +175,25 @@ func setupChannelEgressTwoInstances(t *testing.T, settingsMutate func(*dto.Chann
 		nodeDomainDialContext = previousOuterDial
 	})
 
+	// Every local direct dial is counted and refused: the shared client and any
+	// client built from the default transport share the counting dialer, so a
+	// fallback to this node shows up instead of reaching the network.
+	fixture.localDirect = new(atomic.Int32)
+	countingDial := &http.Transport{Proxy: nil, DialContext: func(context.Context, string, string) (net.Conn, error) {
+		fixture.localDirect.Add(1)
+		return nil, errChannelEgressLocalDirect
+	}}
+	previousDefaultTransport := http.DefaultTransport
+	previousDirectClient := httpClient
+	http.DefaultTransport = countingDial
+	httpClient = &http.Client{Transport: countingDial}
+	ResetProxyClientCache()
+	t.Cleanup(func() {
+		httpClient = previousDirectClient
+		http.DefaultTransport = previousDefaultTransport
+		ResetProxyClientCache()
+	})
+
 	// The receiver's own upstream dial. Recording the URL and body here proves
 	// node-b received the request and made the only upstream call.
 	previousUpstreamClient := nodeEgressUpstreamClientFactory
@@ -225,6 +252,37 @@ func channelEgressPurposeURL(purpose ChannelEgressPurpose) (string, string) {
 		return http.MethodPost, "https://api.openai.com/v1/chat/completions"
 	}
 	return http.MethodPost, "https://api.openai.com/v1/models"
+}
+
+// TestChannelEgressFetchModelsRequestLeavesFromBoundNode drives the real model
+// discovery entry point: a management request resolves its client through the
+// channel egress policy, so the bound node performs the only upstream dial and
+// this node never dials directly.
+func TestChannelEgressFetchModelsRequestLeavesFromBoundNode(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.openai.com/v1/models", nil)
+	require.NoError(t, err)
+	request.Header.Set("Authorization", "Bearer sk-test")
+	response, err := DoChannelManagementRequest(ChannelManagementCall{
+		Request: request, Settings: fixture.settings, ChannelID: fixture.channel.Id, Purpose: ChannelEgressModelDiscovery,
+	})
+	require.NoError(t, err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, response.StatusCode)
+	assert.Equal(t, `{"ok":true}`, string(body))
+	assert.Equal(t, int32(1), fixture.upstreamHits.Load(), "the bound node must make the only upstream call")
+	assert.Equal(t, "GET https://api.openai.com/v1/models", fixture.upstreamURL.Load())
+	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never dial from this node")
+
+	// The counter is wired to the client a fallback would use, so a zero above
+	// means "no dial happened", not "nothing was counted".
+	direct, directErr := GetHttpClientWithProxySettings("", dto.ChannelSettings{})
+	require.NoError(t, directErr)
+	_, directErr = direct.Get("https://api.openai.com/v1/models")
+	require.ErrorIs(t, directErr, errChannelEgressLocalDirect)
+	assert.Equal(t, int32(1), fixture.localDirect.Load(), "the local direct client must be the counting dialer")
 }
 
 // TestChannelEgressSendsEveryPurposeThroughBoundNode is the acceptance test: for
