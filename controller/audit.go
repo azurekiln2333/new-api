@@ -46,6 +46,8 @@ var auditContentTemplates = map[string]string{
 	"user.passkey_delete":       "Deleted a passkey",
 	"user.reset_passkey":        "Reset the user passkey",
 	"option.update":             "Updated system setting ${key}",
+	"fingerprint_bank.update":   "Updated the fingerprint reference bank to ${built_at} (${model_count} models)",
+	"fingerprint_bank.reset":    "Restored the built-in fingerprint reference bank",
 
 	"option.passkey_domains":           "Updated Passkey domains: removed ${domains}; affected ${known}; unknown ${unknown}",
 	"option.passkey_domains_confirmed": "Confirmed removal of Passkey domains: ${domains}; affected ${known}; unknown ${unknown}",

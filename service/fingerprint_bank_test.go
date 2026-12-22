@@ -281,7 +281,6 @@ func TestFingerprintBankUpdateRejectsOversizedResponses(t *testing.T) {
 	_, err := fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
 	require.Error(t, err)
 	assert.Equal(t, "builtin", currentFingerprintBankStatus().Source)
-	_ = latest
 }
 
 func TestFingerprintBankUpdateKeepsCurrentOnLoadFailure(t *testing.T) {

@@ -280,6 +280,13 @@ func SetApiRouter(router *gin.Engine) {
 			// Scheduled channel fingerprints are root-only and off by default.
 			handlePermissionRoute(optionRoute, http.MethodGet, "/channel_fingerprints", authz.SystemSettingRead, middleware.DisableCache(), controller.GetChannelFingerprintSettings)
 			handlePermissionRoute(optionRoute, http.MethodPut, "/channel_fingerprints", authz.SystemSettingWrite, controller.UpdateChannelFingerprintSettings)
+			// The reference fingerprint bank is an administrator setting: reading
+			// needs view permission, adopting or resetting needs write permission.
+			handlePermissionRoute(optionRoute, http.MethodGet, "/fingerprint_bank", authz.SystemSettingRead, middleware.DisableCache(), controller.GetFingerprintBankStatus)
+			handlePermissionRoute(optionRoute, http.MethodGet, "/fingerprint_bank/stored", authz.SystemSettingRead, middleware.DisableCache(), controller.GetFingerprintBankStored)
+			handlePermissionRoute(optionRoute, http.MethodPost, "/fingerprint_bank/check", authz.SystemSettingRead, middleware.DisableCache(), controller.CheckFingerprintBankUpdate)
+			handlePermissionRoute(optionRoute, http.MethodPost, "/fingerprint_bank/update", authz.SystemSettingWrite, middleware.DisableCache(), controller.UpdateFingerprintBank)
+			handlePermissionRoute(optionRoute, http.MethodPost, "/fingerprint_bank/reset", authz.SystemSettingWrite, middleware.DisableCache(), controller.ResetFingerprintBank)
 		}
 
 		apiRouter.POST("/account/cnb/register", middleware.DisableCache(), controller.RegisterCNBOrganization)

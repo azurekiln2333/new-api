@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -184,12 +183,23 @@ func fingerprintBankReload(ctx context.Context) error {
 	if fingerprintBankDirectoryOverride() {
 		return nil
 	}
-	detector, status := loadFingerprintBankDetector(ctx)
+	_, status := loadFingerprintBankDetector(ctx)
 	if status.LastError != "" {
 		return errors.New(status.LastError)
 	}
-	_ = detector
 	return nil
+}
+
+// ReloadFingerprintBank is the registered node sync action for the bank topic.
+func ReloadFingerprintBank(ctx context.Context) error {
+	return fingerprintBankReload(ctx)
+}
+
+// ReloadFingerprintBankStartup loads the selected bank once before the node
+// accepts work, so the first check does not pay the load and a failure is
+// reported through the sync state.
+func ReloadFingerprintBankStartup(ctx context.Context) {
+	fingerprintBankStartupLoad(ctx)
 }
 
 // fingerprintBankCheck compares the active bank with the published release
@@ -313,12 +323,11 @@ func fingerprintBankUpdate(ctx context.Context, fetcher *fingerprintBankFetcher,
 		}
 		// Reload only after the selection committed; until then the previous
 		// bank keeps scoring.
-		detector, status, err := fingerprintBankActivate(ctx, bank.ID)
+		_, status, err := fingerprintBankActivate(ctx, bank.ID)
 		if err != nil {
 			failures = append(failures, source+" ("+err.Error()+")")
 			continue
 		}
-		_ = detector
 		return status, nil
 	}
 	SyncTopicLoadFailed(model.SyncTopicFingerprintBank, errors.New(strings.Join(failures, "; ")))
@@ -363,6 +372,16 @@ func fingerprintBankStoredList(ctx context.Context, limit int) ([]model.Fingerpr
 	return model.ListFingerprintBanks(ctx, limit)
 }
 
+// ListFingerprintBanks reports the releases kept for re-adoption.
+func ListFingerprintBanks(ctx context.Context, limit int) ([]model.FingerprintBank, error) {
+	return fingerprintBankStoredList(ctx, limit)
+}
+
+// CheckFingerprintBank compares the active bank with the published release.
+func CheckFingerprintBank(ctx context.Context, fetcher *fingerprintBankFetcher) (*FingerprintBankCheck, error) {
+	return fingerprintBankCheck(ctx, fetcher)
+}
+
 // fingerprintBankStartupLoad loads the selected bank once during startup and
 // records a failure, so the node registry shows it and a later reload repairs it.
 func fingerprintBankStartupLoad(ctx context.Context) {
@@ -387,5 +406,3 @@ func FingerprintBankRefresh(ctx context.Context) FingerprintBankStatus {
 	_, status := ensureFingerprintBankLoaded(ctx)
 	return status
 }
-
-var _ = time.Second
