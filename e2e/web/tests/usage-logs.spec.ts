@@ -203,8 +203,11 @@ test('R100 hides captured-size metadata for storage-failed request content', asy
     await page.goto(`/usage-logs/common?channel=${channel}&requestId=${encodeURIComponent(row.request_id)}&type=2&match=exact`)
     const usageRow = page.getByRole('row', { name: `Log Details #${row.id}`, exact: true })
     await expect(usageRow).toBeVisible()
-    await usageRow.click()
+    // The table is wider than the viewport and its center lands on an
+    // interactive cell, which the row handler intentionally ignores.
+    await usageRow.getByRole('cell', { name: '12 / 5', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: /^Log Details/ })
+    await expect(dialog).toBeVisible()
     const originalRequest = dialog.getByRole('button', { name: /^Original Request/ })
     await originalRequest.click()
     await expect(dialog.getByText('Prompt content could not be stored', { exact: true })).toHaveCount(2)
