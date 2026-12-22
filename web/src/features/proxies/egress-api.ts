@@ -275,10 +275,8 @@ export async function testEgressEndpoint(
   return resultData(response.data)
 }
 
+// Only delete-eGroup still needs a single-use proof; domain edits, endpoint
+// probes and group create/update are authorized by the root browser session.
 export const EGRESS_PROOF_ACTIONS = {
-  createGroup: 'egress_group_create',
-  updateGroup: 'egress_group_update',
   deleteGroup: 'egress_group_delete',
-  testEndpoint: 'egress_endpoint_test',
-  updateDomain: 'egress_endpoint_domain',
 } as const

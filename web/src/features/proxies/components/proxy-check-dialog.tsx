@@ -49,24 +49,14 @@ export function ProxyCheckDialog(props: {
     setError('')
     setTestResult(null)
     setQualityResult(null)
-    const authorized = await session.authorize(kind, [proxy.id])
-    if (!authorized) {
-      setRunning(false)
-      return
-    }
+    const request = session.beginRequest()
     try {
       if (!session.isCurrent()) return
       if (kind === 'test') {
-        setTestResult(
-          await testProxy(proxy.id, authorized.proof, authorized.request.signal)
-        )
+        setTestResult(await testProxy(proxy.id, request.signal))
       } else {
         setQualityResult(
-          await checkProxyQuality(
-            proxy.id,
-            authorized.proof,
-            authorized.request.signal
-          )
+          await checkProxyQuality(proxy.id, request.signal)
         )
       }
     } catch (failure) {
@@ -75,7 +65,7 @@ export function ProxyCheckDialog(props: {
         setError(getServerErrorMessage(failure, t('Failed to check proxy')))
       }
     } finally {
-      authorized.request.finish()
+      request.finish()
       if (session.isCurrent()) setRunning(false)
     }
   }

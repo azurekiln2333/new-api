@@ -123,13 +123,9 @@ test('proof context IDs are exact positive safe integers only', () => {
   )
 })
 
-test('proof actions keep the delete contract after domain and test leave step-up', () => {
+test('EGRESS_PROOF_ACTIONS keeps only the delete contract', () => {
   expect(EGRESS_PROOF_ACTIONS).toEqual({
-    createGroup: 'egress_group_create',
-    updateGroup: 'egress_group_update',
     deleteGroup: 'egress_group_delete',
-    testEndpoint: 'egress_endpoint_test',
-    updateDomain: 'egress_endpoint_domain',
   })
 })
 
