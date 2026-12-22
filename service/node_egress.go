@@ -968,11 +968,12 @@ func nodeEgressSharedProbeRecord(instance *model.SystemInstance, info *SystemIns
 // nodeEgressDisplayObservation keeps a record readable after it expired: the
 // timestamps stay so the list shows when the node was last checked, but an
 // expired record never authorizes a relay and never keeps a stale failure text
-// that would contradict its "not checked" state.
+// that would contradict its "not checked" state. "stale" is reserved for an
+// expired instance heartbeat, so an expired probe observation uses "unknown".
 func nodeEgressDisplayObservation(observation NodeEgressProbeObservation, now int64) NodeEgressProbeObservation {
 	observation.Eligible = false
 	if observation.CheckedAt == nil || now < *observation.CheckedAt-nodeEgressClockSkewSeconds || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
-		observation.State, observation.Reason = NodeEgressProbeStateUnknown, "stale"
+		observation.State, observation.Reason = NodeEgressProbeStateUnknown, "unknown"
 		observation.FailureReason, observation.FailureDetail = "", ""
 	}
 	return observation

@@ -256,6 +256,22 @@ func TestNodeEgressProbeMemoryKeepsExpiredRecordOnDisplay(t *testing.T) {
 	assert.Equal(t, checkedAt, *observation.CheckedAt)
 	assert.False(t, observation.Eligible)
 	assert.Equal(t, NodeEgressProbeStateUnknown, observation.State)
+	assert.Equal(t, "unknown", observation.Reason, "an expired probe record is unknown, not the instance heartbeat stale reason")
+	assert.Empty(t, observation.FailureReason)
+	assert.Empty(t, observation.FailureDetail)
+
+	// An expired shared record keeps the same meaning on another observer.
+	probeMemoryRedisFixture(t)
+	recordNodeEgressProbe(instance, info, NodeEgressProbeObservation{Eligible: true, CheckedAt: &checkedAt}, checkedAt)
+	nodeEgressProbes.Lock()
+	nodeEgressProbes.observations = map[nodeEgressProbeKey]NodeEgressProbeObservation{}
+	nodeEgressProbes.Unlock()
+	shared := NodeEgressProbeState(instance, info, now)
+	require.NotNil(t, shared.CheckedAt)
+	assert.Equal(t, checkedAt, *shared.CheckedAt)
+	assert.Equal(t, NodeEgressProbeStateUnknown, shared.State)
+	assert.Equal(t, "unknown", shared.Reason)
+	assert.False(t, shared.Eligible)
 }
 
 // TestNodeEgressProbeMemoryDomainTimeoutMatchesDomainPath proves a domain-mode
