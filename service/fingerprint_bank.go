@@ -319,6 +319,30 @@ func currentModelIDs() []string {
 // process swaps its detector, so a restart and every other instance load the
 // same content.
 func fingerprintBankUpdate(ctx context.Context, fetcher *fingerprintBankFetcher, actorID int) (FingerprintBankStatus, error) {
+	return fingerprintBankUpdateWithActivation(ctx, fetcher, actorID, fingerprintBankActivate)
+}
+
+// Warning text in the status asks the console to show the committed bank with
+// a local activation warning instead of a failed update.
+const fingerprintBankActivationWarning = "The reference bank was updated, but this instance could not load it locally: "
+
+// fingerprintBankActivateFunc loads a committed selection into this process.
+// It returns the warning text when a local read fails after the commit.
+type fingerprintBankActivateFunc func(ctx context.Context, id int64) (string, error)
+
+func fingerprintBankActivate(ctx context.Context, id int64) (string, error) {
+	_, status, err := activateFingerprintBank(ctx, id)
+	if err != nil {
+		return fingerprintBankActivationWarning + status.LastError, err
+	}
+	return "", nil
+}
+
+// fingerprintBankUpdateWithActivation downloads, verifies and adopts the
+// published release. The local SDK load is finished before the selection is
+// committed, so a committed update is never undone by a local activation glitch
+// and the next source is never tried after that commit.
+func fingerprintBankUpdateWithActivation(ctx context.Context, fetcher *fingerprintBankFetcher, actorID int, activate fingerprintBankActivateFunc) (FingerprintBankStatus, error) {
 	if fingerprintBankDirectoryOverride() {
 		return FingerprintBankStatusSnapshot(), ErrFingerprintBankDirectoryOverride
 	}
@@ -337,9 +361,11 @@ func fingerprintBankUpdate(ctx context.Context, fetcher *fingerprintBankFetcher,
 		if fetcher.expectedDetector != "" && release.bundleID.Detector().SHA256 != strings.ToLower(fetcher.expectedDetector) {
 			return FingerprintBankStatusSnapshot(), ErrFingerprintBankChanged
 		}
+		var loaded *lmfp.Detector
 		// The SDK must accept the release before it is stored: a bank that
 		// cannot score is never adopted.
-		if _, err := lmfp.LoadBank(ctx, release.bundle, release.detector); err != nil {
+		loaded, err = lmfp.LoadBank(ctx, release.bundle, release.detector)
+		if err != nil {
 			failures = append(failures, source+" ("+err.Error()+")")
 			continue
 		}
@@ -360,12 +386,16 @@ func fingerprintBankUpdate(ctx context.Context, fetcher *fingerprintBankFetcher,
 			failures = append(failures, source+" ("+err.Error()+")")
 			continue
 		}
-		// Reload only after the selection committed; until then the previous
-		// bank keeps scoring.
-		_, status, err := fingerprintBankActivate(ctx, bank.ID)
-		if err != nil {
-			failures = append(failures, source+" ("+err.Error()+")")
-			continue
+		// Everything that can fail before the commit has passed. The selection
+		// is authoritative, so from here on this source is final: a local read
+		// failure never switches to another release.
+		warning, activationErr := activate(ctx, bank.ID)
+		status := fingerprintBankStatusFromDetector(loaded)
+		status.StoredBankID = bank.ID
+		if activationErr != nil {
+			status.LastError = warning
+		} else {
+			status.LastError = ""
 		}
 		return status, nil
 	}
@@ -373,8 +403,8 @@ func fingerprintBankUpdate(ctx context.Context, fetcher *fingerprintBankFetcher,
 	return FingerprintBankStatusSnapshot(), fmt.Errorf("the reference bank update failed: %s", strings.Join(failures, ", "))
 }
 
-// fingerprintBankActivate loads the committed selection into this process.
-func fingerprintBankActivate(ctx context.Context, id int64) (*lmfp.Detector, FingerprintBankStatus, error) {
+// activateFingerprintBank loads the committed selection into this process.
+func activateFingerprintBank(ctx context.Context, id int64) (*lmfp.Detector, FingerprintBankStatus, error) {
 	fingerprintBankState.mu.Lock()
 	fingerprintBankState.loadedSelection = ""
 	fingerprintBankState.detector = nil

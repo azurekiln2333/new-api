@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -464,6 +465,30 @@ func TestFingerprintBankKeepsLoadedDetectorOnSelectionReadError(t *testing.T) {
 	require.NotNil(t, detector)
 	assert.Equal(t, FingerprintBankSourceOfficial, status.Source)
 	assert.Empty(t, status.LastError)
+}
+
+func TestFingerprintBankAdoptionSucceedsWithLocalActivationWarning(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := newPublishedBankServer(t, latest)
+	active, err := model.ActiveFingerprintBankSelection(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, active)
+
+	// The SDK has already accepted the bank before the selection commits. A
+	// transient local read failure at activation must not retry another source or
+	// turn the committed update into an overall failure.
+	status, err := fingerprintBankUpdateWithActivation(context.Background(), testFetcher(server.URL+"/data/"), 7, func(context.Context, int64) (string, error) {
+		return "The reference bank was updated, but this instance could not load it locally: local activation failed",
+			errors.New("local activation failed")
+	})
+	require.NoError(t, err)
+	assert.Equal(t, latest.builtAt, status.BuiltAt)
+	assert.NotEmpty(t, status.LastError)
+	assert.Contains(t, status.LastError, "local activation failed")
+	active, err = model.ActiveFingerprintBankSelection(context.Background())
+	require.NoError(t, err)
+	assert.Positive(t, active)
 }
 
 func TestFingerprintBankResetRestoresBuiltin(t *testing.T) {

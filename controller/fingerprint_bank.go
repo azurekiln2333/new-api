@@ -63,9 +63,13 @@ func UpdateFingerprintBank(c *gin.Context) {
 		common.ApiErrorStatus(c, statusCode, err)
 		return
 	}
-	recordManageAudit(c, "fingerprint_bank.update", map[string]any{
-		"built_at": status.BuiltAt, "model_count": status.ModelCount,
-	})
+	params := map[string]any{"built_at": status.BuiltAt, "model_count": status.ModelCount}
+	if status.LastError != "" {
+		// The selection is committed and every instance will use it; this text is
+		// the reason this process has not loaded it yet.
+		params["local_activation_warning"] = status.LastError
+	}
+	recordManageAudit(c, "fingerprint_bank.update", params)
 	common.ApiSuccess(c, status)
 }
 
