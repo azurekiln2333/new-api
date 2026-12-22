@@ -1351,7 +1351,6 @@ test('mounting never POSTs usage; a manual batch refresh aborts on viewer replac
   ).toHaveLength(1)
   expect(post.mock.calls[0]?.[1]).toEqual({
     ids: [17, 18, 19, 20, 21],
-    items: [],
   })
   expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false)
 })

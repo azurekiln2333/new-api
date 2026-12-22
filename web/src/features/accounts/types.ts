@@ -172,11 +172,20 @@ export interface AccountBatchUpdateResult {
 
 export interface AccountUsageBatchItem {
   id?: number
+  kind?: 'local' | 'cpa'
   source_id?: number
   auth_index?: string
   success: boolean
   usage_snapshot?: AccountUsage | null
   message?: string
+}
+
+export interface CpaCredentialStatusResult {
+  auth_index: string
+  success: boolean
+  message?: string
+  code?: string
+  error_class?: string
 }
 
 export type AccountAction =

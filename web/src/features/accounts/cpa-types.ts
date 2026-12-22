@@ -1,5 +1,13 @@
 import type { AccountUsage } from './types'
 
+export interface CpaCredentialStatusResult {
+  auth_index: string
+  success: boolean
+  message?: string
+  code?: string
+  error_class?: string
+}
+
 export interface CpaSettings {
   base_url: string
   key_configured: boolean

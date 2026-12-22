@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { getRouteApi, useRouterState } from '@tanstack/react-router'
 import type { RowSelectionState } from '@tanstack/react-table'
+import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -76,7 +77,7 @@ import {
 } from '../api'
 import { getCNBOrganizations } from '../cnb-api'
 import type { CNBOrganization } from '../cnb-types'
-import { listCpaSources } from '../cpa-api'
+import { listCpaSources, setCpaCredentialsDisabled } from '../cpa-api'
 import type {
   CpaCredential,
   CpaSource,
@@ -1373,22 +1374,65 @@ function AccountsTableContent() {
     meta: { errorToast: false },
   })
 
-  // Enables or disables the selection. Local rows go through the status patch;
-  // CPA rows travel as (source_id, auth_index) pairs because the visible name
-  // is not a stable identifier upstream.
+  // Enables or disables the selection. Local rows go through the batch status
+  // patch; CPA rows travel per source because the (source_id, auth_index) pair,
+  // not the visible name, identifies them upstream. A mixed selection sends
+  // both calls and merges the per-item results, naming every failure.
   const enableDisable = useMutation({
     mutationFn: async (disabled: boolean) => {
       const owner = scope.begin()
+      const failures: string[] = []
       try {
-        await setAccountEnabled(
-          {
-            ids: selectedNativeIDs,
-            cpa: selectedCpaItems,
+        if (selectedNativeIDs.length > 0) {
+          const local = await setAccountEnabled(
+            selectedNativeIDs,
             disabled,
-          },
-          owner.signal
-        )
+            owner.signal
+          )
+          for (const entry of local) {
+            if (entry.success) continue
+            const name =
+              selected.find((item) => item.id === entry.id)?.name ??
+              String(entry.id ?? '')
+            failures.push(`${name}: ${entry.message ?? t('Failed')}`)
+          }
+        }
+        const bySource = new Map<number, string[]>()
+        for (const item of selectedCpaItems) {
+          const list = bySource.get(item.source_id) ?? []
+          list.push(item.auth_index)
+          bySource.set(item.source_id, list)
+        }
+        for (const [sourceId, authIndexes] of bySource) {
+          const result = await setCpaCredentialsDisabled(
+            sourceId,
+            authIndexes.map((authIndex) => ({
+              auth_index: authIndex,
+              disabled,
+            })),
+            owner.signal
+          )
+          for (const entry of result.items ?? []) {
+            if (entry.success) continue
+            const row = selectedRows.find(
+              (candidate) =>
+                candidate.kind === 'cpa' &&
+                candidate.sourceId === sourceId &&
+                candidate.credential.auth_index === entry.auth_index
+            )
+            failures.push(
+              `${row?.name ?? entry.auth_index}: ${entry.message ?? t('Failed')}`
+            )
+          }
+        }
         if (owner.isCurrent()) {
+          if (failures.length > 0) {
+            toast.error(failures.join('\n'))
+          } else {
+            toast.success(
+              disabled ? t('Accounts disabled') : t('Accounts enabled')
+            )
+          }
           await client.invalidateQueries({ queryKey: scope.queryKey })
         }
       } catch (error) {

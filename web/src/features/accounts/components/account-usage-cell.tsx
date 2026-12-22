@@ -8,10 +8,21 @@ import { AuthOperationError } from '@/lib/secure-verification'
 import { getServerErrorStatus } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
-import { refreshAccountUsage } from '../api'
+import { batchRefreshAccountUsage } from '../api'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
+import type { CpaUsageSnapshot } from '../cpa-types'
 import type { Account, AccountUsage } from '../types'
 import { AccountUsageDisplay } from './account-usage-display'
+
+// Local results carry the usage object itself; CPA results wrap it in
+// `{usage, fetched_at}`. Both shapes reduce to the same rendered snapshot.
+function usageFromResult(
+  snapshot: AccountUsage | CpaUsageSnapshot | null | undefined
+): AccountUsage | null {
+  if (!snapshot) return null
+  if ('usage' in snapshot) return snapshot.usage ?? null
+  return snapshot
+}
 
 // The server stores whole seconds, so a list read and a refresh can share the
 // same `fetched_at`. A server snapshot strictly newer than the estimate wins.
@@ -70,8 +81,11 @@ export function AccountUsageCell(props: {
     mutationFn: (request: {
       account: Account
       owner: ReturnType<typeof scope.begin>
-    }) => refreshAccountUsage(request.account.id, request.owner.signal),
-    onSuccess: (snapshot, request) => {
+    }) => batchRefreshAccountUsage([request.account.id], request.owner.signal),
+    onSuccess: (results, request) => {
+      const result = results[0]
+      const snapshot = usageFromResult(result?.usage_snapshot)
+      if (!snapshot) return
       if (!request.owner.isCurrent()) return
       // A later click supersedes this one; a late response from the older
       // request must never replace the newer estimate or the cache.
@@ -202,28 +216,12 @@ export function AccountUsageCell(props: {
   useEffect(() => {
     if (serverRef.current === serverSnapshot) return
     serverRef.current = serverSnapshot
-    setLatest((previous) => {
-      if (!previous || previous.source.id !== props.account.id) {
-        return previous
-      }
-      if (previous.snapshot === serverSnapshot) return previous
-      if (
-        serverSnapshot &&
-        (serverSnapshot.fetched_at ?? 0) < (previous.snapshot.fetched_at ?? 0)
-      ) {
-        // A stale list response arriving after the local refresh: keep the
-        // newer local estimate until the server catches up.
-        return previous
-      }
-      return null
-    })
   }, [serverSnapshot, props.account.id])
   // Prefer the refreshed estimate while it is current and not older than the
   // server row; the server snapshot wins as soon as it is strictly newer.
-  // Every local success is also written to the active page cache so the row
-  // and the details dialog converge on that exact snapshot object; a
-  // different server object arriving afterwards clears the estimate (see the
-  // effect above).
+  // Every local success is also written to the active page cache, so the row
+  // and the details dialog converge on the same snapshot without a local
+  // state copy that a stale refetch could clear.
   const localSnapshot =
     latest?.source.id === props.account.id &&
     latest.request.isCurrent() &&

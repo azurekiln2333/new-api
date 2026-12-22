@@ -462,7 +462,7 @@ test('unified accounts table merges local and multiple CPA sources without tabs 
   ])
   expect(post.mock.calls[0]?.[1]).toEqual({
     ids: [],
-    items: [{ source_id: 1, auth_index: 'synthetic-claude-index' }],
+    cpa: [{ source_id: 1, auth_index: 'synthetic-claude-index' }],
   })
 })
 
@@ -2249,8 +2249,8 @@ test('row and details usage refreshes stay in sync in both directions', async ()
     )
   ).toBe(true)
   expect(post.mock.calls.map(([, body]) => body)).toEqual([
-    { ids: [localAccount.id], items: [] },
-    { ids: [localAccount.id], items: [] },
+    { ids: [localAccount.id] },
+    { ids: [localAccount.id] },
   ])
   // The CPA credential never receives the local refresh.
   const cpaRow = await screen.findByRole('row', {
