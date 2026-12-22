@@ -258,7 +258,7 @@ func (transport *nodeEgressArtifactTransport) RoundTrip(req *http.Request) (*htt
 		control := nodeEgressArtifactRequest{Version: NodeEgressProtocolVersion, Action: "relay-artifact", Source: sourceName,
 			SourceStartedAt: common.StartTime, Target: target.instance.NodeName, StartedAt: target.instance.StartedAt,
 			Origin: target.origin, Timestamp: now, Nonce: rand.Text(), Hop: 1, ChannelID: transport.request.ChannelID,
-			Revision: decision.revision, ChannelRevision: decision.channelRevision,
+			Revision: decision.revision, ChannelRevision: decision.channelRevision, PolicyDigest: decision.digest,
 			TaskIdentity: transport.request.TaskIdentity, Method: req.Method, URL: req.URL.String(), Host: req.Host,
 			Headers: headers}
 		control.MAC = control.signatureWithMode(target.domainMode)
@@ -410,6 +410,7 @@ func nodeEgressFollowArtifactRedirects(ctx context.Context, factory func(dto.Cha
 			}
 		}
 		client := factory(settings, current)
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		response, err := client.Do(upstream)
 		client.CloseIdleConnections()
 		if err != nil || response.StatusCode != http.StatusMovedPermanently && response.StatusCode != http.StatusFound &&
