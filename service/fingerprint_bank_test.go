@@ -69,17 +69,24 @@ func newPublishedBankFixture(t *testing.T, builtAt string, modelIDs []string) *p
 		parts:     map[string][]byte{names[0]: compressed[:mid], names[1]: compressed[mid:]},
 		partNames: names,
 	}
-	fixture.bundle = bundleJSONFor(t, builtAt, fixture.parts, names, decoded)
+	fixture.bundle = bundleJSONFor(t, builtAt, fixture.parts, names, decoded, modelIDs)
 	return fixture
 }
 
-func bundleJSONFor(t *testing.T, builtAt string, parts map[string][]byte, names []string, detector []byte) []byte {
+func bundleJSONFor(t *testing.T, builtAt string, parts map[string][]byte, names []string, detector []byte, modelIDs []string) []byte {
 	t.Helper()
 	vendored, err := os.ReadFile(filepath.Join("..", "pkg", "lmfp", "data", "unified_bank.json"))
 	require.NoError(t, err)
 	var bundle map[string]any
 	require.NoError(t, json.Unmarshal(vendored, &bundle))
 	bundle["built_at"] = builtAt
+	if modelIDs != nil {
+		models := bundle["models"].([]any)
+		require.Len(t, modelIDs, len(models))
+		for i, id := range modelIDs {
+			models[i].(map[string]any)["id"] = id
+		}
+	}
 	bytesTotal := 0
 	for _, name := range names {
 		bytesTotal += len(parts[name])
@@ -132,7 +139,7 @@ func useFingerprintBankTestDB(t *testing.T) {
 func resetFingerprintBankState() {
 	fingerprintBankState.mu.Lock()
 	fingerprintBankState.detector = nil
-	fingerprintBankState.status = fingerprintBankStatus{}
+	fingerprintBankState.status = FingerprintBankStatus{}
 	fingerprintBankState.loadedSelection = ""
 	fingerprintBankState.mu.Unlock()
 }
@@ -283,7 +290,7 @@ func TestFingerprintBankUpdateKeepsCurrentOnLoadFailure(t *testing.T) {
 	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
 	// Valid digest, but the detector header declares another build: the SDK
 	// refuses it, so the adoption must fail before anything is persisted.
-	broken := bundleJSONFor(t, "2026-12-25T00:00:00Z", latest.parts, latest.partNames, latest.detector)
+	broken := bundleJSONFor(t, "2026-12-25T00:00:00Z", latest.parts, latest.partNames, latest.detector, nil)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "bundle.json") {
 			_, _ = w.Write(broken)
@@ -320,8 +327,11 @@ func TestFingerprintBankSyncsAcrossInstances(t *testing.T) {
 
 	// Instance B starts from its own in-memory state and applies the sync task.
 	resetFingerprintBankState()
-	require.NoError(t, model.LoadOptionsFromDatabase())
+	previousOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() { common.OptionMap = previousOptions })
 	require.Equal(t, "builtin", currentFingerprintBankStatus().Source)
+	require.NoError(t, model.LoadOptionsFromDatabase())
 	require.True(t, syncNodeTopics(context.Background()))
 	assert.Equal(t, latest.builtAt, currentFingerprintBankStatus().BuiltAt)
 	assert.Equal(t, "official", currentFingerprintBankStatus().Source)
@@ -367,7 +377,7 @@ func TestFingerprintBankDirectoryOverrideStaysFirst(t *testing.T) {
 	assert.Equal(t, "directory", detector.Source())
 	status := currentFingerprintBankStatus()
 	assert.Equal(t, "directory", status.Source)
-	assert.True(t, status.DirectoryOverride)
+	assert.True(t, status.DirectoryOver)
 	assert.NotEmpty(t, status.DisabledReason)
 	_, err = fingerprintBankUpdate(context.Background(), testFetcher(server.URL+"/data/"), 7)
 	require.Error(t, err)

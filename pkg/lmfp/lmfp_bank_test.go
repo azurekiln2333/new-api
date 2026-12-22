@@ -49,8 +49,8 @@ func bundleForDetector(t *testing.T, builtAt string, detector []byte) []byte {
 	files := bundle["files"].(map[string]any)
 	det := files[detectorFile].(map[string]any)
 	det["sha256"] = sha256Hex(detector)
-	delete(det, "parts")
-	delete(det, "bytes")
+	det["parts"] = []string{"shared_detector.bin.0.zst"}
+	det["bytes"] = len(detector)
 	encoded, err := json.Marshal(bundle)
 	require.NoError(t, err)
 	return encoded

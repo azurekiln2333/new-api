@@ -189,6 +189,26 @@ func ReadFingerprintBankByDigest(ctx context.Context, digest string) (*Fingerpri
 	return &bank, content, nil
 }
 
+// ReadFingerprintBankBySelection resolves the stored bank an option selection
+// names, returning the row and its verified detector bytes.
+func ReadFingerprintBankBySelection(ctx context.Context, selection string) (*FingerprintBank, []byte, error) {
+	id, err := strconv.ParseInt(strings.TrimSpace(selection), 10, 64)
+	if err != nil || id <= 0 {
+		return nil, nil, ErrFingerprintBankNotFound
+	}
+	return ReadFingerprintBank(ctx, id)
+}
+
+// ListFingerprintBanks returns the most recent stored releases for re-adoption.
+func ListFingerprintBanks(ctx context.Context, limit int) ([]FingerprintBank, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	banks := []FingerprintBank{}
+	err := DB.WithContext(ctx).Order("id desc").Limit(limit).Find(&banks).Error
+	return banks, err
+}
+
 // fingerprintBankDetector joins the chunks in order and re-verifies the digest.
 // A damaged or missing chunk fails closed instead of feeding the SDK partial
 // data.
@@ -201,6 +221,9 @@ func fingerprintBankDetector(ctx context.Context, bank *FingerprintBank) ([]byte
 	for index, chunk := range chunks {
 		if chunk.Seq != index {
 			return nil, errors.New("the stored fingerprint detector has a missing chunk")
+		}
+		if int64(len(chunk.Payload)) > fingerprintBankChunkSize {
+			return nil, errors.New("the stored fingerprint detector has a damaged chunk")
 		}
 		content = append(content, chunk.Payload...)
 	}
@@ -250,7 +273,7 @@ func SetFingerprintBankSelection(ctx context.Context, value string) error {
 			return ErrFingerprintBankNotFound
 		}
 	}
-	return DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+	if err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		option := Option{Key: FingerprintBankActiveOptionKey, Value: value}
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "key"}},
@@ -262,7 +285,18 @@ func SetFingerprintBankSelection(ctx context.Context, value string) error {
 			return err
 		}
 		return bumpSyncTopic(tx, SyncTopicFingerprintBank)
-	})
+	}); err != nil {
+		return err
+	}
+	// Publish the committed selection, so this instance reads the same value the
+	// database now holds instead of waiting for its next full option reload.
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	common.OptionMap[FingerprintBankActiveOptionKey] = value
+	common.OptionMapRWMutex.Unlock()
+	return nil
 }
 
 func fingerprintDigest(content []byte) string {

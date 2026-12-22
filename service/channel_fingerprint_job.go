@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +26,14 @@ func loadFingerprintDetector(ctx context.Context) (*lmfp.Detector, error) {
 		Dir:            common.GetEnvOrDefaultString("FINGERPRINT_DATA_DIR", ""),
 		BankSHA256:     common.GetEnvOrDefaultString("FINGERPRINT_BANK_SHA256", ""),
 		DetectorSHA256: common.GetEnvOrDefaultString("FINGERPRINT_DETECTOR_SHA256", ""),
+	}
+	// An operator-pinned directory keeps absolute priority over a stored bank.
+	if strings.TrimSpace(options.Dir) == "" {
+		if detector, status := loadFingerprintBankDetector(ctx); detector != nil {
+			return detector, nil
+		} else if status.LastError != "" {
+			common.SysError(common.LogText("the stored fingerprint bank could not be loaded, using the built-in bank: %s", status.LastError))
+		}
 	}
 	cache := &fingerprintDetectorCache
 	cache.mu.Lock()

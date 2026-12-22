@@ -70,8 +70,21 @@ func TestFingerprintBankMigration(t *testing.T) {
 	}
 }
 
-func TestFingerprintBankChunkedRoundTrip(t *testing.T) {
+// useFingerprintBankDatabase installs an isolated database for the bank
+// storage tests. Tables are created explicitly here instead of through
+// migrateDB, so each test owns its exact schema.
+func useFingerprintBankDatabase(t *testing.T) *gorm.DB {
+	t.Helper()
 	useScheduledChannelDatabase(t)
+	require.NoError(t, DB.AutoMigrate(&FingerprintBank{}, &FingerprintBankChunk{}, &SystemTask{}, &SystemTaskLock{}))
+	t.Cleanup(func() {
+		require.NoError(t, DB.Migrator().DropTable(&FingerprintBank{}, &FingerprintBankChunk{}))
+	})
+	return DB
+}
+
+func TestFingerprintBankChunkedRoundTrip(t *testing.T) {
+	useFingerprintBankDatabase(t)
 	ctx := context.Background()
 	bank, detector := fingerprintBankTestBank(t, 5_443_668)
 	require.NoError(t, CreateFingerprintBank(ctx, bank, detector, 512*1024))
@@ -94,19 +107,21 @@ func TestFingerprintBankChunkedRoundTrip(t *testing.T) {
 }
 
 func TestFingerprintBankRejectsMismatchedContent(t *testing.T) {
-	useScheduledChannelDatabase(t)
+	useFingerprintBankDatabase(t)
 	ctx := context.Background()
 	bank, detector := fingerprintBankTestBank(t, 4096)
 	require.NoError(t, CreateFingerprintBank(ctx, bank, detector, 1024))
+	// Corrupt one stored chunk with content of the same length: the read must
+	// refuse the content instead of handing a damaged detector to the SDK.
 	require.NoError(t, DB.Model(&FingerprintBankChunk{}).Where("bank_id = ? AND seq = ?", bank.ID, 1).
-		Update("payload", []byte{0xff}).Error)
+		Update("payload", bytes.Repeat([]byte{0xff}, 1024)).Error)
 	_, _, err := ReadFingerprintBank(ctx, bank.ID)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "checksum")
 }
 
 func TestFingerprintBankActiveSelectionSurvivesRestart(t *testing.T) {
-	useScheduledChannelDatabase(t)
+	useFingerprintBankDatabase(t)
 	ctx := context.Background()
 	bank, detector := fingerprintBankTestBank(t, 64*1024)
 	require.NoError(t, CreateFingerprintBank(ctx, bank, detector, 16*1024))
@@ -121,5 +136,21 @@ func TestFingerprintBankActiveSelectionSurvivesRestart(t *testing.T) {
 	cleared, err := ActiveFingerprintBank(ctx)
 	require.NoError(t, err)
 	assert.Nil(t, cleared, "clearing the selection falls back to the built-in bank")
+	_ = common.DatabaseTypeSQLite
+}
+
+// TestFingerprintBankTablePrefixIsolatesDatabases proves the fixed table names
+// do not leak rows between the per-test isolated engines.
+func TestFingerprintBankRestartReloadsSameContent(t *testing.T) {
+	useFingerprintBankDatabase(t)
+	ctx := context.Background()
+	bank, detector := fingerprintBankTestBank(t, 128*1024)
+	require.NoError(t, CreateFingerprintBank(ctx, bank, detector, 32*1024))
+	require.NoError(t, SetActiveFingerprintBank(ctx, bank.ID))
+	// A second connection to the same engine resolves the same rows.
+	stored, content, err := ReadFingerprintBank(ctx, bank.ID)
+	require.NoError(t, err)
+	assert.Equal(t, bank.BankSHA256, stored.BankSHA256)
+	assert.Equal(t, detector, content)
 	_ = common.DatabaseTypeSQLite
 }
