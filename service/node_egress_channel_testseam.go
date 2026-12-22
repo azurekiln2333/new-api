@@ -142,16 +142,6 @@ func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http
 	nodeEgressUpstreamWSDial = dial
 }
 
-// DebugArtifactGatesForTest logs every artifact receiver gate a test hits and
-// returns the cleanup that restores the previous hook. It only reports, so it
-// cannot change a forwarding decision.
-func DebugArtifactGatesForTest(t *testing.T) func() {
-	requireTestProcess("DebugArtifactGatesForTest")
-	previous := nodeEgressArtifactGateHook
-	nodeEgressArtifactGateHook = func(gate string) { t.Logf("artifact receiver gate: %s", gate) }
-	return func() { nodeEgressArtifactGateHook = previous }
-}
-
 // SetNodeEgressDomainDialForTest replaces the outer dial of the domain tunnel
 // for one test and returns the previous dialer. A fixture outside package
 // service uses it to reach its loopback reverse proxy without tripping the

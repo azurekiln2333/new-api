@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/internal/egresstest"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -72,7 +71,6 @@ func TestProxyTaskMediaLeavesFromBoundNode(t *testing.T) {
 	const artifactURL = "https://cdn.example/artifacts/video.mp4"
 	fixture, task := newEgressTaskFixture(t, "https://api.openai.com")
 	allowPublicTaskMediaTest(t)
-	t.Cleanup(service.DebugArtifactGatesForTest(t))
 	var seenRange, seenAuthorization string
 	// The receiver resolves the task's own stored URL, so the fixture row must
 	// hold the same CDN address the client asks for.
@@ -110,7 +108,6 @@ func TestTaskArtifactContentReadsBoundChannelBaseURLCredentialed(t *testing.T) {
 	const baseURL = "https://media.example"
 	fixture, task := newEgressTaskFixture(t, baseURL)
 	allowPublicTaskMediaTest(t)
-	t.Cleanup(service.DebugArtifactGatesForTest(t))
 	var seenAPIKey, seenRange, seenHost string
 	fixture.ServeUpstream = func(request *http.Request) (*http.Response, bool) {
 		seenAPIKey = request.Header.Get("X-API-Key")
@@ -155,7 +152,6 @@ func TestTaskArtifactContentFollowsOneRedirectOnBoundNode(t *testing.T) {
 	const finalURL = "https://files.example/objects/video.mp4"
 	fixture, task := newEgressTaskFixture(t, "https://api.openai.com")
 	allowPublicTaskMediaTest(t)
-	t.Cleanup(service.DebugArtifactGatesForTest(t))
 	task.PrivateData.ResultURL = artifactURL
 	require.NoError(t, model.DB.Save(task).Error)
 	var hops []string
