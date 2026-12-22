@@ -1296,11 +1296,17 @@ function AccountsTableContent() {
           )
           if (!owner.isCurrent()) return
           if (result.updated !== submission.metadata.items.length) {
-            failures.push({
-              rowId: '',
-              name: t('Account metadata'),
-              message: t('Failed to update account metadata'),
-            })
+            // The endpoint only reports how many items it wrote, not which
+            // ones failed, so the dialog names the gap and keeps every
+            // selected row instead of claiming success.
+            const missing = submission.metadata.items.length - result.updated
+            for (let index = 0; index < missing; index += 1) {
+              failures.push({
+                rowId: '',
+                name: t('Account metadata'),
+                message: t('Failed to update account metadata'),
+              })
+            }
           }
         } catch (error) {
           const message =
@@ -1360,11 +1366,20 @@ function AccountsTableContent() {
       // must never wait for, or swallow, the per-item reasons.
       if (failures.length > 0) {
         setBatchFailures(failures)
+        // A metadata count gap has no failing row id; keep the whole
+        // selection so the operator can inspect and retry.
+        const metadataPartialFailure = failures.some(
+          (entry) => entry.rowId === '' && entry.name === t('Account metadata')
+        )
         const failedIds = new Set(
           failures.map((entry) => entry.rowId).filter(Boolean)
         )
         table.setRowSelection(
-          Object.fromEntries([...failedIds].map((id) => [id, true]))
+          metadataPartialFailure
+            ? Object.fromEntries(
+                (batchEdit?.targets ?? []).map((target) => [target.rowId, true])
+              )
+            : Object.fromEntries([...failedIds].map((id) => [id, true]))
         )
       } else {
         setBatchEdit(null)
