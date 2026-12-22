@@ -202,7 +202,7 @@ for (const width of [1440, 375]) {
     }
   })
 
-  test(`egress domain ${width}: bare domain saved and rejected input blocked`, async ({
+  test(`egress domain ${width}: inline edit saves without a step-up and rejects a scheme`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 1000 })
@@ -214,46 +214,79 @@ for (const width of [1440, 375]) {
     )
     const endpoint = endpoints.data?.items?.[0]
     test.skip(!endpoint, 'no cluster_node endpoint registered')
-    const endpointId = Number(endpoint!.id)
 
     try {
       await page.goto('/proxies')
       await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
-      const row = page.getByRole('row').filter({ hasText: endpoint!.source_key })
-      await expect(row.first()).toBeVisible()
-      await page
-        .getByRole('button', {
-          name: `Edit domain ${endpoint!.source_key}`,
-          exact: true,
-        })
-        .click()
-      const dialog = page.getByRole('dialog', { name: /^Edit domain/ })
-      const input = dialog.getByLabel('Domain', { exact: true })
-      await expect(input).toBeVisible()
+      const row = page
+        .getByRole('row')
+        .filter({ hasText: endpoint!.source_key })
+        .first()
+      await expect(row).toBeVisible()
+
+      // Inline editing: the domain cell opens an input in place; no dialog.
+      const openCell = async () => {
+        await row
+          .getByRole('button', {
+            name: `Edit domain ${endpoint!.source_key}`,
+            exact: true,
+          })
+          .or(row.getByRole('button', { name: 'Set domain', exact: true }))
+          .first()
+          .click()
+        const input = row.getByLabel('Domain', { exact: true })
+        await expect(input).toBeVisible()
+        return input
+      }
+      let input = await openCell()
       await input.fill('https://invalid.example/path')
-      await dialog.getByRole('button', { name: 'Save domain', exact: true }).click()
-      await expect(dialog.getByRole('alert')).toContainText(
+      await input.press('Enter')
+      await expect(row.getByRole('alert')).toContainText(
         'Enter a domain without a protocol or path'
       )
+      expect(
+        page.getByRole('dialog', { name: 'Security verification' })
+      ).toHaveCount(0)
+
       const domain = `node-${randomUUID().slice(0, 8)}.example.invalid`
       await input.fill(domain)
-      const saveProof = watchVerifyRequest(page)
+      // The save is authorized by the root browser session alone: watch for
+      // the PUT but assert that no verification request or dialog appears.
+      const verificationRequests: string[] = []
+      const onRequest = (request: Request): void => {
+        if (new URL(request.url()).pathname === '/api/verify') {
+          verificationRequests.push(request.url())
+        }
+      }
+      page.on('request', onRequest)
       const saveResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname ===
             `/api/proxy/egress/endpoints/${endpoint!.id}/domain` &&
           response.request().method() === 'PUT'
       )
-      await dialog.getByRole('button', { name: 'Save domain', exact: true }).click()
-      await verifyProxyAction(page, saveProof, 'egress_endpoint_domain', true)
+      await input.press('Enter')
       expect((await saveResponse).ok()).toBe(true)
-      await expect(dialog).toHaveCount(0)
+      page.off('request', onRequest)
+      expect(verificationRequests).toHaveLength(0)
+      await expect(
+        page.getByRole('dialog', { name: 'Security verification' })
+      ).toHaveCount(0)
+      await expect(
+        row.getByRole('button', {
+          name: `Edit domain ${endpoint!.source_key}`,
+          exact: true,
+        })
+      ).toContainText(domain)
+
       const updated = await apiRequest<{ items: EgressEndpointView[] }>(
         page,
         '/api/proxy/egress/endpoints',
         { params: { p: 1, page_size: 100, kind: 'cluster_node' } }
       )
-      const saved = updated.data?.items?.find((item) => item.id === endpoint!.id)
+      const saved = updated.data?.items?.find(
+        (item) => item.id === endpoint!.id
+      )
       expect(saved?.relay_url).toBe(`https://${domain}`)
       const cluster = await apiRequest<ProxyClusterView>(
         page,
@@ -263,19 +296,93 @@ for (const width of [1440, 375]) {
         (item) => item.name === endpoint!.source_key
       )
       expect(savedNode?.domain).toBe(domain)
+
+      // Clearing the domain is a valid edit and also needs no step-up.
+      input = await openCell()
+      await input.fill('')
+      const clearResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+            `/api/proxy/egress/endpoints/${endpoint!.id}/domain` &&
+          response.request().method() === 'PUT'
+      )
+      await input.press('Enter')
+      expect((await clearResponse).ok()).toBe(true)
+      const cleared = await apiRequest<{ items: EgressEndpointView[] }>(
+        page,
+        '/api/proxy/egress/endpoints',
+        { params: { p: 1, page_size: 100, kind: 'cluster_node' } }
+      )
+      expect(
+        cleared.data?.items?.find((item) => item.id === endpoint!.id)?.relay_url
+      ).toBe('')
     } finally {
-      const proof = await securityProof(page, 'egress_endpoint_domain', [
-        endpointId,
-      ])
       await apiRequest(
         page,
         `/api/proxy/egress/endpoints/${endpoint!.id}/domain`,
-        {
-          method: 'PUT',
-          headers: { 'X-Security-Proof': proof },
-          data: { domain: '' },
-        }
+        { method: 'PUT', data: { domain: '' } }
       )
     }
   })
 }
+
+test('egress tab: hidden failures remembered, auto refresh, narrow viewport stays in card', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 })
+  await loginAsRoot(page)
+  await page.goto('/proxies')
+  await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+
+  // 1) The default is the online filter, which hides failed nodes.
+  const filter = page.locator('[data-slot="toggle-group"]').first()
+  await expect(filter).toBeVisible()
+  await expect(filter.getByRole('button', { name: /^All/ })).toBeVisible()
+  await expect(
+    page.getByRole('textbox', { name: 'Search egress nodes' })
+  ).toBeVisible()
+
+  // 2) The choice survives a reload through localStorage.
+  await filter.getByRole('button', { name: /^All/ }).click()
+  await expect(
+    page
+      .locator('[data-slot="toggle-group"]')
+      .first()
+      .getByRole('button', { name: /^All/ })
+  ).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+  await expect(
+    page
+      .locator('[data-slot="toggle-group"]')
+      .first()
+      .getByRole('button', { name: /^All/ })
+  ).toHaveAttribute('aria-pressed', 'true')
+  await expect(
+    page
+      .getByLabel('Filter egress nodes by status')
+      .getByRole('button', { name: /^Online/ })
+  ).toHaveAttribute('aria-pressed', 'false')
+
+  // 3) Visibility polling refetches the catalog in place every 10 seconds.
+  const catalogRequests: string[] = []
+  page.on('request', (request: Request) => {
+    if (new URL(request.url()).pathname === '/api/proxy/egress/endpoints') {
+      catalogRequests.push(request.url())
+    }
+  })
+  const before = catalogRequests.length
+  await expect
+    .poll(() => catalogRequests.length, { timeout: 25_000 })
+    .toBeGreaterThan(before)
+
+  // 4) The 390px viewport never scrolls the page sideways: the wide table
+  // scrolls inside its own card instead.
+  const overflow = await page.evaluate(() => ({
+    doc: document.documentElement.scrollWidth,
+    view: document.documentElement.clientWidth,
+    body: document.body.scrollWidth,
+  }))
+  expect(overflow.doc).toBeLessThanOrEqual(overflow.view)
+  expect(overflow.body).toBeLessThanOrEqual(overflow.view)
+})
