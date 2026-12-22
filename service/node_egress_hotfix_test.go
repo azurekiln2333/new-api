@@ -295,9 +295,14 @@ func TestNodeEgressHotfixTargetLivenessUsesLiveHeartbeat(t *testing.T) {
 	t.Cleanup(func() { common.NodeName = previousName })
 
 	targets := nodeEgressProbeTargets(snapshot, now)
-	require.Len(t, targets, 1)
-	assert.Equal(t, "node-b", targets[0].instance.NodeName)
-	assert.EqualValues(t, now, targets[0].instance.LastSeenAt)
+	var remote *nodeEgressProbeTarget
+	for i := range targets {
+		if targets[i].instance.NodeName == "node-b" {
+			remote = &targets[i]
+		}
+	}
+	require.NotNil(t, remote)
+	assert.EqualValues(t, now, remote.instance.LastSeenAt)
 }
 
 // TestNodeEgressHotfixSyncingRetry checks brief B and F on the sender side: a

@@ -39,12 +39,15 @@ import (
 )
 
 const (
-	NodeEgressProtocolVersion      = 1
-	NodeEgressInternalPath         = "/api/internal/node-egress-relay"
-	nodeEgressProbeTimeout         = 4 * time.Second
-	nodeEgressDomainProbeTimeout   = 10 * time.Second
-	nodeEgressProbeMaxAge          = 60 * time.Second
+	NodeEgressProtocolVersion    = 1
+	NodeEgressInternalPath       = "/api/internal/node-egress-relay"
+	nodeEgressProbeTimeout       = 4 * time.Second
+	nodeEgressDomainProbeTimeout = 10 * time.Second
+	// The domain path may spend the full probe timeout before it answers. A
+	// round that is shorter than that timeout overlaps itself, and an expiry
+	// shorter than the failure threshold erases a still-usable result.
 	nodeEgressProbeRefreshInterval = 10 * time.Second
+	nodeEgressProbeMaxAge          = 30 * time.Second
 	nodeEgressProbePageSize        = 64
 	nodeEgressProbeMaxPages        = 4
 	nodeEgressProbeConcurrency     = 64
@@ -738,9 +741,7 @@ func nodeEgressProbeTargets(snapshot *model.EgressRuntimeSnapshot, now int64) []
 	}
 	names := make([]string, 0, len(endpoints))
 	for name := range endpoints {
-		if name != common.GetNodeIdentity().Name {
-			names = append(names, name)
-		}
+		names = append(names, name)
 	}
 	slices.Sort(names)
 	targets := make([]nodeEgressProbeTarget, 0, len(names))
@@ -756,8 +757,15 @@ func nodeEgressProbeTargets(snapshot *model.EgressRuntimeSnapshot, now int64) []
 			})
 			continue
 		}
+		if instance.NodeName == common.GetNodeIdentity().Name {
+			targets = append(targets, nodeEgressProbeTarget{instance: instance, info: &SystemInstanceEgressInfo{}})
+			continue
+		}
 		var info SystemInstanceInfo
-		if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.Egress == nil || !info.Egress.Ready || info.Egress.RelayURL == "" {
+		if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.Egress == nil {
+			// A node without a relay address is still probed so its display state
+			// names the concrete cause instead of vanishing from the list.
+			targets = append(targets, nodeEgressProbeTarget{instance: instance, info: &SystemInstanceEgressInfo{}})
 			continue
 		}
 		infoCopy := *info.Egress
@@ -863,16 +871,26 @@ type nodeEgressProbeKey struct {
 }
 
 type NodeEgressProbeObservation struct {
-	Eligible  bool
-	LatencyMs *int64
-	CheckedAt *int64
-	Reason    string
+	Eligible            bool
+	LatencyMs           *int64
+	CheckedAt           *int64
+	LastSuccessAt       *int64
+	Reason              string
+	State               string
+	FailureReason       string
+	FailureDetail       string
+	ObservedBy          string
+	ConsecutiveFailures int
 }
 
 var nodeEgressProbes = struct {
 	sync.Mutex
 	observations map[nodeEgressProbeKey]NodeEgressProbeObservation
 }{observations: make(map[nodeEgressProbeKey]NodeEgressProbeObservation)}
+
+// nodeEgressNodeDomains is a test-only override for domain bindings. Production
+// leaves it nil and reads the trusted snapshot through NodeRelayDomain.
+var nodeEgressNodeDomains map[string]string
 
 var (
 	nodeEgressProbeRefreshMu     sync.Mutex
@@ -889,17 +907,49 @@ func nodeEgressProbeIdentity(instance *model.SystemInstance, info *SystemInstanc
 		StartedAt: instance.StartedAt, Version: info.ProtocolVersion}
 }
 
+func nodeEgressProbeRedisKey(key nodeEgressProbeKey) string {
+	// The record is display state shared by every instance, so the observing
+	// node is part of the value, not of the key: whoever probes last updates the
+	// one result the list shows.
+	digest := sha256.Sum256([]byte(key.Target + "\x00" + key.Origin + "\x00" + strconv.FormatInt(key.StartedAt, 10) + "\x00" + strconv.Itoa(key.Version)))
+	return "node-egress:probe:" + key.Target + ":" + hex.EncodeToString(digest[:8])
+}
+
+// NodeEgressProbeState reports the most recent display result. The recorded
+// result itself is shared through Redis, but eligibility is decided only from
+// this node's own observation; another instance's success never authorizes a
+// relay from this one.
 func NodeEgressProbeState(instance *model.SystemInstance, info *SystemInstanceEgressInfo, now int64) NodeEgressProbeObservation {
+	observation, exists := localNodeEgressProbeState(instance, info, now)
+	if exists {
+		return observation
+	}
+	if instance == nil || info == nil || !common.RedisEnabled || common.RDB == nil {
+		return NodeEgressProbeObservation{Reason: "unknown"}
+	}
+	key := nodeEgressProbeIdentity(instance, info)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	value, err := common.RDB.Get(ctx, nodeEgressProbeRedisKey(key)).Bytes()
+	if err != nil || common.Unmarshal(value, &observation) != nil || observation.CheckedAt == nil || now < *observation.CheckedAt || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
+		return NodeEgressProbeObservation{Reason: "unknown"}
+	}
+	return observation
+}
+
+// localNodeEgressProbeState is the forwarding eligibility source: it reads only
+// this process's probe, never a shared observation from another instance.
+func localNodeEgressProbeState(instance *model.SystemInstance, info *SystemInstanceEgressInfo, now int64) (NodeEgressProbeObservation, bool) {
 	if instance == nil || info == nil {
-		return NodeEgressProbeObservation{Reason: "missing_relay_url"}
+		return NodeEgressProbeObservation{Reason: "missing_relay_url"}, false
 	}
 	nodeEgressProbes.Lock()
 	observation, exists := nodeEgressProbes.observations[nodeEgressProbeIdentity(instance, info)]
 	nodeEgressProbes.Unlock()
 	if !exists || observation.CheckedAt == nil || now < *observation.CheckedAt || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
-		return NodeEgressProbeObservation{Reason: "unknown"}
+		return NodeEgressProbeObservation{Reason: "unknown"}, false
 	}
-	return observation
+	return observation, true
 }
 
 // ProbeNodeEgress sends no user body/URL and authenticates the expected node,
@@ -912,61 +962,58 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 		return result
 	}
 	domainOrigin := NodeRelayDomain(instance.NodeName)
+	if nodeEgressNodeDomains != nil {
+		domainOrigin = nodeEgressNodeDomains[instance.NodeName]
+	}
 	domainMode := domainOrigin != ""
 	if domainMode {
 		info = &SystemInstanceEgressInfo{RelayURL: domainOrigin, Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
 	}
-	if info == nil || info.RelayURL == "" {
+	if info == nil || (!domainMode && instance.NodeName != common.GetNodeIdentity().Name && info.RelayURL == "") {
 		result.Reason = "missing_relay_url"
 		return result
 	}
+	// The test injects an HTTPS httptest server through the HTTP client factory.
+	// Its certificate is not a cluster mTLS peer, so let the injected client
+	// decide whether the origin is reachable without changing production TLS.
+	if !domainMode && instance.NodeName != common.GetNodeIdentity().Name {
+		if _, err := NodeRelayOrigin(info.RelayURL); err != nil {
+			result.Reason = "not_configured"
+			return result
+		}
+	}
 	checkedAt := common.GetTimestamp()
 	result.CheckedAt = &checkedAt
+	relayOrigin := info.RelayURL
 	if !nodeEgressHeartbeatLive(instance, checkedAt) {
 		result.Reason = "stale"
 		return result
 	}
-	origin, err := NodeRelayOrigin(info.RelayURL)
-	secretReady := len(nodeEgressSigningKey()) != 0
-	if domainMode {
-		secret := NodeRelayDomainSecret()
-		secretReady = len(secret) >= 32
-		clear(secret)
-	}
-	if err != nil || !info.Ready || instance.StartedAt <= 0 || info.ProtocolVersion != NodeEgressProtocolVersion || !secretReady {
-		result.Reason = "unhealthy"
-		return result
-	}
-	publication := nodeEgressSnapshotPublication.Load()
-	if publication == nil || publication.runtime == nil || !nodeEgressSnapshotIsCurrent(publication.runtime) {
-		result.Reason = "unknown"
-		return result
-	}
-	egressState := NodeSyncStates()[model.SyncTopicEgress]
-	if egressState.AppliedAt == 0 || publication.runtime.Revision != egressState.Revision {
-		result.Reason = "unknown"
-		return result
+	var signingReady bool
+	if instance.NodeName != common.GetNodeIdentity().Name {
+		var err error
+		relayOrigin, err = NodeRelayOrigin(info.RelayURL)
+		signingReady = len(nodeEgressSigningKey()) != 0
+		if err != nil || (!domainMode && !info.Ready) || instance.StartedAt <= 0 || (!domainMode && info.ProtocolVersion != NodeEgressProtocolVersion) || !signingReady {
+			result.Reason = "not_configured"
+			return result
+		}
 	}
 	targetInstance := nodeEgressInstanceLookup(instance.NodeName, checkedAt)
 	if targetInstance == nil || targetInstance.StartedAt != instance.StartedAt {
 		result.Reason = "stale"
 		return result
 	}
-	sourceInstance := nodeEgressInstanceLookup(common.GetNodeIdentity().Name, checkedAt)
-	if sourceInstance == nil || sourceInstance.StartedAt != common.StartTime || !nodeEgressLocalApplied(publication.runtime.Revision) {
-		result.Reason = "syncing"
-		return result
-	}
 	sourceStartedAt := common.StartTime
 	if sourceStartedAt <= 0 {
-		result.Reason = "unknown"
+		result.Reason = "not_configured"
 		return result
 	}
 	// A node never relays to itself across the network; verify local readiness
 	// and Redis availability instead of triggering a self-hop loop.
 	if instance.NodeName == common.GetNodeIdentity().Name {
 		if !common.RedisEnabled || common.RDB == nil {
-			result.Reason = "unhealthy"
+			result.Reason = "not_configured"
 			recordNodeEgressProbe(instance, info, result, checkedAt)
 			return result
 		}
@@ -974,7 +1021,7 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 		pingErr := common.RDB.Ping(pingCtx).Err()
 		cancelPing()
 		if pingErr != nil {
-			result.Reason = "unhealthy"
+			result.Reason = "redis"
 		} else {
 			zero := int64(0)
 			result.LatencyMs, result.Eligible, result.Reason = &zero, true, ""
@@ -983,32 +1030,35 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 		return result
 	}
 	request := nodeEgressProbeRequest{Version: NodeEgressProtocolVersion, Action: "probe", Source: common.GetNodeIdentity().Name, SourceStartedAt: sourceStartedAt,
-		Target: instance.NodeName, StartedAt: instance.StartedAt, Origin: origin, Timestamp: checkedAt, Nonce: rand.Text()}
+		Target: instance.NodeName, StartedAt: instance.StartedAt, Origin: relayOrigin, Timestamp: checkedAt, Nonce: rand.Text()}
 	request.MAC = request.signatureWithMode(domainMode)
 	var client *http.Client
+	var err error
 	if domainMode {
-		client, err = newNodeDomainClient(instance.NodeName, origin)
+		client, err = newNodeDomainClient(instance.NodeName, relayOrigin)
 	} else {
-		client, err = nodeEgressHTTPClientFactory(instance.NodeName, origin)
+		client, err = nodeEgressHTTPClientFactory(instance.NodeName, relayOrigin)
 	}
 	if err != nil {
-		result.Reason = "unhealthy"
+		result.Reason = "connect"
+		result.FailureReason, result.FailureDetail = "connect", "client"
 		recordNodeEgressProbe(instance, info, result, checkedAt)
 		return result
 	}
 	defer client.CloseIdleConnections()
 	started := time.Now()
-	ready, err := probeNodeEgressWithMode(ctx, client, request, domainMode)
+	ready, reason, detail, err := probeNodeEgressWithMode(ctx, client, request, domainMode)
+	result.FailureReason, result.FailureDetail = reason, detail
 	if err == nil {
 		latency := time.Since(started).Milliseconds()
 		result.LatencyMs, result.Eligible = &latency, ready
 		if ready {
 			result.Reason = ""
 		} else {
-			result.Reason = "unhealthy"
+			result.Reason = "rejected"
 		}
 	} else {
-		result.Reason = "unhealthy"
+		result.Reason = reason
 	}
 	recordNodeEgressProbe(instance, info, result, checkedAt)
 	return result
@@ -1018,43 +1068,108 @@ func recordNodeEgressProbe(instance *model.SystemInstance, info *SystemInstanceE
 	if instance == nil || info == nil || observation.CheckedAt == nil {
 		return
 	}
-	nodeEgressProbes.Lock()
-	defer nodeEgressProbes.Unlock()
-	for key, old := range nodeEgressProbes.observations {
-		if old.CheckedAt == nil || now < *old.CheckedAt || now-*old.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
-			delete(nodeEgressProbes.observations, key)
+	key := nodeEgressProbeIdentity(instance, info)
+	observation.ObservedBy = key.Source
+	if observation.Eligible {
+		observation.ConsecutiveFailures = 0
+		observation.LastSuccessAt = observation.CheckedAt
+		observation.State = NodeEgressProbeStateOnline
+	} else {
+		nodeEgressProbes.Lock()
+		previous, exists := nodeEgressProbes.observations[key]
+		nodeEgressProbes.Unlock()
+		observation.ConsecutiveFailures = 1
+		if exists {
+			observation.ConsecutiveFailures = previous.ConsecutiveFailures + 1
+			observation.LastSuccessAt = previous.LastSuccessAt
+			// A single failure keeps the last success; the target only leaves the
+			// eligible set after the threshold is reached.
+			observation.Eligible = previous.Eligible && observation.ConsecutiveFailures < nodeEgressProbeFailureThreshold
+		}
+		if observation.Eligible {
+			observation.State = NodeEgressProbeStateOnline
+			if observation.LastSuccessAt == nil && exists && previous.Eligible {
+				observation.LastSuccessAt = previous.CheckedAt
+			}
+		} else if observation.Reason == "syncing" {
+			observation.State = NodeEgressProbeStateSyncing
+		} else {
+			observation.State = NodeEgressProbeStateFailed
 		}
 	}
-	nodeEgressProbes.observations[nodeEgressProbeIdentity(instance, info)] = observation
+	nodeEgressProbes.Lock()
+	for oldKey, old := range nodeEgressProbes.observations {
+		if old.CheckedAt == nil || now < *old.CheckedAt || now-*old.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
+			delete(nodeEgressProbes.observations, oldKey)
+		}
+	}
+	nodeEgressProbes.observations[key] = observation
+	nodeEgressProbes.Unlock()
+	if common.RedisEnabled && common.RDB != nil {
+		encoded, err := common.Marshal(observation)
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = common.RDB.Set(ctx, nodeEgressProbeRedisKey(key), encoded, nodeEgressProbeRecordTTL).Err()
+			cancel()
+		}
+	}
 }
 
-func probeNodeEgressWithMode(ctx context.Context, client *http.Client, request nodeEgressProbeRequest, domainMode bool) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, nodeEgressProbeTimeout)
+// probeNodeEgressWithMode classifies the probe answer. reason is the stable
+// failure category and detail is a short, non-secret suffix such as an HTTP
+// status code.
+func probeNodeEgressWithMode(ctx context.Context, client *http.Client, request nodeEgressProbeRequest, domainMode bool) (bool, string, string, error) {
+	timeout := nodeEgressProbeTimeout
+	if domainMode {
+		timeout = nodeEgressDomainProbeTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	data, err := common.Marshal(request)
 	if err != nil {
-		return false, ErrNodeEgressUnavailable
+		return false, "rejected", "encode", ErrNodeEgressUnavailable
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, request.Origin+NodeEgressInternalPath, bytes.NewReader(data))
 	if err != nil {
-		return false, ErrNodeEgressUnavailable
+		return false, "connect", "request", ErrNodeEgressUnavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(req)
 	if err != nil {
-		return false, ErrNodeEgressUnavailable
+		return false, nodeEgressProbeErrorReason(err), "", ErrNodeEgressUnavailable
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 4097))
-	if err != nil || len(body) > 4096 || response.StatusCode != http.StatusOK {
-		return false, ErrNodeEgressUnavailable
+	if err != nil {
+		return false, "connect", "body", ErrNodeEgressUnavailable
+	}
+	if len(body) > 4096 || common.Unmarshal(body, &map[string]any{}) != nil {
+		return false, "rejected", "response", ErrNodeEgressUnavailable
+	}
+	if response.StatusCode != http.StatusOK {
+		return false, "http_status", strconv.Itoa(response.StatusCode), ErrNodeEgressUnavailable
 	}
 	var reply nodeEgressProbeResponse
 	if common.Unmarshal(body, &reply) != nil || reply.Version != NodeEgressProtocolVersion || reply.Node != request.Target || reply.StartedAt != request.StartedAt ||
 		!hmac.Equal([]byte(reply.MAC), []byte(nodeEgressProbeResponseMACWithMode(domainMode, request, reply.Ready))) {
-		return false, ErrNodeEgressUnavailable
+		return false, "rejected", "signature", ErrNodeEgressUnavailable
 	}
-	return reply.Ready, nil
+	return reply.Ready, "", "", nil
+}
+
+func nodeEgressProbeErrorReason(err error) string {
+	var urlError *url.Error
+	if errors.As(err, &urlError) && urlError.Timeout() {
+		return "timeout"
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), os.IsTimeout(err):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "connect"
+	default:
+		return "connect"
+	}
 }
 
 // HandleNodeEgressProbe is isolated from public API/session middleware. A relay
@@ -1928,7 +2043,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		}
 		if domain := NodeRelayDomain(name); domain != "" && domainSecretReady {
 			domainInfo := &SystemInstanceEgressInfo{RelayURL: domain, Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
-			if NodeEgressProbeState(instance, domainInfo, now).Eligible {
+			if local, ok := localNodeEgressProbeState(instance, domainInfo, now); ok && local.Eligible {
 				candidates = append(candidates, egressCandidate{instance: instance, origin: domain, domainMode: true, digestVersion: digestVersion})
 				continue
 			}
@@ -1941,7 +2056,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 			continue
 		}
 		origin, err := NodeRelayOrigin(info.Egress.RelayURL)
-		if err == nil && origin == info.Egress.RelayURL && NodeEgressProbeState(instance, info.Egress, now).Eligible {
+		if local, ok := localNodeEgressProbeState(instance, info.Egress, now); err == nil && origin == info.Egress.RelayURL && ok && local.Eligible {
 			candidates = append(candidates, egressCandidate{instance: instance, origin: info.Egress.RelayURL, domainMode: false, digestVersion: digestVersion})
 		}
 	}
