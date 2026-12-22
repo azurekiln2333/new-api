@@ -268,7 +268,6 @@ func TestFingerprintBankUpdateFallsBackToMirror(t *testing.T) {
 
 func TestFingerprintBankUpdateRejectsOversizedResponses(t *testing.T) {
 	useFingerprintBankTestDB(t)
-	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "bundle.json") {
 			_, _ = w.Write(bytes.Repeat([]byte(" "), 2<<20))
