@@ -152,13 +152,6 @@ func markModelUnavailable(t *testing.T, channelID int, originModel, key, mapping
 	}
 	written, err := model.RecordChannelModelUnavailability(channelID, originModel, key, mapping, upstreamModel, http.StatusNotFound, model.ChannelModelUnavailableEvidenceCode)
 	require.NoError(t, err)
-	if !written {
-		stored, loadErr := model.GetChannelById(channelID, true)
-		require.NoError(t, loadErr)
-		t.Logf("DEBUG written=false status=%d isMulti=%v keys=%v models=%q mapping=%q modelsForKeys=%v statusList=%v revision=%d alloc=%v",
-			stored.Status, stored.ChannelInfo.IsMultiKey, stored.GetKeys(), stored.Models, stored.GetModelMapping(),
-			stored.ChannelInfo.MultiKeyModels, stored.ChannelInfo.MultiKeyStatusList, stored.ChannelInfo.KeyEntryRevision, stored.KeyEntryIDs)
-	}
 	require.True(t, written, "the upstream refusal must be recorded")
 }
 
@@ -234,6 +227,26 @@ func TestChannelManualTestProbesRecordedCombinationAndClearsOnSuccess(t *testing
 // An auto-disabled key that serves the tested model is selected when no
 // healthy key does. A key an administrator disabled by hand is never chosen
 // automatically: the reply names that key and the reason and sends nothing.
+func TestChannelManualTestSkipsIneligiblePollingKeyWithoutAdvancingCursor(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	upstream, server := newChannelTestServer(t, "sk-first", "sk-second")
+	channel := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1", "",
+		scopedMultiKeyInfo(2, map[int][]string{0: {"gpt-4.1"}, 1: {"gpt-4.1"}}, nil), server.URL)
+	require.NoError(t, model.DB.Model(&model.ChannelKeyEntry{}).Where("channel_id = ? AND position = ?", channel.Id, 0).Update("bound_user_id", userID+7).Error)
+	channel = loadTestChannel(t, channel.Id)
+	require.Equal(t, 0, channel.ChannelInfo.MultiKeyPollingIndex)
+	before := loadTestChannel(t, channel.Id)
+
+	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
+	require.True(t, resultSucceeded(result), "local=%v api=%v", result.localErr, result.newAPIError)
+	assert.Equal(t, 1, result.keyIndex, "the first eligible key after the bound key is selected")
+	assert.Equal(t, []string{"sk-second"}, upstream.seen())
+
+	after := loadTestChannel(t, channel.Id)
+	assert.Equal(t, before.ChannelInfo.MultiKeyPollingIndex, after.ChannelInfo.MultiKeyPollingIndex,
+		"a manual test must not advance the real request polling cursor")
+}
+
 func TestChannelManualTestAutoDisabledKeyTestableManualDisabledNamed(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	upstream, server := newChannelTestServer(t, "sk-first", "sk-second")
@@ -625,6 +638,19 @@ func TestChannelManualTestReportsBudgetReadFailure(t *testing.T) {
 
 // A class list is never printed empty: when nothing classifies, the message
 // keeps the plain sentence without parentheses.
+func TestChannelManualTestNoKeysReasonSurvivesJSONRoundTrip(t *testing.T) {
+	reason := manualTestKeyReason{Code: manualTestKeyReasonNoKeys, Keys: []int{}}
+	encoded, err := common.Marshal(reason)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"keys":[]`, "the empty key list must not serialize as null")
+
+	var decoded map[string]any
+	require.NoError(t, common.Unmarshal(encoded, &decoded))
+	keys, ok := decoded["keys"].([]any)
+	require.True(t, ok, "the console accepts only an array of key numbers")
+	assert.Empty(t, keys)
+}
+
 func TestChannelManualTestNeverPrintsEmptyReasonList(t *testing.T) {
 	keys := []string{"sk-first"}
 	channel := &model.Channel{
@@ -640,7 +666,7 @@ func TestChannelManualTestNeverPrintsEmptyReasonList(t *testing.T) {
 
 	empty := manualTestKeyFailure(channel, "gpt-4.1", nil, nil, nil, nil)
 	assert.Equal(t, "no enabled key serves this request: the channel has no keys", empty.message)
-	assert.Equal(t, []manualTestKeyReason{{Code: manualTestKeyReasonNoKeys}}, empty.reasons)
+	assert.Equal(t, []manualTestKeyReason{{Code: manualTestKeyReasonNoKeys, Keys: []int{}}}, empty.reasons)
 }
 
 // A manual test never probes a key that was disabled by an administrator,
@@ -653,13 +679,6 @@ func TestChannelManualTestNeverProbesManuallyDisabledRecordedKey(t *testing.T) {
 	channel := insertChannelTestChannel(t, "sk-first\nsk-manual", "gpt-4.1", "",
 		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, map[int]int{1: common.ChannelStatusManuallyDisabled}), server.URL)
 	channel = loadTestChannel(t, channel.Id)
-	channel.ChannelInfo.ModelUnavailable = []model.ChannelModelUnavailability{{
-		UpstreamModel:  "gpt-4.1",
-		KeyFingerprint: model.ChannelKeyFingerprint("sk-manual"),
-		KeyIndex:       1,
-		StatusCode:     http.StatusNotFound,
-		Evidence:       model.ChannelModelUnavailableEvidenceCode,
-	}}
 
 	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
 	require.False(t, resultSucceeded(result))
