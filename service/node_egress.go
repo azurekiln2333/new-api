@@ -922,21 +922,48 @@ func nodeEgressProbeRedisKey(key nodeEgressProbeKey) string {
 // NodeEgressProbeState reports the most recent display result. The recorded
 // result itself is shared through Redis, but eligibility is decided only from
 // this node's own observation; another instance's success never authorizes a
-// relay from this one.
+// relay from this one. An expired record is still returned with its timestamp so
+// the list shows when the node was last seen instead of an empty row.
 func NodeEgressProbeState(instance *model.SystemInstance, info *SystemInstanceEgressInfo, now int64) NodeEgressProbeObservation {
 	observation, exists := localNodeEgressProbeState(instance, info, now)
 	if exists {
 		return observation
 	}
-	if instance == nil || info == nil || !common.RedisEnabled || common.RDB == nil {
-		return NodeEgressProbeObservation{Reason: "unknown"}
+	observation = nodeEgressSharedProbeRecord(instance, info)
+	if observation.CheckedAt == nil {
+		return NodeEgressProbeObservation{Reason: "unknown", State: NodeEgressProbeStateUnknown}
 	}
-	key := nodeEgressProbeIdentity(instance, info)
+	return nodeEgressDisplayObservation(observation, now)
+}
+
+// nodeEgressSharedProbeRecord reads the shared record this process does not
+// have. It is display state only and never grants eligibility.
+func nodeEgressSharedProbeRecord(instance *model.SystemInstance, info *SystemInstanceEgressInfo) NodeEgressProbeObservation {
+	if instance == nil || info == nil || !common.RedisEnabled || common.RDB == nil {
+		return NodeEgressProbeObservation{}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	value, err := common.RDB.Get(ctx, nodeEgressProbeRedisKey(key)).Bytes()
-	if err != nil || common.Unmarshal(value, &observation) != nil || observation.CheckedAt == nil || now < *observation.CheckedAt || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
-		return NodeEgressProbeObservation{Reason: "unknown"}
+	value, err := common.RDB.Get(ctx, nodeEgressProbeRedisKey(nodeEgressProbeIdentity(instance, info))).Bytes()
+	if err != nil {
+		return NodeEgressProbeObservation{}
+	}
+	var observation NodeEgressProbeObservation
+	if common.Unmarshal(value, &observation) != nil {
+		return NodeEgressProbeObservation{}
+	}
+	return observation
+}
+
+// nodeEgressDisplayObservation keeps a record readable after it expired: the
+// timestamps and the last failure reason stay, but nothing can authorize a relay.
+func nodeEgressDisplayObservation(observation NodeEgressProbeObservation, now int64) NodeEgressProbeObservation {
+	observation.Eligible = false
+	if observation.CheckedAt == nil || now < *observation.CheckedAt || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
+		observation.State = NodeEgressProbeStateUnknown
+		if observation.Reason == "" {
+			observation.Reason = "stale"
+		}
 	}
 	return observation
 }
@@ -950,8 +977,13 @@ func localNodeEgressProbeState(instance *model.SystemInstance, info *SystemInsta
 	nodeEgressProbes.Lock()
 	observation, exists := nodeEgressProbes.observations[nodeEgressProbeIdentity(instance, info)]
 	nodeEgressProbes.Unlock()
-	if !exists || observation.CheckedAt == nil || now < *observation.CheckedAt || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
+	if !exists || observation.CheckedAt == nil {
 		return NodeEgressProbeObservation{Reason: "unknown"}, false
+	}
+	if now < *observation.CheckedAt || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
+		// The eligibility answer stays negative, but the record is still returned
+		// so the console can show its timestamps.
+		return nodeEgressDisplayObservation(observation, now), true
 	}
 	return observation, true
 }

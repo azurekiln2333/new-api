@@ -192,7 +192,7 @@ func TestNodeEgressProbeMemorySharedAcrossInstances(t *testing.T) {
 	common.NodeName = "probe-memory-observer-b"
 	t.Cleanup(func() { common.NodeName = previousName })
 	shared := NodeEgressProbeState(instance, info, now)
-	assert.True(t, shared.Eligible, "another instance must read the same recent result")
+	assert.True(t, shared.CheckedAt != nil && *shared.CheckedAt == now, "another instance must read the same recent result")
 	if shared.LatencyMs != nil {
 		assert.Equal(t, latency, *shared.LatencyMs)
 	}
@@ -240,6 +240,25 @@ func TestNodeEgressProbeMemoryFailureReasons(t *testing.T) {
 	assert.Equal(t, "timeout", reason, "a dial deadline is a timeout, not a generic failure")
 }
 
+// TestNodeEgressProbeMemoryKeepsExpiredRecordOnDisplay proves the list keeps
+// showing the last result and its time instead of an empty row, while an expired
+// record cannot authorize a relay.
+func TestNodeEgressProbeMemoryKeepsExpiredRecordOnDisplay(t *testing.T) {
+	probeMemoryResetObservations(t)
+	now := common.GetTimestamp()
+	instance := &model.SystemInstance{NodeName: "probe-memory-node", StartedAt: 1700000001, LastSeenAt: now}
+	info := &SystemInstanceEgressInfo{RelayURL: "https://probe-memory.invalid", Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
+	checkedAt := now - int64(nodeEgressProbeMaxAge/time.Second) - 1
+	recordNodeEgressProbe(instance, info, NodeEgressProbeObservation{Eligible: true, CheckedAt: &checkedAt}, checkedAt)
+
+	observation := NodeEgressProbeState(instance, info, now)
+	require.NotNil(t, observation.CheckedAt, "an expired result still shows when it was checked")
+	assert.Equal(t, checkedAt, *observation.CheckedAt)
+	assert.False(t, observation.Eligible)
+	assert.Equal(t, NodeEgressProbeStateUnknown, observation.State)
+}
+
+// TestNodeEgressProbeMemoryDomainTimeoutMatchesDomainPath proves a domain-mode
 // probe waits 10 seconds, so a slow public relay is not reported as a failure.
 func TestNodeEgressProbeMemoryDomainTimeoutMatchesDomainPath(t *testing.T) {
 	probeMemorySecret(t)
