@@ -1069,6 +1069,12 @@ func TestChannelWaitPoolGrantLostReplyRetriesExactCleanup(t *testing.T) {
 	sharedPoolKey := channelCapacityPoolKey(channelID, 0)
 	independentPoolKey := channelCapacityPoolKey(channelID, 43)
 
+	// go-redis stores hooks in a plain slice read by every command, so
+	// AddHook must run once before any dispatch starts a cleanup worker.
+	// Both subtests then toggle only this hook's atomic fault flags.
+	fault := &channelPoolGrantFaultHook{}
+	client.AddHook(fault)
+
 	coordinators := make([]*channelWaitCoordinator, 0, 2)
 	t.Cleanup(func() {
 		for _, coordinator := range coordinators {
@@ -1126,10 +1132,8 @@ func TestChannelWaitPoolGrantLostReplyRetriesExactCleanup(t *testing.T) {
 			before := baseline()
 			before[candidate.queueKey()] = nil
 
-			fault := &channelPoolGrantFaultHook{}
 			fault.lostReply.Store(true)
 			fault.failCleanup.Store(true)
-			client.AddHook(fault)
 			t.Cleanup(func() { fault.failCleanup.Store(false); fault.lostReply.Store(false) })
 
 			coordinator.mu.Lock()
@@ -1173,10 +1177,8 @@ func TestChannelWaitPoolGrantLostReplyRetriesExactCleanup(t *testing.T) {
 		coordinator := newChannelWaitCoordinator(client)
 		coordinator.entries = []*channelWaitEntry{entry}
 		coordinators = append(coordinators, coordinator)
-		fault := &channelPoolGrantFaultHook{}
 		fault.failBefore.Store(true)
 		fault.failCleanup.Store(true)
-		client.AddHook(fault)
 		t.Cleanup(func() { fault.failCleanup.Store(false); fault.failBefore.Store(false) })
 
 		coordinator.mu.Lock()
