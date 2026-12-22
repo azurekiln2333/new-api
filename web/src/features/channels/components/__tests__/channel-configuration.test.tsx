@@ -6808,3 +6808,18 @@ test.each([true, false])(
     }
   }
 )
+
+test('places the egress node policy above the proxy address field', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Other Settings/ }))
+  const egress = document.querySelector('[data-egress-policy]')
+  const proxy = screen.getByLabelText('Proxy Address')
+  expect(egress).not.toBeNull()
+  if (!egress) throw new Error('The egress node policy field is missing')
+  expect(egress.contains(proxy)).toBe(false)
+  expect(
+    egress.compareDocumentPosition(proxy) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+})
