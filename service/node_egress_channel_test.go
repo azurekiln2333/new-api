@@ -40,16 +40,20 @@ const channelEgressTestSecret = "synthetic-domain-relay-secret-0123456789abcdef"
 // and every upstream request is served by an injected receiver-side dialer so
 // a direct dial from node-a is always visible as nextHits.
 type channelEgressTwoInstances struct {
-	channel      *model.Channel
-	settings     dto.ChannelSettings
-	decision     *nodeEgressDecision
-	target       nodeEgressRelayTarget
-	upstreamHits atomic.Int32
-	upstreamURL  atomic.Value
-	upstreamBody atomic.Value
+	channel       *model.Channel
+	settings      dto.ChannelSettings
+	decision      *nodeEgressDecision
+	target        nodeEgressRelayTarget
+	upstreamHits  atomic.Int32
+	upstreamURL   atomic.Value
+	upstreamBody  atomic.Value
+	upstreamTrace atomic.Value
 	// upstreamReply is the body the bound node's upstream serves. It defaults to
 	// a generic success JSON so a test that needs a provider shape can set it.
 	upstreamReply atomic.Value
+	// upstreamReplyFunc serves a reply that depends on the request, such as a
+	// provider that reports the claim only after the POST.
+	upstreamReplyFunc atomic.Value
 	// localDirect counts every dial this node attempts with its own direct
 	// client. The dial itself fails, so a silent local fallback is visible as a
 	// count and never as a successful request to the wrong origin.
@@ -206,7 +210,12 @@ func setupChannelEgressTwoInstances(t *testing.T, settingsMutate func(*dto.Chann
 			fixture.upstreamURL.Store(req.Method + " " + target.String())
 			body, _ := io.ReadAll(req.Body)
 			fixture.upstreamBody.Store(string(body))
+			trace, _ := fixture.upstreamTrace.Load().([]string)
+			fixture.upstreamTrace.Store(append(trace, req.Method+" "+req.URL.Path))
 			reply, _ := fixture.upstreamReply.Load().(string)
+			if dynamic, ok := fixture.upstreamReplyFunc.Load().(func(*http.Request) string); ok {
+				reply = dynamic(req)
+			}
 			if reply == "" {
 				reply = `{"ok":true}`
 			}
@@ -269,6 +278,37 @@ func (fixture *channelEgressTwoInstances) disableChannel(t *testing.T) {
 	require.NoError(t, PublishNodeEgressRuntimeSnapshot(t.Context()))
 	markEgressTopicsApplied(t)
 	observeEgressTargets(t)
+}
+
+// rebaseChannel points the channel at another upstream origin, which is a
+// channel-bound site for a purpose like check-in rather than the provider base
+// URL. It republishes and re-probes the way a saved edit does.
+func (fixture *channelEgressTwoInstances) rebaseChannel(t *testing.T, baseURL string) {
+	t.Helper()
+	settings := fixture.settings
+	settings.BaseURLs = []string{baseURL}
+	require.NoError(t, settings.NormalizeEgressNodePolicy())
+	encoded, err := common.Marshal(settings)
+	require.NoError(t, err)
+	setting := string(encoded)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.channel.Id).Updates(map[string]any{"base_url": baseURL, "setting": setting}).Error)
+	fixture.channel.BaseURL = &baseURL
+	fixture.channel.Setting = &setting
+	fixture.settings = settings
+	if common.MemoryCacheEnabled {
+		model.CacheUpdateChannel(fixture.channel)
+	}
+	require.NoError(t, PublishNodeEgressRuntimeSnapshot(t.Context()))
+	markEgressTopicsApplied(t)
+	observeEgressTargets(t)
+	snapshot := nodeEgressRuntimeSnapshot()
+	require.NotNil(t, snapshot)
+	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, fixture.channel.Id, settings, common.GetTimestamp(), false)
+	require.NoError(t, err)
+	fixture.decision = decision
+	targets := nodeEgressRelayTargets(decision, "node-a", common.GetTimestamp())
+	require.Len(t, targets, 1)
+	fixture.target = targets[0]
 }
 
 // retypeChannel changes the channel's type after the fixture published its
@@ -388,6 +428,46 @@ func TestChannelEgressCredentialRefreshLeavesFromBoundNode(t *testing.T) {
 	assert.Equal(t, "POST https://auth.openai.com/oauth/token", fixture.upstreamURL.Load())
 	assert.Contains(t, fixture.upstreamBody.Load(), "grant_type=refresh_token")
 	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never exchange its credential from this node")
+}
+
+// TestChannelEgressCheckinLeavesFromBoundNode drives the site adapter's real
+// request path, with the production adapter and no injected client. The bound
+// node performs the check-in reads and POST; this instance dials nothing.
+func TestChannelEgressCheckinLeavesFromBoundNode(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	// The site reports an eligible period until the claim POST, then confirms it.
+	claimed := false
+	fixture.upstreamReplyFunc.Store(func(*http.Request) string {
+		if claimed {
+			return `{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":true}}}`
+		}
+		return `{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}`
+	})
+	fixture.rebaseChannel(t, "https://api.openai.com")
+	adapter := &channelCheckinSiteAdapter{
+		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:    func(string) error { return nil },
+		loadCredentials: func(context.Context, ChannelCheckinTarget) (channelCheckinCredentials, error) {
+			return channelCheckinCredentials{AccessToken: "synthetic-checkin-token", UserID: "42"}, nil
+		},
+	}
+	target := ChannelCheckinTarget{ChannelID: fixture.channel.Id, SiteType: "newapi", AccountID: 27, BindingID: "synthetic-binding", SiteURL: "https://api.openai.com"}
+
+	status, err := adapter.CheckStatus(t.Context(), target)
+	require.NoError(t, err)
+	assert.True(t, status.Eligible)
+	assert.Equal(t, int32(3), fixture.upstreamHits.Load(), "check-in status reads run on the bound node")
+	assert.Zero(t, fixture.localDirect.Load())
+
+	claimed = true
+	final, err := adapter.SubmitReserved(t.Context(), target, "2026-12-22", status)
+	require.NoError(t, err)
+	assert.True(t, final.CheckedIn)
+	assert.Equal(t, int32(7), fixture.upstreamHits.Load(), "the POST and the confirmation read also run on the bound node")
+	trace, _ := fixture.upstreamTrace.Load().([]string)
+	assert.Contains(t, trace, "GET /api/user/checkin")
+	assert.Contains(t, trace, "POST /api/user/checkin")
+	assert.Zero(t, fixture.localDirect.Load(), "a bound channel must never check in from this node")
 }
 
 // TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode drives the
