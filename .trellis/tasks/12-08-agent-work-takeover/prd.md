@@ -793,3 +793,15 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 
 - 排查跨渠道的审查 500 和非流式调用。正式审查和插件「试一试」共用流式请求，收齐完整结论再判定。上游返回普通 Chat JSON 时就地解析，维持一次派发和既有输出限额，不改变普通请求。
 - 审查错误日志向管理员展示有界的失败类别，不记录审查原文、响应正文或凭据。生产样本未保留响应体，现有日志不足以认定所有失败来自同一原因。
+
+## 2026-12-22 凭证页、出口页、CPA 用量、探测状态与侧边栏图标
+
+任务书在 `E:\MyNewProjects\Temp\new-api-key-routing-notes-20261206\brief-*-20261222.md`，交接为同目录 `handoff-*-20261222.md`。
+
+- 出口探测（p3F，`fix/egress-probe-state-20261222`）：渠道变动后不再误判失败，本机不再变未知，连续 3 次失败才翻转，失败原因细分，最近结果跨实例保存。
+- 二次验证：设置实例域名、测试出口、新建和编辑分组、代理测试、同步不再要求；创建/删除/导入/导出/部署等仍要求。
+- 「IP / 出口」页（p5D，`feat/egress-page-redesign-20261222`）：与其他页面统一，顺序同系统信息页，默认隐藏失效实例并可切换，每 10 秒自动更新，域名可行内编辑、清空、批量编辑。
+- 侧边栏图标（p59，`fix/sidebar-unique-icons-20261222`）：所有条目图标互不相同。
+- CPA 用量（p5B，`feat/cpa-usage-snapshots-20261222`）：用量落库，网页刷新后仍显示，每 30 分钟自动刷新，补 Kimi、Grok、Antigravity；本地账号批量编辑接口。
+- 凭证管理页（p5C，`feat/accounts-page-redesign-20261222`）：列表和卡片重做，加批量编辑，保留全部旧功能，同时完成 R78 未完成项。
+- main 定时 CI 的 `TestChannelWaitPoolGrantLostReplyRetriesExactCleanup` 数据竞争（p58，`fix/channel-wait-test-race-20261222`）。
