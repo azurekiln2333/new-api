@@ -526,7 +526,9 @@ function AccountsTableContent() {
     [unifiedRows]
   )
   const currentAccounts = useRef(accounts)
-  currentAccounts.current = accounts
+  useEffect(() => {
+    currentAccounts.current = accounts
+  }, [accounts])
   const details = useRowDetails(accounts, selectionScope)
 
   // The credentials response is re-created per fetch; memoize the error list so
@@ -628,28 +630,20 @@ function AccountsTableContent() {
     [rateLimitedOnly, unifiedRows]
   )
 
-  const activeStat: AccountStatKey =
-    visibilityFilter === 'hidden'
-      ? 'hidden'
-      : statusFilter === 'disabled'
-        ? 'disabled'
-        : statusFilter === 'error'
-          ? 'abnormal'
-          : 'all'
+  let activeStat: AccountStatKey = 'all'
+  if (visibilityFilter === 'hidden') activeStat = 'hidden'
+  else if (statusFilter === 'disabled') activeStat = 'disabled'
+  else if (statusFilter === 'error') activeStat = 'abnormal'
 
   // Clicking a chip applies the filter it describes; clicking the active chip
   // clears back to "All". Visibility always resets to visible except for the
   // Hidden chip, which is the only chip that shows hidden rows.
   const applyStat = (next: AccountStatKey) => {
     const target = activeStat === next ? 'all' : next
-    const nextStatus =
-      target === 'disabled'
-        ? 'disabled'
-        : target === 'abnormal'
-          ? 'error'
-          : target === 'normal'
-            ? 'active'
-            : ''
+    let nextStatus = ''
+    if (target === 'disabled') nextStatus = 'disabled'
+    else if (target === 'abnormal') nextStatus = 'error'
+    else if (target === 'normal') nextStatus = 'active'
     const nextVisibility = target === 'hidden' ? 'hidden' : 'visible'
     state.onColumnFiltersChange((previous) => {
       const rest = previous.filter(
@@ -1187,6 +1181,28 @@ function AccountsTableContent() {
     onEditTags: openTagsEdit,
   })
 
+  // Selection may only reference rows on the current page/data. The stored
+  // state may keep keys that just left the page (a hide, a restore or a
+  // refetch), so the table receives only the selection that still matches a
+  // visible row; the next selection event writes back the pruned state.
+  const visibleRowKeys = useMemo(
+    () => new Set(unifiedRows.map((row) => row.rowId)),
+    [unifiedRows]
+  )
+  const { constrainedRowSelection, selectionConstrained } = useMemo(() => {
+    const constrained: RowSelectionState = {}
+    let pruned = false
+    for (const [key, isSelected] of Object.entries(rowSelection)) {
+      if (!isSelected) continue
+      if (visibleRowKeys.has(key)) constrained[key] = true
+      else pruned = true
+    }
+    return {
+      constrainedRowSelection: constrained,
+      selectionConstrained: pruned,
+    }
+  }, [rowSelection, visibleRowKeys])
+
   // Pagination correction only after the unified query settled.
   const { table } = useDataTable({
     data: displayedRows,
@@ -1197,8 +1213,19 @@ function AccountsTableContent() {
       credentialsQuery.isSuccess && !credentialsQuery.isFetching
         ? state.ensurePageInRange
         : undefined,
-    rowSelection,
-    onRowSelectionChange: setRowSelection,
+    rowSelection: constrainedRowSelection,
+    onRowSelectionChange: (updater) => {
+      setRowSelection((previous) => {
+        const base: RowSelectionState = selectionConstrained
+          ? Object.fromEntries(
+              Object.entries(previous).filter(
+                ([key, value]) => value && visibleRowKeys.has(key)
+              )
+            )
+          : previous
+        return typeof updater === 'function' ? updater(base) : updater
+      })
+    },
     manualPagination: true,
     manualFiltering: true,
     enableRowSelection: true,
@@ -1225,22 +1252,6 @@ function AccountsTableContent() {
   // falls back to the local accounts on the current page.
   const exportIDs =
     selectedRows.length > 0 ? selectedNativeIDs : visibleNativeIDs
-
-  // Selection may only reference rows on the current page/data. Clear stale
-  // identities so a metadata patch can never target a row the user cannot see
-  // (including hidden rows after a visibility/group/source/pagination change).
-  useEffect(() => {
-    const visibleKeys = new Set(unifiedRows.map((row) => row.rowId))
-    setRowSelection((previous) => {
-      const next: RowSelectionState = {}
-      let changed = false
-      for (const [key, value] of Object.entries(previous)) {
-        if (value && visibleKeys.has(key)) next[key] = true
-        if (!visibleKeys.has(key) && value) changed = true
-      }
-      return changed ? next : previous
-    })
-  }, [unifiedRows])
 
   const closeCredentials = () => {
     if (credentialUpdate.isPending) return

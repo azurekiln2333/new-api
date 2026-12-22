@@ -3,14 +3,7 @@ import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 
-import {
-  ACCOUNT_STATUS_TONE,
-  accountStatusGroup,
-  resolveAccountStatus,
-  type AccountStatusGroup,
-  type ResolvedAccountStatus,
-  type ResolvedStatusCode,
-} from '../lib/account-status'
+import type { ResolvedAccountStatus } from '../lib/account-status'
 
 function statusBadgeTone(variant: string | null | undefined): string {
   switch (variant) {
@@ -29,9 +22,6 @@ function statusBadgeTone(variant: string | null | undefined): string {
       return 'border-transparent bg-muted text-muted-foreground'
   }
 }
-
-export { ACCOUNT_STATUS_TONE, accountStatusGroup, resolveAccountStatus }
-export type { AccountStatusGroup, ResolvedAccountStatus, ResolvedStatusCode }
 
 export function AccountStatusPill(
   props: ComponentProps<'span'> & {

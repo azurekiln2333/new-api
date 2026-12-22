@@ -458,18 +458,22 @@ test('stat chips filter the list and exclude hidden rows from "All"', async () =
   expect(all).toHaveAttribute('aria-pressed', 'true')
   await user.click(screen.getByRole('button', { name: /^Hidden/ }))
   await waitFor(() => {
-    const last = get.mock.calls
-      .filter(([url]) => url === '/api/account/credentials')
-      .at(-1)
-    expect(last?.[1]?.params).toMatchObject({ visibility: 'hidden' })
+    const calls = get.mock.calls.filter(
+      ([url]) => url === '/api/account/credentials'
+    )
+    expect(calls.at(-1)?.[1]?.params).toMatchObject({
+      visibility: 'hidden',
+    })
   })
   // Re-clicking the active chip clears it back to the unfiltered list.
   await user.click(screen.getByRole('button', { name: /^Hidden/ }))
   await waitFor(() => {
-    const last = get.mock.calls
-      .filter(([url]) => url === '/api/account/credentials')
-      .at(-1)
-    expect(last?.[1]?.params).toMatchObject({ visibility: 'visible' })
+    const calls = get.mock.calls.filter(
+      ([url]) => url === '/api/account/credentials'
+    )
+    expect(calls.at(-1)?.[1]?.params).toMatchObject({
+      visibility: 'visible',
+    })
   })
   expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute(
     'aria-pressed',
@@ -608,10 +612,12 @@ test('stat chip counts match the status each chip filters, and rate limit is sep
 
   await user.click(within(stats).getByRole('button', { name: /^Abnormal/ }))
   await waitFor(() => {
-    const last = get.mock.calls
-      .filter(([url]) => url === '/api/account/credentials')
-      .at(-1)
-    expect(last?.[1]?.params).toMatchObject({ status: 'error' })
+    const calls = get.mock.calls.filter(
+      ([url]) => url === '/api/account/credentials'
+    )
+    expect(calls.at(-1)?.[1]?.params).toMatchObject({
+      status: 'error',
+    })
   })
   await waitFor(() =>
     expect(

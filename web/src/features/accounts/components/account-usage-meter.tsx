@@ -11,12 +11,13 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampRelative } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import type { AccountQuotaBucket, UsageWindowRow } from '../lib/usage-summary'
 import {
   summarizeAccountUsage,
   usageBarClass,
   usageToneTextClass,
   usageWindowTone,
+  type AccountQuotaBucket,
+  type UsageWindowRow,
 } from '../lib/usage-summary'
 import type { AccountUsage } from '../types'
 
@@ -44,16 +45,17 @@ function formatResetCountdown(
  * stops as soon as the row unmounts.
  */
 function useMinuteTick(enabled: boolean): number {
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  const [current, setCurrent] = useState(() => Math.floor(Date.now() / 1000))
+  // Reading the clock happens in the interval only; the mount value comes from
+  // the lazy initializer, so the effect never triggers a second render.
   useEffect(() => {
     if (!enabled) return
-    setNow(Math.floor(Date.now() / 1000))
     const timer = window.setInterval(() => {
-      setNow(Math.floor(Date.now() / 1000))
+      setCurrent(Math.floor(Date.now() / 1000))
     }, 60_000)
     return () => window.clearInterval(timer)
   }, [enabled])
-  return now
+  return current
 }
 
 function UsageWindowLine(props: {
@@ -162,11 +164,12 @@ export function AccountUsageMeter(props: AccountUsageMeterProps) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const summary = summarizeAccountUsage(props.snapshot, props.supported ?? true)
   const now = useMinuteTick(summary.windows.length > 0)
-  const errorText = props.errorMessage
-    ? t(props.errorMessage)
-    : summary.errorMessage
-      ? t(summary.errorMessage)
-      : ''
+  let errorText = ''
+  if (props.errorMessage) {
+    errorText = t(props.errorMessage)
+  } else if (summary.errorMessage) {
+    errorText = t(summary.errorMessage)
+  }
   const showUnsupported =
     !summary.supported &&
     summary.windows.length === 0 &&

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useId, useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -30,8 +30,11 @@ import {
   TAGS_MAX_COUNT,
   TAG_MAX_LENGTH,
 } from '../lib/account-metadata'
-import type { AccountBatchUpdatePatch, AccountMetadataPatch } from '../types'
-import type { AccountCredentialIdentity } from '../types'
+import type {
+  AccountBatchUpdatePatch,
+  AccountCredentialIdentity,
+  AccountMetadataPatch,
+} from '../types'
 
 export type TagEditMode = 'append' | 'remove' | 'replace'
 
@@ -109,8 +112,9 @@ function validateTags(
 ): { ok: true } | { ok: false; reason: 'too_many' | 'too_long' | 'duplicate' } {
   const seen = new Set<string>()
   for (const tag of tags) {
-    if ([...tag].length > TAG_MAX_LENGTH)
+    if ([...tag].length > TAG_MAX_LENGTH) {
       return { ok: false, reason: 'too_long' }
+    }
     if (seen.has(tag)) return { ok: false, reason: 'duplicate' }
     seen.add(tag)
   }
@@ -132,7 +136,11 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
   const [tags, setTags] = useState('')
   const [pinned, setPinned] = useState(true)
   const [hidden, setHidden] = useState(false)
-  const [status, setStatus] = useState('')
+  // The default status is derived from whether local accounts are present;
+  // the dialog is mounted fresh for each open, so no effect is needed.
+  const [status, setStatus] = useState(() =>
+    props.targets.some((target) => target.kind === 'local') ? 'active' : ''
+  )
   const [priority, setPriority] = useState('')
   const [weight, setWeight] = useState('')
   const [concurrency, setConcurrency] = useState('')
@@ -153,10 +161,6 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
     staleTime: 60_000,
     meta: { errorToast: false },
   })
-
-  useEffect(() => {
-    if (!status && localCount > 0) setStatus('active')
-  }, [localCount, status])
 
   const toggle = (field: BatchEditField, checked: boolean) => {
     setChecks((previous) => ({ ...previous, [field]: checked }))

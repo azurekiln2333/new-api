@@ -47,8 +47,10 @@ export function AccountUsageCell(props: {
   const { t } = useTranslation()
   const client = useQueryClient()
   const scope = useAccountRequestScope()
-  const source = useRef(props.account)
-  source.current = props.account
+  const source = useRef<Account>(props.account)
+  useEffect(() => {
+    source.current = props.account
+  }, [props.account])
   const requestRef = useRef<ReturnType<typeof scope.begin> | null>(null)
   useEffect(() => () => requestRef.current?.abort(), [props.account.id])
   const [latest, setLatest] = useState<{

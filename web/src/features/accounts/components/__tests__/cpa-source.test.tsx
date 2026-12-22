@@ -28,6 +28,7 @@ import type {
 } from '../../cpa-types'
 import { Accounts } from '../../index'
 import { validateTagItems } from '../../lib/account-metadata'
+import type { Account, AccountListParams } from '../../types'
 
 // The bulk enable/disable path reports per-row failures through a toast, so the
 // toast calls are the observable contract for partial failures.
@@ -38,7 +39,6 @@ const { toastError, toastSuccess } = vi.hoisted(() => ({
 vi.mock('sonner', () => ({
   toast: { error: toastError, success: toastSuccess },
 }))
-import type { Account, AccountListParams } from '../../types'
 
 const clients: QueryClient[] = []
 
@@ -206,7 +206,7 @@ function unifiedResponse(
 function unifiedMock(
   locals: Account[],
   credentials: CpaCredential[],
-  options: {
+  options?: {
     total?: number
     errors?: { source_id?: number; source_name?: string; code?: string }[]
     groups?: string[]
@@ -214,7 +214,7 @@ function unifiedMock(
     page?: number
     /** Stored usage snapshots keyed by auth_index, like the server persists. */
     usage?: Record<string, CpaUsageSnapshot>
-  } = {}
+  }
 ) {
   const all = [
     ...locals.map((account) => ({ kind: 'local' as const, account })),
@@ -223,13 +223,13 @@ function unifiedMock(
       credential,
     })),
   ]
-  const start = ((options.page ?? 1) - 1) * (options.pageSize ?? 20)
-  const pageItems = all.slice(start, start + (options.pageSize ?? 20))
+  const start = ((options?.page ?? 1) - 1) * (options?.pageSize ?? 20)
+  const pageItems = all.slice(start, start + (options?.pageSize ?? 20))
   return unifiedResponse(pageItems, {
-    total: options.total ?? all.length,
-    errors: options.errors,
-    groups: options.groups,
-    usage: options.usage,
+    total: options?.total ?? all.length,
+    errors: options?.errors,
+    groups: options?.groups,
+    usage: options?.usage,
   })
 }
 
@@ -2568,11 +2568,13 @@ test('CPA-only batch refresh renders the typed items envelope after a reload', a
       return { data: { success: true, data: { items: [] } } }
     }
     if (url === '/api/account/credentials') {
-      return unifiedMock([], [credOne], {
-        ...(persistedUsage
+      return unifiedMock(
+        [],
+        [credOne],
+        persistedUsage
           ? { usage: { [credOne.auth_index]: persistedUsage } }
-          : {}),
-      })
+          : undefined
+      )
     }
     return { data: { success: true, data: { items: [], total: 0 } } }
   })

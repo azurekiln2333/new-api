@@ -1,11 +1,12 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
-import { afterEach, expect, test } from 'vitest'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
 
 import type { AccountQuotaWireBucket } from '../../quota-types'
 import {
   AccountUsageDisplay,
   type AccountQuotaBucket,
 } from '../account-usage-display'
+import { AccountUsageMeter } from '../account-usage-meter'
 
 afterEach(cleanup)
 
@@ -309,4 +310,31 @@ test('wire percentages coexist with legacy windows without duplicate rendering a
   expect(screen.getByRole('alert')).toHaveTextContent('Access token expired')
   expect(screen.queryByText('0 credits')).not.toBeInTheDocument()
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+})
+
+test('reset countdown advances on the minute interval when a window has a reset time', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-22T00:00:00Z'))
+    const resetAt = Math.floor(Date.now() / 1000) + 1800
+    render(
+      <AccountUsageMeter
+        snapshot={{
+          fetched_at: 1,
+          five_hour: {
+            utilization: 12,
+            resets_at: new Date(resetAt * 1000).toISOString(),
+          },
+        }}
+      />
+    )
+    const group = screen.getByRole('group', { name: '5h' })
+    expect(group).toHaveTextContent('in 30 minutes')
+    act(() => {
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(group).toHaveTextContent('in 29 minutes')
+  } finally {
+    vi.useRealTimers()
+  }
 })

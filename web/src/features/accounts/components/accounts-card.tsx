@@ -76,12 +76,12 @@ export function AccountsCard(props: {
       tempUnschedulableUntil: account?.temp_unschedulable_until,
     }
   )
-  const expiry =
-    original.kind === 'native'
-      ? account?.expires_at
-        ? formatTimestampToDate(account.expires_at)
-        : t('Never')
-      : cpaExpiry(credential ?? {})
+  let expiry = cpaExpiry(credential ?? {})
+  if (original.kind === 'native') {
+    expiry = account?.expires_at
+      ? formatTimestampToDate(account.expires_at)
+      : t('Never')
+  }
   const groupName = original.group_name?.trim()
 
   return (

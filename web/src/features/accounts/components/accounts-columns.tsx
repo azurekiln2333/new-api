@@ -108,8 +108,9 @@ export function accountRowTitles(row: {
     const account = row.account
     const title = (account?.name || row.name).trim()
     const type = (account?.type || row.type || '').toLowerCase()
-    const subtitle =
-      type === 'apikey' ? 'API Key' : type === 'oauth' ? 'OAuth' : type
+    let subtitle = type
+    if (type === 'apikey') subtitle = 'API Key'
+    else if (type === 'oauth') subtitle = 'OAuth'
     return { title, subtitle }
   }
   const credential = row.credential ?? {}
@@ -544,41 +545,60 @@ export function useAccountsColumns(props: {
         const pinned = Boolean(original.pinned)
         const hidden = Boolean(original.hidden)
         const refreshing = props.refreshingRowIds.has(original.rowId)
-        const menuItems = (
-          <>
-            {original.kind === 'native' ? (
-              original.cnb && props.onManageCnb ? (
-                <DropdownMenuItem
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    props.onManageCnb?.(original.account)
-                  }}
-                >
-                  <Wrench className='size-4' aria-hidden='true' />
-                  {t('Manage')}
-                </DropdownMenuItem>
-              ) : (
-                <DropdownMenuItem
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    props.onTest(original.account)
-                  }}
-                >
-                  <FlaskConical className='size-4' aria-hidden='true' />
-                  {t('Test')}
-                </DropdownMenuItem>
-              )
-            ) : (
+        let primaryMenuItem: ReactNode
+        let primaryAction: ReactNode
+        if (original.kind === 'native') {
+          primaryAction = renderRowAction({
+            label: t('Edit'),
+            icon: <KeyRound className='size-4' aria-hidden='true' />,
+            onSelect: () => props.onEdit(original.account),
+          })
+          if (original.cnb && props.onManageCnb) {
+            primaryMenuItem = (
               <DropdownMenuItem
                 onClick={(event) => {
                   event.stopPropagation()
-                  props.onManageCpaSource(original.sourceId)
+                  props.onManageCnb?.(original.account)
                 }}
               >
                 <Wrench className='size-4' aria-hidden='true' />
-                {t('Manage source')}
+                {t('Manage')}
               </DropdownMenuItem>
-            )}
+            )
+          } else {
+            primaryMenuItem = (
+              <DropdownMenuItem
+                onClick={(event) => {
+                  event.stopPropagation()
+                  props.onTest(original.account)
+                }}
+              >
+                <FlaskConical className='size-4' aria-hidden='true' />
+                {t('Test')}
+              </DropdownMenuItem>
+            )
+          }
+        } else {
+          primaryAction = renderRowAction({
+            label: t('Manage source'),
+            icon: <Wrench className='size-4' aria-hidden='true' />,
+            onSelect: () => props.onManageCpaSource(original.sourceId),
+          })
+          primaryMenuItem = (
+            <DropdownMenuItem
+              onClick={(event) => {
+                event.stopPropagation()
+                props.onManageCpaSource(original.sourceId)
+              }}
+            >
+              <Wrench className='size-4' aria-hidden='true' />
+              {t('Manage source')}
+            </DropdownMenuItem>
+          )
+        }
+        const menuItems = (
+          <>
+            {primaryMenuItem}
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={(event) => {
@@ -659,17 +679,7 @@ export function useAccountsColumns(props: {
                   props.stoppedSourceIds.has(original.sourceId)),
               onSelect: () => props.onRefreshUsage(original),
             })}
-            {original.kind === 'native'
-              ? renderRowAction({
-                  label: t('Edit'),
-                  icon: <KeyRound className='size-4' aria-hidden='true' />,
-                  onSelect: () => props.onEdit(original.account),
-                })
-              : renderRowAction({
-                  label: t('Manage source'),
-                  icon: <Wrench className='size-4' aria-hidden='true' />,
-                  onSelect: () => props.onManageCpaSource(original.sourceId),
-                })}
+            {primaryAction}
             <DataTableRowActionMenu
               ariaLabel={t('More actions for {{name}}', {
                 name: original.name,
