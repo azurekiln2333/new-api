@@ -59,7 +59,9 @@ describe('formatTestKeyFailureSummary', () => {
         ],
         echo
       )
-    ).toBe('Disabled by an administrator: Key #2; Budget exhausted: Key #1, Key #3')
+    ).toBe(
+      'Disabled by an administrator: Key #2; Budget exhausted: Key #1, Key #3'
+    )
   })
 
   test('keeps the model name of a key that does not allow it', () => {

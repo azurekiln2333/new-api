@@ -2008,7 +2008,6 @@ function getResponseSummaryLine(
   return normalizeInlineError(upstreamText || failureSummary)
 }
 
-
 function TestResultCell({
   result,
   model,
@@ -2248,7 +2247,9 @@ function TestDetailsSheet(props: {
                 <TestStatusCell result={result} />
                 {result.status === 'error' && (
                   <p className='text-muted-foreground text-sm leading-relaxed wrap-break-word'>
-                    {keyFailureSummary || result.error?.trim() || failureSummary}
+                    {keyFailureSummary ||
+                      result.error?.trim() ||
+                      failureSummary}
                   </p>
                 )}
               </section>

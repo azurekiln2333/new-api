@@ -131,9 +131,7 @@ function getChannelTestDiagnostic(
           typeof reason === 'object' &&
           typeof reason.code === 'string' &&
           Array.isArray(reason.keys) &&
-          reason.keys.every(
-            (key) => Number.isInteger(key) && key > 0
-          )
+          reason.keys.every((key) => Number.isInteger(key) && key > 0)
       )
     : []
   return {
@@ -155,7 +153,9 @@ function getChannelTestDiagnostic(
     // A single-key channel reports -1: it has no key number to show, so the
     // dialog falls back to the channel itself.
     keyIndex:
-      typeof keyIndex === 'number' && Number.isInteger(keyIndex) && keyIndex >= 0
+      typeof keyIndex === 'number' &&
+      Number.isInteger(keyIndex) &&
+      keyIndex >= 0
         ? keyIndex
         : null,
     keyName:
