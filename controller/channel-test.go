@@ -51,8 +51,6 @@ type testResult struct {
 	// keyIndex is the key of a multi-key channel that served this test, or -1
 	// when it is unknown. It decides which key a failed test may disable.
 	keyIndex int
-	// keyName is the operator name of the allocation that served the test.
-	keyName string
 	// A caller that reads the reply, such as a model fingerprint probe, receives
 	// the response body and the usage the relay settled.
 	responseBody        []byte
@@ -831,11 +829,6 @@ func testChannelAttempt(ctx context.Context, channel *model.Channel, spec channe
 	}
 	result := runChannelTestRequest(c, w, channel, testUserID, request, prompt, tik)
 	result.keyIndex = keyIndex
-	if keyIndex >= 0 && channel.ChannelInfo.IsMultiKey {
-		// The operator name of the allocation that served the attempt, so a
-		// manual test reports which key it used.
-		result.keyName = channel.KeyEntryNames[channel.ChannelKeyEntryID(keyIndex)]
-	}
 	return result
 }
 
@@ -1883,15 +1876,14 @@ func channelTestDiagnosticFields(result testResult) gin.H {
 }
 
 // channelTestKeyFields reports which key served a manual test, by number and by
-// the operator name of that allocation. A single-key channel has no key number.
+// the operator name of that allocation. A credential itself is never returned,
+// and a single-key channel has no key number to report.
 func channelTestKeyFields(result testResult, channel *model.Channel) gin.H {
+	if channel == nil || !channel.ChannelInfo.IsMultiKey || result.keyIndex < 0 {
+		return nil
+	}
 	fields := gin.H{"key_index": result.keyIndex}
-	if channel != nil && channel.ChannelInfo.IsMultiKey && result.keyIndex >= 0 {
-		entryID := channel.ChannelKeyEntryID(result.keyIndex)
-		name := channel.KeyEntryNames[entryID]
-		if name == "" && result.keyIndex < len(channel.GetKeys()) {
-			name = channel.GetKeys()[result.keyIndex]
-		}
+	if name := channel.KeyEntryNames[channel.ChannelKeyEntryID(result.keyIndex)]; name != "" {
 		fields["key_name"] = name
 	}
 	return fields

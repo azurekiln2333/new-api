@@ -320,6 +320,76 @@ func TestChannelTestReplyNamesTheUsedKey(t *testing.T) {
 	require.Equal(t, true, response["success"], w.Body.String())
 	assert.EqualValues(t, 1, response["key_index"])
 	assert.Equal(t, "team-b", response["key_name"])
+	assert.NotContains(t, w.Body.String(), "sk-second")
+}
+
+// No response path may echo a credential: without an operator name the reply
+// reports only the key number, on success, local error, and upstream error.
+func TestChannelTestReplyNeverLeaksUnnamedKey(t *testing.T) {
+	const secretKey = "sk-secret-key-must-not-leak"
+	userID := setupChannelDiagnosticRequests(t)
+	upstream, server := newChannelTestServer(t, "sk-first", secretKey)
+	channel := insertChannelTestChannel(t, "sk-first\n"+secretKey, "gpt-4.1", "",
+		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, nil), server.URL)
+	channel = loadTestChannel(t, channel.Id)
+
+	runReply := func(query string) map[string]any {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/channel/test/"+strconv.Itoa(channel.Id)+query, nil)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+		c.Set("id", userID)
+		TestChannel(c)
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.NotContains(t, w.Body.String(), secretKey, "response must never contain the raw credential")
+		var response map[string]any
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		return response
+	}
+
+	success := runReply("?model=gpt-4.1&endpoint_type=openai")
+	assert.Equal(t, true, success["success"], "success response")
+	assert.EqualValues(t, 1, success["key_index"])
+	assert.NotContains(t, success, "key_name")
+
+	// A local error with no selected key reports no key identity, and never the
+	// credential.
+	localErr := runReply("?model=gpt-5.1&endpoint_type=openai")
+	assert.Equal(t, false, localErr["success"], "local-error response")
+	assert.NotContains(t, localErr, "key_index")
+	assert.NotContains(t, localErr, "key_name")
+
+	// A local error on a named key still carries its number without the credential.
+	namedLocalErr := runReply("?model=gpt-5.1&endpoint_type=openai&key_index=1")
+	assert.Equal(t, false, namedLocalErr["success"], "named local-error response")
+	assert.EqualValues(t, 1, namedLocalErr["key_index"])
+	assert.NotContains(t, namedLocalErr, "key_name")
+
+	// An upstream error below the unavailability threshold reports the error
+	// without the credential.
+	upstream.setRefused(secretKey, true)
+	errored := runReply("?model=gpt-4.1&endpoint_type=openai")
+	assert.Equal(t, false, errored["success"], "upstream-error response")
+	assert.EqualValues(t, 1, errored["key_index"])
+	assert.NotContains(t, errored, "key_name")
+
+	// A single-key channel never returns its credential either.
+	single, singleServer := newChannelTestServer(t, "sk-single-secret")
+	singleChannel := insertChannelTestChannel(t, "sk-single-secret", "gpt-4.1", "", model.ChannelInfo{}, singleServer.URL)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/channel/test/"+strconv.Itoa(singleChannel.Id)+"?model=gpt-4.1&endpoint_type=openai", nil)
+	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(singleChannel.Id)}}
+	c.Set("id", userID)
+	TestChannel(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.NotContains(t, w.Body.String(), "sk-single-secret")
+	var singleResponse map[string]any
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &singleResponse))
+	assert.Equal(t, true, singleResponse["success"])
+	assert.NotContains(t, singleResponse, "key_name")
+	assert.NotContains(t, singleResponse, "key_index", "a single-key channel has no key number to report")
+	assert.Equal(t, []string{"sk-single-secret"}, single.seen())
 }
 
 // When no key can serve the model, the reply names every class and the keys
