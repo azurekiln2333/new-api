@@ -70,13 +70,14 @@ export interface ProxyDomainValidation {
 }
 
 /**
- * Validates a cluster relay domain entered by the admin. A bare host name
- * such as `hk.example.com` is accepted; scheme, port, path, whitespace and
- * wildcard prefixes are rejected so the stored value is always a host name.
+ * Validates a cluster relay domain entered by the admin. An empty value clears
+ * the domain; a bare host name (`hk.example.com`) or host with a port
+ * (`hk.example.com:8443`) is accepted. Scheme, path, whitespace and wildcard
+ * prefixes are rejected so the stored value is always a host name.
  */
 export function validateClusterDomain(value: string): ProxyDomainValidation {
   const domain = value.trim()
-  if (!domain) return { ok: false, domain, error: 'Domain is required' }
+  if (!domain) return { ok: true, domain: '' }
   if (domain.length > 253) {
     return { ok: false, domain, error: 'Invalid domain' }
   }
@@ -87,17 +88,29 @@ export function validateClusterDomain(value: string): ProxyDomainValidation {
       error: 'Enter a domain without a protocol or path',
     }
   }
-  if (/[\s/\\:@?#]/.test(domain)) {
+  if (/[\s/\\?#]/.test(domain)) {
     return {
       ok: false,
       domain,
       error: 'Enter a domain without a protocol or path',
     }
   }
-  if (domain.length > 1 && (domain.startsWith('.') || domain.endsWith('.'))) {
+  let host = domain
+  if (domain.includes(':')) {
+    const [hostPart, portPart, extra] = domain.split(':')
+    if (extra !== undefined || !hostPart || !portPart) {
+      return { ok: false, domain, error: 'Invalid domain' }
+    }
+    const port = Number(portPart)
+    if (!/^\d+$/.test(portPart) || port < 1 || port > 65535) {
+      return { ok: false, domain, error: 'Invalid domain' }
+    }
+    host = hostPart
+  }
+  if (host.length > 1 && (host.startsWith('.') || host.endsWith('.'))) {
     return { ok: false, domain, error: 'Invalid domain' }
   }
-  const labels = domain.split('.')
+  const labels = host.split('.')
   for (const label of labels) {
     if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)) {
       return { ok: false, domain, error: 'Invalid domain' }

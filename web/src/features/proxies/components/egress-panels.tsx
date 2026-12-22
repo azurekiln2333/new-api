@@ -19,49 +19,52 @@ For commercial licensing, please contact support@quantumnous.com
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   type EgressEndpoint,
+  type EgressEndpointTestResult,
   type EgressGroup,
-  EGRESS_PROOF_ACTIONS,
   EgressIdError,
-  proofIds,
   testEgressEndpoint,
-  updateEgressEndpointDomain,
 } from '../egress-api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import {
-  clusterEndpointDomain,
-  validateClusterDomain,
-} from '../lib/proxy-display'
-import {
-  egressUnavailableReasonLabel,
-  refetchCatalog,
-  useEgressCatalog,
-} from './egress-catalog-select'
-import { DeleteEgressGroupDialog } from './egress-delete-dialog'
+  egressFailureText,
+  egressProbeFailed,
+} from '../lib/egress-display'
+import { EgressBulkDomainDialog } from './egress-bulk-domain-dialog'
+import { EgressEndpointsPanel } from './egress-endpoints'
+import { useEgressCatalog } from './egress-catalog-select'
 import {
   EgressGroupMutateDialog,
   type EgressConflictState,
 } from './egress-group-mutate-dialog'
+import { DeleteEgressGroupDialog } from './egress-delete-dialog'
 
 /**
- * Region groups and cluster node tabs inside the Proxies page. Edit/create/
- * delete flows live here so the page keeps a single session boundary.
+ * Region groups and egress nodes inside the Proxies "IP / Egress" tab. The
+ * node table follows the system-info instance list (API order) and refreshes
+ * every 10 seconds while the page is visible; region groups render below it
+ * as a card grid.
  */
 export function EgressManagement() {
   const { t } = useTranslation()
   const session = useProxySession()
-  const catalog = useEgressCatalog(true)
+  // Poll only while the egress tab is on screen and the browser tab is
+  // visible: switching to Proxies/Subscriptions or hiding the page stops the
+  // 10-second refresh; showing it again resumes without remounting.
+  const pollingVisibility = usePollingVisibility<HTMLDivElement>()
+  const catalog = useEgressCatalog(true, {
+    pollInterval: 10_000,
+    visible: pollingVisibility.visible,
+  })
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<EgressGroup | null>(null)
   const [expectedRevision, setExpectedRevision] = useState<number | undefined>(
@@ -77,42 +80,28 @@ export function EgressManagement() {
   const [deleteConflict, setDeleteConflict] = useState<EgressConflictState>({
     status: 'idle',
   })
-  const [testing, setTesting] = useState<string | null>(null)
-  const [editingDomain, setEditingDomain] = useState<EgressEndpoint | null>(
-    null
-  )
+  const [testingIds, setTestingIds] = useState<ReadonlySet<string>>(new Set())
+  const [testingBatch, setTestingBatch] = useState(false)
+  const [testErrors, setTestErrors] = useState<Record<string, string>>({})
+  const [bulkEditing, setBulkEditing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  // Follow-up after a reload finishes: the dialog waiting on `onConflict`.
   const conflictRefreshSeq = useRef(0)
-  // Revision each open dialog last submitted: a 409 whose reload still shows
-  // this revision is a business rejection, not a version conflict.
   const groupSentRevision = useRef<number | undefined>(undefined)
   const deleteSentRevision = useRef<number | undefined>(undefined)
-  // Sequence of the currently open edit/delete dialog: a reload that returns
-  // after the dialog closed or switched to another group is abandoned and
-  // reported as `idle`, so its stale outcome never reopens the conflict.
   const groupDialogSeq = useRef(0)
   const deleteDialogSeq = useRef(0)
 
   const refresh = () => {
-    catalog.refetch()
+    void catalog.refetch()
   }
 
-  /**
-   * After a 409 reload the catalog and report the outcome: the latest
-   * revision is only usable once the refresh succeeded and still found the
-   * group. A failed refresh or a group that disappeared keeps the old-version
-   * action disabled instead of treating cached data as the latest revision.
-   * `isCurrent` says whether the dialog that asked is still open on the same
-   * group; otherwise the outcome is discarded (`idle`).
-   */
   const handleConflict = (
     groupId: string,
     isCurrent: () => boolean,
     sentRevision?: number
   ): Promise<EgressConflictState> => {
     const seq = ++conflictRefreshSeq.current
-    return refetchCatalog(catalog.refetch).then((result) => {
+    return catalog.refetch().then((result) => {
       if (seq !== conflictRefreshSeq.current || !isCurrent()) {
         return { status: 'idle' as const, seq }
       }
@@ -120,65 +109,105 @@ export function EgressManagement() {
       const latest = result.groups.find((group) => group.id === groupId)
       if (!latest) return { status: 'deleted' as const, seq }
       if (sentRevision !== undefined && latest.revision === sentRevision) {
-        // The server kept the same revision: the 409 rejected this input
-        // (binding protection, duplicate name) rather than a version race.
         return { status: 'rejected' as const, seq, revision: latest.revision }
       }
       return { status: 'ready' as const, seq }
     })
   }
 
-  /** Invalidates any in-flight conflict reload of the edit dialog. */
-  const abandonGroupConflict = () => {
-    groupDialogSeq.current += 1
-  }
-  const abandonDeleteConflict = () => {
-    deleteDialogSeq.current += 1
-  }
   const runEndpointTest = async (endpoint: EgressEndpoint) => {
-    if (testing) return
-    setTesting(endpoint.id)
-    setNotice(null)
+    if (testingIds.has(endpoint.id) || testingBatch) return
+    setTestingIds((previous) => new Set(previous).add(endpoint.id))
+    setTestErrors((previous) => {
+      if (!(endpoint.id in previous)) return previous
+      const copy = { ...previous }
+      delete copy[endpoint.id]
+      return copy
+    })
     try {
-      const authorized = await session.authorize(
-        EGRESS_PROOF_ACTIONS.testEndpoint,
-        proofIds([endpoint.id])
-      )
-      if (!authorized) return
+      const request = session.beginRequest()
       try {
         const result = await testEgressEndpoint(
           endpoint.id,
-          authorized.proof,
-          authorized.request.signal
+          undefined,
+          request.signal
         )
         if (!session.isCurrent()) return
-        let message: string
-        if (result.eligible) message = t('Endpoint reachable')
-        else if (result.unavailable_reason) {
-          message = t('Test failed: {{reason}}', {
-            reason: egressUnavailableReasonLabel(result.unavailable_reason, t),
-          })
-        } else message = t('Endpoint unavailable')
-        setNotice(message)
+        if (!result.eligible) {
+          const reason = testFailureReason(result, t)
+          setTestErrors((previous) => ({
+            ...previous,
+            [endpoint.id]: reason,
+          }))
+          setNotice(t('Test failed: {{reason}}', { reason }))
+        } else {
+          setNotice(t('Endpoint reachable'))
+        }
         refresh()
       } finally {
-        authorized.request.finish()
+        request.finish()
       }
     } catch (caught: unknown) {
-      setNotice(
+      const message =
         caught instanceof EgressIdError
           ? t('Egress ID exceeds the safe integer range')
           : getServerErrorMessage(caught, t('Operation failed'))
-      )
+      setTestErrors((previous) => ({ ...previous, [endpoint.id]: message }))
+      setNotice(message)
     } finally {
-      setTesting(null)
+      setTestingIds((previous) => {
+        const next = new Set(previous)
+        next.delete(endpoint.id)
+        return next
+      })
     }
+  }
+  const runAllEndpointTests = async () => {
+    if (testingBatch || testingIds.size > 0) return
+    const targets = catalog.endpoints.filter((endpoint) => endpoint.enabled)
+    if (targets.length === 0) return
+    setTestingBatch(true)
+    setNotice(null)
+    const errors: Record<string, string> = {}
+    for (const endpoint of targets) {
+      if (!session.isCurrent()) return
+      try {
+        const request = session.beginRequest()
+        try {
+          const result = await testEgressEndpoint(
+            endpoint.id,
+            undefined,
+            request.signal
+          )
+          if (!session.isCurrent()) return
+          if (!result.eligible) {
+            errors[endpoint.id] = testFailureReason(result, t)
+          }
+        } finally {
+          request.finish()
+        }
+      } catch (caught: unknown) {
+        errors[endpoint.id] =
+          caught instanceof EgressIdError
+            ? t('Egress ID exceeds the safe integer range')
+            : getServerErrorMessage(caught, t('Operation failed'))
+      }
+    }
+    setTestErrors(errors)
+    setTestingBatch(false)
+    refresh()
   }
 
   return (
-    <div className='flex min-h-0 flex-1 flex-col gap-3'>
+    <div
+      ref={pollingVisibility.ref}
+      className='flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto'
+    >
       {notice && (
-        <p role='status' className='text-muted-foreground shrink-0 text-sm'>
+        <p
+          role='status'
+          className='text-muted-foreground shrink-0 px-1 text-sm'
+        >
           {notice}
         </p>
       )}
@@ -188,45 +217,60 @@ export function EgressManagement() {
         isError={catalog.isError}
         isIncomplete={catalog.isIncomplete}
         loaded={catalog.loaded}
-        onRetry={() => void catalog.refetch()}
-        testingId={testing}
+        groupNames={
+          new Map(catalog.groups.map((group) => [group.id, group.name]))
+        }
+        onRetry={refresh}
+        testingIds={testingIds}
+        testErrors={testErrors}
+        testingBatch={testingBatch}
         onTest={(endpoint) => void runEndpointTest(endpoint)}
-        onEditDomain={(endpoint) => setEditingDomain(endpoint)}
+        onTestAll={() => void runAllEndpointTests()}
+        onBulkEditDomains={() => setBulkEditing(true)}
+        onDomainSaved={(_endpoint, domain) => {
+          setNotice(
+            domain
+              ? t('Domain saved: {{domain}}', { domain })
+              : t('Domain cleared')
+          )
+          refresh()
+        }}
       />
-      {editingDomain && (
-        <EgressDomainDialog
-          endpoint={editingDomain}
-          onClose={() => setEditingDomain(null)}
+      {bulkEditing && (
+        <EgressBulkDomainDialog
+          endpoints={catalog.endpoints}
+          onClose={() => setBulkEditing(false)}
           onSaved={() => {
-            setEditingDomain(null)
-            setNotice(t('Domain saved'))
+            setBulkEditing(false)
+            setNotice(t('Domains saved'))
             refresh()
           }}
         />
       )}
-      <div className='flex min-h-0 flex-1 flex-col'>
-        <div className='flex shrink-0 items-center justify-between gap-2'>
-          <p className='text-sm font-medium'>{t('Region groups')}</p>
+      <div className='flex shrink-0 flex-col gap-2'>
+        <div className='flex items-center justify-between gap-2'>
+          <p className='text-sm font-semibold'>{t('Region groups')}</p>
           <Button size='sm' onClick={() => setCreating(true)}>
             {t('Create region group')}
           </Button>
         </div>
         <EgressGroupsPanel
           groups={catalog.groups}
+          endpoints={catalog.endpoints}
           isPending={catalog.isLoading}
           isError={catalog.isError}
           isIncomplete={catalog.isIncomplete}
           loaded={catalog.loaded}
-          onRetry={() => void catalog.refetch()}
+          onRetry={refresh}
           onCreate={() => setCreating(true)}
           onEdit={(group) => {
-            abandonGroupConflict()
+            groupDialogSeq.current += 1
             setExpectedRevision(undefined)
             setGroupConflict({ status: 'idle' })
             setEditing(group)
           }}
           onDelete={(group) => {
-            abandonDeleteConflict()
+            deleteDialogSeq.current += 1
             setDeletingRevision(undefined)
             setDeleteConflict({ status: 'idle' })
             setDeleting(group)
@@ -243,8 +287,6 @@ export function EgressManagement() {
           onExpectedRevisionChange={(revision) => {
             setExpectedRevision(revision)
             groupSentRevision.current = revision
-            // Accepting the latest revision ends the conflict: the dialog is
-            // controlled by this parent state, so it must go back to idle.
             setGroupConflict({ status: 'idle' })
           }}
           onRevisionSubmit={(revision) => {
@@ -264,14 +306,14 @@ export function EgressManagement() {
             return outcome
           }}
           onClose={() => {
-            abandonGroupConflict()
+            groupDialogSeq.current += 1
             setCreating(false)
             setEditing(null)
             setExpectedRevision(undefined)
             setGroupConflict({ status: 'idle' })
           }}
           onSaved={() => {
-            abandonGroupConflict()
+            groupDialogSeq.current += 1
             setCreating(false)
             setEditing(null)
             setExpectedRevision(undefined)
@@ -307,13 +349,13 @@ export function EgressManagement() {
             return outcome
           }}
           onClose={() => {
-            abandonDeleteConflict()
+            deleteDialogSeq.current += 1
             setDeleting(null)
             setDeletingRevision(undefined)
             setDeleteConflict({ status: 'idle' })
           }}
           onDeleted={() => {
-            abandonDeleteConflict()
+            deleteDialogSeq.current += 1
             setDeleting(null)
             setDeletingRevision(undefined)
             setDeleteConflict({ status: 'idle' })
@@ -325,124 +367,46 @@ export function EgressManagement() {
   )
 }
 
-function endpointKindLabel(kind: string, t: (key: string) => string) {
-  switch (kind) {
-    case 'cluster_node':
-      return t('Cluster node')
-    case 'proxy':
-      return t('External proxy')
-    case 'mihomo_node':
-      return t('Managed engine node')
-    default:
-      return kind
+/** Short failure reason for a probe result: code first, HTTP status second. */
+function testFailureReason(
+  result: EgressEndpointTestResult,
+  t: (key: string, options?: Record<string, unknown>) => string
+): string {
+  if (result.failure_reason) {
+    return egressFailureText(
+      {
+        id: '',
+        kind: 'cluster_node',
+        source_key: '',
+        name: '',
+        group_ids: [],
+        enabled: true,
+        online: false,
+        eligible: false,
+        unavailable_reason: result.unavailable_reason ?? '',
+        relay_url: '',
+        exit_ip: null,
+        region: null,
+        latency_ms: result.latency_ms,
+        checked_at: result.checked_at,
+        bound_channel_count: 0,
+        probe_state: 'failed',
+        failure_reason: result.failure_reason,
+        failure_detail: result.failure_detail,
+      },
+      t as never
+    )
   }
+  if (result.unavailable_reason) {
+    return t(result.unavailable_reason)
+  }
+  return t('Probe failed')
 }
 
-/** Edits the relay domain of one cluster node endpoint. */
-export function EgressDomainDialog(props: {
-  endpoint: EgressEndpoint
-  onClose: () => void
-  onSaved: () => void
-}) {
-  const { t } = useTranslation()
-  const session = useProxySession()
-  const [value, setValue] = useState(clusterEndpointDomain(props.endpoint))
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const submit = async () => {
-    if (busy) return
-    const checked = validateClusterDomain(value)
-    if (!checked.ok) {
-      setError(t(checked.error || 'Invalid domain'))
-      return
-    }
-    setError('')
-    setBusy(true)
-    try {
-      const authorized = await session.authorize(
-        EGRESS_PROOF_ACTIONS.updateDomain,
-        proofIds([props.endpoint.id])
-      )
-      if (!authorized) return
-      try {
-        await updateEgressEndpointDomain(
-          props.endpoint.id,
-          checked.domain,
-          authorized.proof,
-          authorized.request.signal
-        )
-        if (session.isCurrent()) props.onSaved()
-      } finally {
-        authorized.request.finish()
-      }
-    } catch (caught: unknown) {
-      if (session.isCurrent()) {
-        setError(
-          caught instanceof EgressIdError
-            ? t('Egress ID exceeds the safe integer range')
-            : getServerErrorMessage(caught, t('Failed to save the domain'))
-        )
-      }
-    } finally {
-      if (session.isCurrent()) setBusy(false)
-    }
-  }
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !busy) props.onClose()
-      }}
-      title={t('Edit domain {{name}}', {
-        name: props.endpoint.source_key || props.endpoint.id,
-      })}
-      contentClassName='sm:max-w-md'
-    >
-      <form
-        className='space-y-4'
-        onSubmit={(event) => {
-          event.preventDefault()
-          void submit()
-        }}
-      >
-        <div className='space-y-2'>
-          <Label htmlFor='egress-domain'>{t('Domain')}</Label>
-          <Input
-            id='egress-domain'
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            placeholder='hk-1.example.com'
-            maxLength={253}
-            disabled={busy}
-            aria-invalid={error ? true : undefined}
-          />
-        </div>
-        {error && (
-          <p role='alert' className='text-destructive text-sm'>
-            {error}
-          </p>
-        )}
-        <div className='flex flex-wrap justify-end gap-2'>
-          <Button
-            type='button'
-            variant='outline'
-            disabled={busy}
-            onClick={props.onClose}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button type='submit' disabled={busy}>
-            {t(busy ? 'Saving...' : 'Save domain')}
-          </Button>
-        </div>
-      </form>
-    </Dialog>
-  )
-}
-
-/** Region groups list; data is supplied by EgressManagement's catalog hook. */
+/** Region group cards: three columns on wide screens, two on tablets. */
 export function EgressGroupsPanel(props: {
   groups: EgressGroup[]
+  endpoints?: EgressEndpoint[]
   isPending: boolean
   isError: boolean
   isIncomplete?: boolean
@@ -453,7 +417,8 @@ export function EgressGroupsPanel(props: {
   onEdit: (group: EgressGroup) => void
   onDelete: (group: EgressGroup) => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   if (props.isError) {
     return (
       <ErrorState
@@ -464,15 +429,13 @@ export function EgressGroupsPanel(props: {
   }
   if (props.isPending) {
     return (
-      <p className='text-muted-foreground p-4 text-sm'>{t('Loading...')}</p>
+      <p className='text-muted-foreground p-2 text-sm'>{t('Loading...')}</p>
     )
   }
-  // An empty list is only an authoritative empty directory after a complete
-  // load; an incomplete or failed load keeps the warning visible.
   const loaded = props.loaded ?? !props.isIncomplete
   if (props.groups.length === 0 && loaded) {
     return (
-      <div className='flex flex-col items-start gap-3 p-4 text-sm'>
+      <div className='flex flex-col items-start gap-3 rounded-lg border p-4 text-sm'>
         <p className='text-muted-foreground'>{t('No region groups yet.')}</p>
         <Button size='sm' onClick={props.onCreate}>
           {t('Create region group')}
@@ -480,8 +443,11 @@ export function EgressGroupsPanel(props: {
       </div>
     )
   }
+  const endpointsById = new Map(
+    (props.endpoints ?? []).map((endpoint) => [endpoint.id, endpoint])
+  )
   return (
-    <div className='flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1'>
+    <div className='flex flex-col gap-2'>
       {props.isIncomplete && (
         <p className='text-destructive text-xs' role='alert'>
           {t(
@@ -490,208 +456,115 @@ export function EgressGroupsPanel(props: {
         </p>
       )}
       {!loaded && props.groups.length === 0 && (
-        <p className='text-muted-foreground p-4 text-sm'>
+        <p className='text-muted-foreground p-2 text-sm'>
           {t('Egress catalog is not loaded yet')}
         </p>
       )}
-      {props.groups.map((group) => (
-        <div
-          key={group.id}
-          className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-3'
-        >
-          <div className='min-w-0 space-y-1'>
-            <div className='flex flex-wrap items-center gap-2'>
-              <span className='font-medium break-all'>{group.name}</span>
-              <Badge variant='outline'>#{group.id}</Badge>
-              {!group.enabled && (
-                <Badge variant='secondary'>{t('Disabled')}</Badge>
-              )}
-            </div>
-            {group.description && (
-              <p className='text-muted-foreground text-xs break-words'>
-                {group.description}
-              </p>
-            )}
-            <p className='text-muted-foreground text-xs'>
-              {t('{{eligible}} / {{total}} nodes available', {
-                eligible: group.eligible_count,
-                total: group.endpoint_ids.length,
-              })}
-              {' · '}
-              {t('{{count}} channels bound', {
-                count: group.bound_channel_count,
-              })}
-            </p>
-          </div>
-          <div className='flex flex-wrap items-center gap-2'>
-            <Button
-              size='sm'
-              variant='outline'
-              aria-label={t('Edit group {{name}}', { name: group.name })}
-              onClick={() => props.onEdit(group)}
+      <div className='grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3'>
+        {props.groups.map((group) => {
+          const onlineCount = group.endpoint_ids.filter((id) => {
+            const endpoint = endpointsById.get(id)
+            return endpoint !== undefined && !egressProbeFailed(endpoint)
+          }).length
+          return (
+            <article
+              key={group.id}
+              className='bg-card flex min-w-0 flex-col gap-2 rounded-lg border p-3'
             >
-              {t('Edit')}
-            </Button>
-            <Button
-              size='sm'
-              variant='outline'
-              aria-label={t('Delete group {{name}}', { name: group.name })}
-              onClick={() => props.onDelete(group)}
-            >
-              {t('Delete')}
-            </Button>
-          </div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-/** Cluster nodes list; data comes from EgressManagement's catalog hook. */
-export function EgressEndpointsPanel(props: {
-  endpoints: EgressEndpoint[]
-  isPending: boolean
-  isError: boolean
-  isIncomplete?: boolean
-  /** True only after a complete directory was loaded. */
-  loaded?: boolean
-  onRetry: () => void
-  testingId?: string | null
-  onTest?: (endpoint: EgressEndpoint) => void
-  onEditDomain?: (endpoint: EgressEndpoint) => void
-}) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  if (props.isError) {
-    return (
-      <ErrorState
-        title={t('Failed to load egress endpoints')}
-        onRetry={props.onRetry}
-      />
-    )
-  }
-  const endpoints = props.endpoints
-  const loaded = props.loaded ?? !props.isIncomplete
-  if (!props.isPending && endpoints.length === 0) {
-    return (
-      <div className='space-y-1 p-4'>
-        {props.isIncomplete && (
-          <p className='text-destructive text-xs' role='alert'>
-            {t(
-              'Egress catalog is incomplete: some nodes or groups were not loaded'
-            )}
-          </p>
-        )}
-        <p className='text-muted-foreground text-sm'>
-          {loaded
-            ? t('No egress endpoints registered yet.')
-            : t('Egress catalog is not loaded yet')}
-        </p>
-      </div>
-    )
-  }
-  return (
-    <div className='min-h-0 flex-1 overflow-auto'>
-      {props.isIncomplete && (
-        <p className='text-destructive p-2 text-xs' role='alert'>
-          {t(
-            'Egress catalog is incomplete: some nodes or groups were not loaded'
-          )}
-        </p>
-      )}
-      {props.isPending && (
-        <p className='text-muted-foreground p-4 text-sm'>{t('Loading...')}</p>
-      )}
-      {!props.isPending && (
-        <table className='w-full min-w-[720px] text-left text-xs'>
-          <thead className='text-muted-foreground'>
-            <tr>
-              <th className='p-2 font-medium'>{t('Name')}</th>
-              <th className='p-2 font-medium'>{t('Kind')}</th>
-              <th className='p-2 font-medium'>{t('Status')}</th>
-              <th className='p-2 font-medium'>{t('Relay address')}</th>
-              <th className='p-2 font-medium'>{t('Exit IP')}</th>
-              <th className='p-2 font-medium'>{t('Region')}</th>
-              <th className='p-2 font-medium'>{t('Latency')}</th>
-              <th className='p-2 font-medium'>{t('Region groups')}</th>
-              {(props.onTest || props.onEditDomain) && (
-                <th className='p-2 font-medium'>{t('Actions')}</th>
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {endpoints.map((endpoint: EgressEndpoint) => (
-              <tr key={endpoint.id} className='border-t'>
-                <td className='p-2 break-all'>
-                  <span className='font-mono text-[11px]'>
-                    {endpoint.source_key}
-                  </span>
-                  <span className='sr-only'>{endpoint.name}</span>
-                </td>
-                <td className='p-2'>{endpointKindLabel(endpoint.kind, t)}</td>
-                <td className='p-2'>
-                  <Badge variant={endpoint.eligible ? 'default' : 'secondary'}>
-                    {endpoint.eligible
-                      ? t('Available')
-                      : egressUnavailableReasonLabel(
-                          endpoint.unavailable_reason || 'unknown',
-                          t
-                        )}
-                  </Badge>
-                </td>
-                <td className='p-2 font-mono break-all'>
-                  {endpoint.relay_url || '-'}
-                </td>
-                <td className='p-2 font-mono'>{endpoint.exit_ip ?? '-'}</td>
-                <td className='p-2'>{endpoint.region ?? '-'}</td>
-                <td className='p-2'>
-                  {endpoint.latency_ms === null
-                    ? '-'
-                    : `${formatNumber(endpoint.latency_ms, locale)} ms`}
-                </td>
-                <td className='p-2'>
-                  {endpoint.group_ids.length > 0
-                    ? endpoint.group_ids.map((id) => `#${id}`).join(', ')
-                    : '-'}
-                </td>
-                {(props.onTest || props.onEditDomain) && (
-                  <td className='flex flex-wrap items-center gap-1 p-2'>
-                    <Button
-                      size='sm'
+              <div className='flex items-start justify-between gap-2'>
+                <div className='min-w-0 space-y-0.5'>
+                  <div className='flex flex-wrap items-center gap-1.5'>
+                    <span className='truncate text-sm font-semibold'>
+                      {group.name}
+                    </span>
+                    <Badge
                       variant='outline'
-                      disabled={
-                        !endpoint.enabled || props.testingId === endpoint.id
-                      }
-                      aria-label={t('Test {{name}}', {
-                        name: endpoint.name || endpoint.source_key,
-                      })}
-                      onClick={() => props.onTest?.(endpoint)}
+                      className='h-5 px-1.5 text-[11px]'
                     >
-                      {t('Test')}
-                    </Button>
-                    {props.onEditDomain && (
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={
-                          endpoint.kind !== 'cluster_node' ||
-                          props.testingId === endpoint.id
-                        }
-                        aria-label={t('Edit domain {{name}}', {
-                          name: endpoint.source_key || endpoint.id,
-                        })}
-                        onClick={() => props.onEditDomain?.(endpoint)}
+                      #{group.id}
+                    </Badge>
+                    {!group.enabled && (
+                      <Badge
+                        variant='secondary'
+                        className='h-5 px-1.5 text-[11px]'
                       >
-                        {t('Domain')}
-                      </Button>
+                        {t('Disabled')}
+                      </Badge>
                     )}
-                  </td>
+                  </div>
+                  {group.description && (
+                    <p className='text-muted-foreground text-xs break-words'>
+                      {group.description}
+                    </p>
+                  )}
+                </div>
+                <div className='flex shrink-0 items-center gap-1'>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    aria-label={t('Edit group {{name}}', { name: group.name })}
+                    onClick={() => props.onEdit(group)}
+                  >
+                    {t('Edit')}
+                  </Button>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    aria-label={t('Delete group {{name}}', {
+                      name: group.name,
+                    })}
+                    onClick={() => props.onDelete(group)}
+                  >
+                    {t('Delete')}
+                  </Button>
+                </div>
+              </div>
+              <dl className='grid grid-cols-2 gap-2 text-xs'>
+                <div>
+                  <dt className='text-muted-foreground'>{t('Members')}</dt>
+                  <dd className='font-mono tabular-nums'>
+                    {formatNumber(group.endpoint_ids.length, locale)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className='text-muted-foreground'>{t('Online')}</dt>
+                  <dd className='font-mono tabular-nums'>
+                    {formatNumber(onlineCount, locale)}
+                  </dd>
+                </div>
+              </dl>
+              <div className='flex flex-wrap items-center gap-1'>
+                {group.endpoint_ids.length === 0 ? (
+                  <span className='text-muted-foreground text-xs'>-</span>
+                ) : (
+                  group.endpoint_ids.map((id) => {
+                    const endpoint = endpointsById.get(id)
+                    const failed =
+                      endpoint !== undefined && egressProbeFailed(endpoint)
+                    return (
+                      <Badge
+                        key={id}
+                        variant='outline'
+                        className='h-5 px-1.5 text-[11px]'
+                      >
+                        <span
+                          className={
+                            failed
+                              ? 'bg-destructive me-1 size-1.5 rounded-full'
+                              : 'bg-emerald-500 me-1 size-1.5 rounded-full'
+                          }
+                          aria-hidden='true'
+                        />
+                        {endpoint?.name || endpoint?.source_key || `#${id}`}
+                      </Badge>
+                    )
+                  })
                 )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+              </div>
+            </article>
+          )
+        })}
+      </div>
     </div>
   )
 }
