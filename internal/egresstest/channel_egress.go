@@ -32,15 +32,15 @@ const channelEgressTestSecret = "synthetic-domain-relay-secret-0123456789abcdef"
 // an outer TLS reverse proxy, and every upstream dial is forced through node-b.
 // A counter on node-a's local dialer makes any silent local fallback visible.
 type ChannelEgressFixture struct {
-	T                  *testing.T
-	Channel            *model.Channel
-	Settings           dto.ChannelSettings
+	T            *testing.T
+	Channel      *model.Channel
+	Settings     dto.ChannelSettings
 	UpstreamHits atomic.Int32
 	// ServeUpstream answers the bound node's upstream request instead of the
 	// generic JSON reply. It returns handled=false for a request the default
 	// reply should serve.
-	ServeUpstream func(*http.Request) (*http.Response, bool)
-	UpstreamURL   atomic.Value
+	ServeUpstream      func(*http.Request) (*http.Response, bool)
+	UpstreamURL        atomic.Value
 	UpstreamBody       atomic.Value
 	UpstreamTrace      atomic.Value
 	UpstreamReply      atomic.Value
