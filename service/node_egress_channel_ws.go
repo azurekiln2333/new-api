@@ -377,7 +377,17 @@ func dialNodeEgressUpstreamWebSocket(decision *nodeEgressDecision, targetURL str
 	}
 	clean := header.Clone()
 	clean.Del(nodeEgressWSControlHeader)
-	conn, response, err := dialer.Dial(targetURL, clean)
+	conn, err := nodeEgressUpstreamWSDial(dialer, targetURL, clean)
+	if err != nil {
+		return nil, nodeEgressReasonError(nodeEgressReasonUnreachable)
+	}
+	return conn, nil
+}
+
+// nodeEgressUpstreamWSDial is the single upstream WebSocket dial of the bound
+// node; tests replace it only to pin the target to a local echo server.
+var nodeEgressUpstreamWSDial = func(dialer websocket.Dialer, targetURL string, header http.Header) (*websocket.Conn, error) {
+	conn, response, err := dialer.Dial(targetURL, header)
 	if response != nil && response.Body != nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1024))
 		_ = response.Body.Close()
@@ -387,6 +397,10 @@ func dialNodeEgressUpstreamWebSocket(decision *nodeEgressDecision, targetURL str
 	}
 	return conn, nil
 }
+
+// nodeEgressUpstreamWSCloseAll lets a test close the bound node's upstream
+// WebSocket without reaching into the receiver handler.
+var nodeEgressUpstreamWSCloseAll = func() {}
 
 // bridgeNodeEgressWebSockets forwards frames in both directions until either
 // side closes. Every goroutine it starts ends when the first close completes,

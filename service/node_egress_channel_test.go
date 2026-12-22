@@ -1,0 +1,517 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const channelEgressTestSecret = "synthetic-domain-relay-secret-0123456789abcdef"
+
+// channelEgressTwoInstances is the real two-node fixture: node-a owns the
+// channel, node-b is the bound egress node reached through the domain tunnel,
+// and every upstream request is served by an injected receiver-side dialer so
+// a direct dial from node-a is always visible as nextHits.
+type channelEgressTwoInstances struct {
+	channel      *model.Channel
+	settings     dto.ChannelSettings
+	decision     *nodeEgressDecision
+	target       nodeEgressRelayTarget
+	upstreamHits atomic.Int32
+	upstreamURL  atomic.Value
+	upstreamBody atomic.Value
+}
+
+func setupChannelEgressTwoInstances(t *testing.T, settingsMutate func(*dto.ChannelSettings)) *channelEgressTwoInstances {
+	t.Helper()
+	fixture := &channelEgressTwoInstances{}
+	managedProxyStoreFixture(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}, &model.Channel{}, &model.EgressEndpoint{}, &model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	prevRDB, prevRedisEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = rdb, true
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = prevRDB, prevRedisEnabled })
+
+	prevSecret := os.Getenv("NODE_RELAY_SECRET")
+	require.NoError(t, os.Setenv("NODE_RELAY_SECRET", channelEgressTestSecret))
+	t.Cleanup(func() { _ = os.Setenv("NODE_RELAY_SECRET", prevSecret) })
+
+	prevStart := common.StartTime
+	common.StartTime = time.Now().Unix() - 10
+	t.Cleanup(func() { common.StartTime = prevStart })
+	prevNodeName := common.NodeName
+	common.NodeName = "node-a"
+	t.Cleanup(func() { common.NodeName = prevNodeName })
+
+	_, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-a")
+	require.NoError(t, err)
+	remoteEndpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-b")
+	require.NoError(t, err)
+
+	settings := dto.ChannelSettings{
+		BaseURLs:       []string{"https://api.openai.com"},
+		EgressNodeMode: dto.EgressNodeModeInclude,
+		EgressNodeRefs: []string{"member:" + strconv.Itoa(remoteEndpoint.Id)},
+	}
+	if settingsMutate != nil {
+		settingsMutate(&settings)
+	}
+	require.NoError(t, settings.NormalizeEgressNodePolicy())
+	encodedSettings, err := common.Marshal(settings)
+	require.NoError(t, err)
+	setting := string(encodedSettings)
+	baseURL := "https://api.openai.com"
+	fixture.channel = &model.Channel{Type: constant.ChannelTypeOpenAI, Key: "sk-test", Name: "egress-coverage-test",
+		Models: "gpt-4o", Group: "default", BaseURL: &baseURL, Setting: &setting}
+	require.NoError(t, model.DB.Create(fixture.channel).Error)
+	fixture.settings = settings
+
+	now := common.GetTimestamp()
+	revisions, err := model.GetLatestSyncRevisions()
+	require.NoError(t, err)
+	syncInfo := map[string]NodeSyncTopicState{
+		model.SyncTopicEgress:   {Revision: revisions[model.SyncTopicEgress], AppliedAt: now},
+		model.SyncTopicChannels: {Revision: revisions[model.SyncTopicChannels], AppliedAt: now},
+	}
+	infoBytes, err := common.Marshal(SystemInstanceInfo{Sync: syncInfo, Egress: &SystemInstanceEgressInfo{
+		Ready: true, ProtocolVersion: NodeEgressProtocolVersion, Purposes: nodeEgressAdvertisedPurposes(),
+	}})
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "node-a", StartedAt: common.StartTime, LastSeenAt: now, Info: string(infoBytes)}).Error)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "node-b", StartedAt: common.StartTime + 1, LastSeenAt: now, Info: string(infoBytes)}).Error)
+
+	nodeSync.mu.Lock()
+	previousStates := nodeSync.states
+	previousFailed := nodeSync.listFailed
+	nodeSync.states = map[string]NodeSyncTopicState{
+		model.SyncTopicEgress:   {Revision: revisions[model.SyncTopicEgress], AppliedAt: now},
+		model.SyncTopicChannels: {Revision: revisions[model.SyncTopicChannels], AppliedAt: now},
+	}
+	nodeSync.listFailed = false
+	nodeSync.mu.Unlock()
+	t.Cleanup(func() {
+		nodeSync.mu.Lock()
+		nodeSync.states = previousStates
+		nodeSync.listFailed = previousFailed
+		nodeSync.mu.Unlock()
+	})
+
+	// An edge reverse proxy terminates outer HTTPS and forwards plain HTTP to
+	// node-b's handler, exactly like a real deployment behind Nginx or Caddy.
+	outerProxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.TLS = nil
+		nodeDomainRelayHandlerForIdentity("node-b", common.StartTime+1).ServeHTTP(w, r)
+	}))
+	t.Cleanup(outerProxy.Close)
+	parsedProxy, err := url.Parse(outerProxy.URL)
+	require.NoError(t, err)
+	targetOrigin := "https://" + parsedProxy.Host
+
+	domainsJSON, err := common.Marshal(map[string]string{"node-b": targetOrigin})
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.Option{Key: model.ProxyEgressNodeDomainsKey, Value: string(domainsJSON)}).Error)
+	require.NoError(t, PublishNodeEgressRuntimeSnapshot(t.Context()))
+
+	previousOuterTLS := nodeDomainOuterTLSConfig
+	previousOuterDial := nodeDomainDialContext
+	nodeDomainOuterTLSConfig = func(serverName string) *tls.Config {
+		config := outerProxy.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		config.ServerName = serverName
+		return config
+	}
+	nodeDomainDialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsedProxy.Host)
+	}
+	t.Cleanup(func() {
+		nodeDomainOuterTLSConfig = previousOuterTLS
+		nodeDomainDialContext = previousOuterDial
+	})
+
+	// The receiver's own upstream dial. Recording the URL and body here proves
+	// node-b received the request and made the only upstream call.
+	previousUpstreamClient := nodeEgressUpstreamClientFactory
+	nodeEgressUpstreamClientFactory = func(_ dto.ChannelSettings, target *url.URL) *http.Client {
+		return &http.Client{Transport: firstByteTestTransport(func(req *http.Request) (*http.Response, error) {
+			fixture.upstreamHits.Add(1)
+			fixture.upstreamURL.Store(req.Method + " " + target.String())
+			body, _ := io.ReadAll(req.Body)
+			fixture.upstreamBody.Store(string(body))
+			return &http.Response{StatusCode: http.StatusOK, Proto: "HTTP/1.1",
+				Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body:   io.NopCloser(bytes.NewBufferString(`{"ok":true}`))}, nil
+		})}
+	}
+	t.Cleanup(func() { nodeEgressUpstreamClientFactory = previousUpstreamClient })
+
+	// Only node-b is reachable; the local node factory fails loudly so a bug
+	// that dials from node-a surfaces as an error instead of a silent hit.
+	previousNodeClient := nodeEgressHTTPClientFactory
+	nodeEgressHTTPClientFactory = func(node, origin string) (*http.Client, error) {
+		if node == "node-b" && origin == targetOrigin {
+			return newNodeDomainClient(node, origin)
+		}
+		return nil, ErrNodeEgressUnavailable
+	}
+	t.Cleanup(func() { nodeEgressHTTPClientFactory = previousNodeClient })
+
+	var remote model.SystemInstance
+	require.NoError(t, model.DB.Where("node_name = ?", "node-b").First(&remote).Error)
+	observation := ProbeNodeEgress(t.Context(), &remote, nil)
+	require.True(t, observation.Eligible, "the bound node probe must succeed, reason=%q", observation.Reason)
+
+	snapshot := nodeEgressRuntimeSnapshot()
+	require.NotNil(t, snapshot)
+	fixture.decision, err = resolveNodeEgressPolicyWithPurpose(snapshot, fixture.channel.Id, settings, ChannelEgressRelayRequest, common.GetTimestamp())
+	require.NoError(t, err)
+	targets := nodeEgressRelayTargets(fixture.decision, "node-a", common.GetTimestamp())
+	require.Len(t, targets, 1)
+	fixture.target = targets[0]
+	return fixture
+}
+
+// countingTransport records any dial the local node attempts for a channel
+// request. The egress tests require it to stay at zero.
+func countingTransport(t *testing.T) (http.RoundTripper, *atomic.Int32) {
+	t.Helper()
+	hits := new(atomic.Int32)
+	return firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return nil, io.ErrUnexpectedEOF
+	}), hits
+}
+
+func channelEgressPurposeURL(purpose ChannelEgressPurpose) (string, string) {
+	if purpose == ChannelEgressRelayRequest {
+		return http.MethodPost, "https://api.openai.com/v1/chat/completions"
+	}
+	return http.MethodPost, "https://api.openai.com/v1/models"
+}
+
+// TestChannelEgressSendsEveryPurposeThroughBoundNode is the acceptance test: for
+// each channel purpose the request leaves from the bound node, the receiving
+// node validates and forwards it once, and the local node dials nothing.
+func TestChannelEgressSendsEveryPurposeThroughBoundNode(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	for _, purpose := range channelEgressPurposes {
+		if purpose == ChannelEgressWebSocket {
+			continue // The WebSocket lifecycle tests cover this purpose.
+		}
+		t.Run(string(purpose), func(t *testing.T) {
+			next, localHits := countingTransport(t)
+			transport, err := ChannelEgressTransport(t.Context(), ChannelEgressRequest{
+				ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: purpose,
+			}, next)
+			require.NoError(t, err)
+			method, rawURL := channelEgressPurposeURL(purpose)
+			before := fixture.upstreamHits.Load()
+			body := `{"model":"gpt-4o"}`
+			request, err := http.NewRequestWithContext(t.Context(), method, rawURL, strings.NewReader(body))
+			require.NoError(t, err)
+			request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
+			request.Header.Set("Authorization", "Bearer sk-test")
+			response, err := transport.RoundTrip(request)
+			require.NoError(t, err)
+			defer response.Body.Close()
+			assert.Equal(t, http.StatusOK, response.StatusCode)
+			payload, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			assert.Equal(t, `{"ok":true}`, string(payload))
+			assert.Equal(t, int32(1), fixture.upstreamHits.Load()-before, "the bound node must forward the request exactly once")
+			assert.Equal(t, method+" "+rawURL, fixture.upstreamURL.Load())
+			assert.Zero(t, localHits.Load(), "the local node must never dial a bound channel directly")
+		})
+	}
+}
+
+// TestChannelEgressBoundNodeOfflineFailsWithoutDirectDial proves an unavailable
+// node reports the reason and never silently leaves from the local instance.
+func TestChannelEgressBoundNodeOfflineFailsWithoutDirectDial(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	nodeEgressProbes.Lock()
+	previous := nodeEgressProbes.observations
+	nodeEgressProbes.observations = make(map[nodeEgressProbeKey]NodeEgressProbeObservation)
+	nodeEgressProbes.Unlock()
+	t.Cleanup(func() {
+		nodeEgressProbes.Lock()
+		nodeEgressProbes.observations = previous
+		nodeEgressProbes.Unlock()
+	})
+
+	next, localHits := countingTransport(t)
+	transport, err := ChannelEgressTransport(t.Context(), ChannelEgressRequest{
+		ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: ChannelEgressModelDiscovery,
+	}, next)
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.openai.com/v1/models", nil)
+	require.NoError(t, err)
+	_, err = transport.RoundTrip(request)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), nodeEgressReasonNodeOffline)
+	assert.Zero(t, localHits.Load(), "a bound node outage must never fall back to the local instance")
+	assert.Zero(t, fixture.upstreamHits.Load())
+
+	_, err = ChannelEgressClient(t.Context(), ChannelEgressRequest{ChannelID: 0, Settings: fixture.settings, Purpose: ChannelEgressModelDiscovery})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), nodeEgressReasonDraftChannel, "an unsaved bound channel must be refused, not dialed locally")
+}
+
+// TestChannelEgressRefusesHostOutsidePurposeAllowlist proves the receiver's own
+// snapshot, not the sender's URL, decides what a bound node will reach.
+func TestChannelEgressRefusesHostOutsidePurposeAllowlist(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	decision := fixture.decision
+	for _, tc := range []struct {
+		name    string
+		purpose ChannelEgressPurpose
+		method  string
+		raw     string
+		host    string
+		allowed bool
+	}{
+		{name: "channel host", purpose: ChannelEgressModelDiscovery, method: http.MethodGet, raw: "https://api.openai.com/v1/models", allowed: true},
+		{name: "unknown host", purpose: ChannelEgressModelDiscovery, method: http.MethodGet, raw: "https://attacker.example/v1/models"},
+		{name: "path traversal", purpose: ChannelEgressModelDiscovery, method: http.MethodGet, raw: "https://api.openai.com/v1/../models"},
+		{name: "userinfo", purpose: ChannelEgressModelDiscovery, method: http.MethodGet, raw: "https://user@api.openai.com/v1/models"},
+		{name: "plaintext", purpose: ChannelEgressModelDiscovery, method: http.MethodGet, raw: "http://api.openai.com/v1/models"},
+		{name: "websocket escaped as http", purpose: ChannelEgressModelDiscovery, method: http.MethodGet, raw: "wss://api.openai.com/v1/models"},
+		{name: "host header mismatch", purpose: ChannelEgressModelDiscovery, method: http.MethodGet, raw: "https://api.openai.com/v1/models", host: "attacker.example"},
+		{name: "method outside purpose", purpose: ChannelEgressCredential, method: http.MethodGet, raw: "https://api.openai.com/v1/models"},
+		{name: "official host for wrong channel type", purpose: ChannelEgressCredential, method: http.MethodPost, raw: "https://aip.baidubce.com/token"},
+		{name: "websocket purpose", purpose: ChannelEgressWebSocket, method: http.MethodGet, raw: "wss://api.openai.com/v1/realtime", allowed: true},
+		{name: "relay path", purpose: ChannelEgressRelayRequest, method: http.MethodPost, raw: "https://api.openai.com/v1/chat/completions", allowed: true},
+		{name: "relay unsupported path", purpose: ChannelEgressRelayRequest, method: http.MethodPost, raw: "https://api.openai.com/v1/unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.allowed, ChannelEgressAllowedDestination(decision, tc.purpose, tc.method, tc.raw, tc.host))
+		})
+	}
+	assert.False(t, ChannelEgressAllowedDestination(nil, ChannelEgressModelDiscovery, http.MethodGet, "https://api.openai.com/v1/models", ""))
+	assert.False(t, ChannelEgressAllowedDestination(decision, "", http.MethodGet, "https://api.openai.com/v1/models", ""))
+	assert.False(t, ChannelEgressAllowedDestination(decision, ChannelEgressPurpose("invented"), http.MethodGet, "https://api.openai.com/v1/models", ""))
+}
+
+// TestChannelEgressRefusesOlderTargetNode proves a node that does not advertise
+// the purpose is refused with an explicit reason instead of receiving a control
+// its older protocol cannot decode.
+func TestChannelEgressRefusesOlderTargetNode(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		info       *SystemInstanceEgressInfo
+		relay      bool
+		discovery  bool
+		websocket  bool
+		credential bool
+	}{
+		{name: "nil egress", info: nil, relay: false, discovery: false, websocket: false, credential: false},
+		{name: "ready without purposes", info: &SystemInstanceEgressInfo{Ready: true, ProtocolVersion: NodeEgressProtocolVersion}, relay: true, discovery: false, websocket: false, credential: false},
+		{name: "older protocol", info: &SystemInstanceEgressInfo{Ready: true, ProtocolVersion: NodeEgressProtocolVersion - 1, Purposes: nodeEgressAdvertisedPurposes()}, relay: false, discovery: false, websocket: false, credential: false},
+		{name: "current protocol", info: &SystemInstanceEgressInfo{Ready: true, ProtocolVersion: NodeEgressProtocolVersion, Purposes: nodeEgressAdvertisedPurposes()}, relay: true, discovery: true, websocket: true, credential: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.relay, ChannelEgressPurposeAdvertised(tc.info, ChannelEgressRelayRequest))
+			assert.Equal(t, tc.discovery, ChannelEgressPurposeAdvertised(tc.info, ChannelEgressModelDiscovery))
+			assert.Equal(t, tc.websocket, ChannelEgressPurposeAdvertised(tc.info, ChannelEgressWebSocket))
+			assert.Equal(t, tc.credential, ChannelEgressPurposeAdvertised(tc.info, ChannelEgressCredential))
+		})
+	}
+}
+
+// channelEgressBridgeServer serves node-b's WebSocket bridge on a plain local
+// listener. The bridge dialer is redirected here, and the receiving node's
+// upstream dial is pinned to a local echo server.
+func channelEgressBridgeServer(t *testing.T, fixture *channelEgressTwoInstances) string {
+	t.Helper()
+	upstreamConns := sync.Map{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		upstreamConns.Store(conn, conn)
+		for {
+			messageType, payload, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			if err := conn.WriteMessage(messageType, payload); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	server := httptest.NewServer(nodeEgressWSHandlerForIdentity(fixture.target.origin, "node-b", common.StartTime+1, true))
+	t.Cleanup(server.Close)
+
+	previousBridge := dialNodeEgressBridgeURL
+	dialNodeEgressBridgeURL = func(dialer websocket.Dialer, _ string, control []byte) (*websocket.Conn, error) {
+		conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+NodeEgressWSInternalPath,
+			http.Header{nodeEgressWSControlHeader: []string{base64.RawURLEncoding.EncodeToString(control)}})
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
+		return conn, err
+	}
+	previousUpstream := nodeEgressUpstreamWSDial
+	previousClose := nodeEgressUpstreamWSCloseAll
+	nodeEgressUpstreamWSCloseAll = func() {
+		upstreamConns.Range(func(_, value any) bool {
+			if conn, ok := value.(*websocket.Conn); ok {
+				_ = conn.Close()
+			}
+			return true
+		})
+	}
+	nodeEgressUpstreamWSDial = func(dialer websocket.Dialer, _ string, header http.Header) (*websocket.Conn, error) {
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(upstream.URL, "http"), header)
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
+	}
+	t.Cleanup(func() {
+		dialNodeEgressBridgeURL = previousBridge
+		nodeEgressUpstreamWSDial = previousUpstream
+		nodeEgressUpstreamWSCloseAll = previousClose
+	})
+
+	// A local test server substitutes for node-b's outer HTTPS domain listener:
+	// it pins the origin to the receiver's own domain and forwards the signed
+	// WebSocket bridge to the real handler.
+	return server.URL
+}
+
+// TestChannelEgressWebSocketBidirectional proves a channel-bound WebSocket is
+// dialed by the bound node and carries frames in both directions.
+func TestChannelEgressWebSocketBidirectional(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	channelEgressBridgeServer(t, fixture)
+
+	conn, err := DialChannelEgressWebSocket(ChannelEgressRequest{
+		ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: ChannelEgressWebSocket,
+	}, "wss://api.openai.com/v1/realtime", http.Header{"Authorization": []string{"Bearer sk-test"}})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("hello-upstream")))
+	_, message, err := conn.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, "hello-upstream", string(message), "the bound node must carry the client frame upstream and back")
+}
+
+// TestChannelEgressWebSocketClosesWithEitherSide proves the bridge releases both
+// connections and its goroutines when the client or the upstream closes first.
+func TestChannelEgressWebSocketClosesWithEitherSide(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	before := runtime.NumGoroutine()
+	for _, tc := range []struct {
+		name        string
+		closeClient bool
+	}{
+		{name: "client closes", closeClient: true},
+		{name: "upstream closes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channelEgressBridgeServer(t, fixture)
+			conn, err := DialChannelEgressWebSocket(ChannelEgressRequest{
+				ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: ChannelEgressWebSocket,
+			}, "wss://api.openai.com/v1/realtime", http.Header{})
+			require.NoError(t, err)
+			require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("ping")))
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, _, err = conn.ReadMessage()
+			require.NoError(t, err)
+
+			if tc.closeClient {
+				require.NoError(t, conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "")))
+				_ = conn.Close()
+			} else {
+				nodeEgressUpstreamWSCloseAll()
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			for range 5 {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					break
+				}
+			}
+			_ = conn.Close()
+		})
+	}
+	assert.Eventually(t, func() bool { return runtime.NumGoroutine() <= before+6 }, 10*time.Second, 100*time.Millisecond,
+		"a closed bridge must not leave goroutines behind")
+}
+
+// TestChannelEgressWebSocketRejectsReplaySecondHopAndUnknownOrigin proves the
+// bridge keeps single-hop, replay and origin protection for WebSockets.
+func TestChannelEgressWebSocketRejectsReplaySecondHopAndUnknownOrigin(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	bridgeURL := channelEgressBridgeServer(t, fixture)
+	bridgeWS := "ws" + strings.TrimPrefix(bridgeURL, "http") + NodeEgressWSInternalPath
+
+	buildControl := func(mutate func(*nodeEgressWSRequest)) []byte {
+		now := common.GetTimestamp()
+		control := nodeEgressWSRequest{Version: NodeEgressProtocolVersion, Action: "relay-ws", Purpose: string(ChannelEgressWebSocket),
+			Source: "node-a", SourceStartedAt: common.StartTime, Target: "node-b", StartedAt: common.StartTime + 1,
+			Origin: fixture.target.origin, Timestamp: now, Nonce: "nonce-" + strconv.FormatInt(now, 10) + "-0123456789", Hop: 1,
+			ChannelID: fixture.channel.Id, Revision: fixture.decision.revision, ChannelRevision: fixture.decision.channelRevision,
+			PolicyDigest: fixture.decision.digest, URL: "wss://api.openai.com/v1/realtime"}
+		if mutate != nil {
+			mutate(&control)
+		}
+		control.MAC = control.signatureWithMode(true)
+		encoded, err := common.Marshal(control)
+		require.NoError(t, err)
+		return encoded
+	}
+	dial := func(encoded []byte) error {
+		conn, response, err := websocket.DefaultDialer.Dial(bridgeWS,
+			http.Header{nodeEgressWSControlHeader: []string{base64.RawURLEncoding.EncodeToString(encoded)}})
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return err
+	}
+
+	// A second hop is refused before any upstream dial.
+	assert.Error(t, dial(buildControl(func(control *nodeEgressWSRequest) { control.Hop = 2 })))
+	// The receiver's own domain is the only accepted origin.
+	assert.Error(t, dial(buildControl(func(control *nodeEgressWSRequest) { control.Origin = "https://attacker.example" })))
+	// An already claimed nonce is refused.
+	replayed := buildControl(nil)
+	var control nodeEgressWSRequest
+	require.NoError(t, common.Unmarshal(replayed, &control))
+	digest := sha256.Sum256([]byte(control.Source + "\x00" + control.Nonce))
+	require.NoError(t, common.RDB.Set(t.Context(), "node-egress:nonce:relay-ws:"+hex.EncodeToString(digest[:]), "1", time.Minute).Err())
+	assert.Error(t, dial(replayed))
+}

@@ -322,7 +322,12 @@ func ChannelEgressAllowedDestination(decision *nodeEgressDecision, purpose Chann
 		return err == nil
 	}
 	target, err := url.Parse(raw)
-	if err != nil || target.Scheme != "https" || target.User != nil || target.Opaque != "" || target.Fragment != "" || target.Hostname() == "" || len(raw) > 8192 {
+	if err != nil || target.User != nil || target.Opaque != "" || target.Fragment != "" || target.Hostname() == "" || len(raw) > 8192 {
+		return false
+	}
+	// A channel-bound WebSocket keeps its ws(s) scheme; every other purpose is
+	// plain HTTP(S) and must not be smuggled in as a WebSocket URL.
+	if target.Scheme != "https" && !(purpose == ChannelEgressWebSocket && target.Scheme == "wss") {
 		return false
 	}
 	if host != "" && !strings.EqualFold(host, target.Host) {
