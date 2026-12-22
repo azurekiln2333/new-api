@@ -79,6 +79,7 @@ var channelTestSensitiveValuePattern = regexp.MustCompile(`(?i)((?:bearer|basic|
 // entered.
 type channelTestKeyError struct {
 	message string
+	reasons []manualTestKeyReason
 	code    types.ErrorCode
 }
 
@@ -475,66 +476,109 @@ func selectManualTestKey(channel *model.Channel, modelName string) (*pinnedChann
 		}
 		return pinned, true, nil
 	}
-	message := manualTestKeyFailure(channel, modelName, keys, manualDisabled, budgetAllowed, budgetReadErr)
-	return nil, false, &channelTestKeyError{message: message, code: types.ErrorCodeChannelKeyScopeUnsatisfied}
+	failure := manualTestKeyFailure(channel, modelName, keys, manualDisabled, budgetAllowed, budgetReadErr)
+	return nil, false, &channelTestKeyError{message: failure.message, reasons: failure.reasons, code: types.ErrorCodeChannelKeyScopeUnsatisfied}
+}
+
+type manualTestKeyReasonCode string
+
+const (
+	manualTestKeyReasonNoKeys          manualTestKeyReasonCode = "channel_has_no_keys"
+	manualTestKeyReasonModelNotAllowed manualTestKeyReasonCode = "key_does_not_allow_model"
+	manualTestKeyReasonManualDisabled  manualTestKeyReasonCode = "disabled_by_administrator"
+	manualTestKeyReasonBoundUser       manualTestKeyReasonCode = "bound_to_another_user"
+	manualTestKeyReasonBudgetExhausted manualTestKeyReasonCode = "budget_exhausted"
+	manualTestKeyReasonBudgetReadFail  manualTestKeyReasonCode = "budget_status_read_failed"
+	manualTestKeyReasonInvalidMapping  manualTestKeyReasonCode = "invalid_model_mapping"
+)
+
+type manualTestKeyReason struct {
+	Code  manualTestKeyReasonCode `json:"code"`
+	Keys  []int                   `json:"keys"`
+	Model string                  `json:"model,omitempty"`
+}
+
+type manualTestKeyFailureDetail struct {
+	message string
+	reasons []manualTestKeyReason
 }
 
 // manualTestKeyFailure lists, by class, why no key of the channel can be tested
-// for the model: no key allows it, keys an administrator disabled, keys bound
-// to another user, keys whose budget ran out or could not be read, and keys
-// with an invalid key model mapping.
-func manualTestKeyFailure(channel *model.Channel, modelName string, keys []string, manualDisabled map[int]bool, budgetAllowed map[int64]bool, budgetReadErr error) string {
+// for the model. Each class carries the one-based key numbers both in the
+// legacy English message and in structured reasons the web console translates.
+func manualTestKeyFailure(channel *model.Channel, modelName string, keys []string, manualDisabled map[int]bool, budgetAllowed map[int64]bool, budgetReadErr error) manualTestKeyFailureDetail {
 	if len(keys) == 0 {
-		return "no enabled key serves this request: the channel has no keys"
+		return manualTestKeyFailureDetail{
+			message: "no enabled key serves this request: the channel has no keys",
+			reasons: []manualTestKeyReason{{Code: manualTestKeyReasonNoKeys}},
+		}
 	}
 	multiKey := channel.ChannelInfo.IsMultiKey
-	var notConfigured, manual, bound, budget, budgetUnreadable, mapping []string
+	var notConfigured, manual, bound, budget, budgetUnreadable, mapping []int
 	for i := range keys {
-		label := fmt.Sprintf("key #%d", i+1)
 		if multiKey && manualDisabled[i] {
-			manual = append(manual, label)
+			manual = append(manual, i+1)
 			continue
 		}
 		if _, err := channel.KeyModelMappingMode(i); err != nil {
-			mapping = append(mapping, label)
+			mapping = append(mapping, i+1)
 			continue
 		}
 		if !channel.KeyServesModel(i, modelName) {
-			notConfigured = append(notConfigured, label)
+			notConfigured = append(notConfigured, i+1)
 			continue
 		}
 		if multiKey && channel.ChannelInfo.MultiKeyUsers[i] != 0 {
-			bound = append(bound, label)
+			bound = append(bound, i+1)
 			continue
 		}
-		if budgetAllowed != nil {
-			if budgetReadErr != nil {
-				budgetUnreadable = append(budgetUnreadable, label)
-			} else if !budgetAllowed[channel.ChannelKeyEntryID(i)] {
-				budget = append(budget, label)
-			}
+		// A failed budget read leaves budgetAllowed nil; check the error before
+		// the map so every eligible key is reported instead of an empty class.
+		if budgetReadErr != nil {
+			budgetUnreadable = append(budgetUnreadable, i+1)
+		} else if budgetAllowed != nil && !budgetAllowed[channel.ChannelKeyEntryID(i)] {
+			budget = append(budget, i+1)
 		}
 	}
-	parts := make([]string, 0, 6)
-	if len(notConfigured) > 0 {
-		parts = append(parts, fmt.Sprintf("keys that do not allow model %q: %s", modelName, strings.Join(notConfigured, ", ")))
+	classes := []struct {
+		code  manualTestKeyReasonCode
+		keys  []int
+		label string
+		model string
+	}{
+		{manualTestKeyReasonModelNotAllowed, notConfigured, "", modelName},
+		{manualTestKeyReasonManualDisabled, manual, "disabled by an administrator", ""},
+		{manualTestKeyReasonBoundUser, bound, "bound to another user", ""},
+		{manualTestKeyReasonBudgetExhausted, budget, "budget exhausted", ""},
+		{manualTestKeyReasonBudgetReadFail, budgetUnreadable, "budget status read failed", ""},
+		{manualTestKeyReasonInvalidMapping, mapping, "invalid model mapping", ""},
 	}
-	if len(manual) > 0 {
-		parts = append(parts, "disabled by an administrator: "+strings.Join(manual, ", "))
+	parts := make([]string, 0, len(classes))
+	reasons := make([]manualTestKeyReason, 0, len(classes))
+	for _, class := range classes {
+		if len(class.keys) == 0 {
+			continue
+		}
+		labels := make([]string, len(class.keys))
+		for i, keyNumber := range class.keys {
+			labels[i] = fmt.Sprintf("key #%d", keyNumber)
+		}
+		reasons = append(reasons, manualTestKeyReason{Code: class.code, Keys: class.keys, Model: class.model})
+		if class.model != "" {
+			parts = append(parts, fmt.Sprintf("keys that do not allow model %q: %s", class.model, strings.Join(labels, ", ")))
+			continue
+		}
+		parts = append(parts, class.label+": "+strings.Join(labels, ", "))
 	}
-	if len(bound) > 0 {
-		parts = append(parts, "bound to another user: "+strings.Join(bound, ", "))
+	if len(parts) == 0 {
+		// Nothing classifies: report the plain sentence without a class list
+		// rather than inventing a reason the channel does not show.
+		return manualTestKeyFailureDetail{message: "no enabled key serves this request"}
 	}
-	if len(budget) > 0 {
-		parts = append(parts, "budget exhausted: "+strings.Join(budget, ", "))
+	return manualTestKeyFailureDetail{
+		message: "no enabled key serves this request (" + strings.Join(parts, "; ") + ")",
+		reasons: reasons,
 	}
-	if len(budgetUnreadable) > 0 {
-		parts = append(parts, "budget status read failed: "+strings.Join(budgetUnreadable, ", "))
-	}
-	if len(mapping) > 0 {
-		parts = append(parts, "invalid model mapping: "+strings.Join(mapping, ", "))
-	}
-	return "no enabled key serves this request (" + strings.Join(parts, "; ") + ")"
 }
 
 func channelTestModelConfigured(channel *model.Channel, name string) bool {
@@ -2008,6 +2052,9 @@ func TestChannel(c *gin.Context) {
 		var keyErr *channelTestKeyError
 		if errors.As(result.localErr, &keyErr) {
 			resp["error_code"] = keyErr.code
+			if len(keyErr.reasons) > 0 {
+				resp["key_failure_reasons"] = keyErr.reasons
+			}
 		}
 		c.JSON(http.StatusOK, resp)
 		return

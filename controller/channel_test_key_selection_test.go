@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -142,7 +143,6 @@ func scopedMultiKeyInfo(size int, scopes map[int][]string, status map[int]int) m
 	}
 }
 
-
 func markModelUnavailable(t *testing.T, channelID int, originModel, key, mapping, upstreamModel string) {
 	t.Helper()
 	stored, err := model.GetChannelById(channelID, true)
@@ -247,6 +247,19 @@ func TestChannelManualTestAutoDisabledKeyTestableManualDisabledNamed(t *testing.
 	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.ChannelInfo.MultiKeyStatusList[1],
 		"the manual test does not re-enable a key by itself")
 
+	// A failed probe of that auto-disabled key keeps both its status and the
+	// reason recorded when it was disabled.
+	upstream.setRefused("sk-second", true)
+	failed := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
+	require.False(t, resultSucceeded(failed))
+	assert.Equal(t, 1, failed.keyIndex)
+	assert.Equal(t, []string{"sk-second", "sk-second"}, upstream.seen())
+	stored = loadTestChannel(t, channel.Id)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, stored.ChannelInfo.MultiKeyStatusList[1],
+		"a failed manual test keeps the key auto-disabled")
+	assert.Equal(t, "test", stored.ChannelInfo.MultiKeyDisabledReason[1],
+		"a failed manual test does not rewrite the disable reason")
+
 	manual, manualServer := newChannelTestServer(t, "sk-first", "sk-second")
 	manualChannel := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1", "",
 		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, map[int]int{1: common.ChannelStatusManuallyDisabled}), manualServer.URL)
@@ -260,6 +273,10 @@ func TestChannelManualTestAutoDisabledKeyTestableManualDisabledNamed(t *testing.
 	assert.Contains(t, message, "key #2")
 	assert.Contains(t, message, "disabled by an administrator")
 	assert.Empty(t, manual.seen(), "a manually disabled key is never probed automatically")
+	assert.Equal(t, []manualTestKeyReason{
+		{Code: manualTestKeyReasonModelNotAllowed, Keys: []int{1}, Model: "gpt-4.1"},
+		{Code: manualTestKeyReasonManualDisabled, Keys: []int{2}},
+	}, keyErr.reasons)
 }
 
 // Alias and mapped upstream names both select the same key, including a key
@@ -372,7 +389,6 @@ func TestChannelTestReplyNeverLeaksUnnamedKey(t *testing.T) {
 	assert.Equal(t, false, errored["success"], "upstream-error response")
 	assert.EqualValues(t, 1, errored["key_index"])
 	assert.NotContains(t, errored, "key_name")
-
 	// A single-key channel never returns its credential either.
 	single, singleServer := newChannelTestServer(t, "sk-single-secret")
 	singleChannel := insertChannelTestChannel(t, "sk-single-secret", "gpt-4.1", "", model.ChannelInfo{}, singleServer.URL)
@@ -393,7 +409,8 @@ func TestChannelTestReplyNeverLeaksUnnamedKey(t *testing.T) {
 }
 
 // When no key can serve the model, the reply names every class and the keys
-// in it, while keeping the existing error code.
+// in it, while keeping the existing error code. The structured reasons let the
+// console translate each class without parsing the English sentence.
 func TestChannelManualTestExplainsWhyNoKeyServes(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	_, server := newChannelTestServer(t, "sk-first", "sk-second", "sk-third")
@@ -426,6 +443,42 @@ func TestChannelManualTestExplainsWhyNoKeyServes(t *testing.T) {
 	assert.Contains(t, message, "model mapping")
 }
 
+// The reply carries the same classes as structured codes plus one-based key
+// numbers, so the console translates them itself while the English sentence
+// stays for other API callers.
+func TestChannelTestReplyCarriesStructuredKeyFailures(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	_, server := newChannelTestServer(t, "sk-first", "sk-second")
+	channel := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1,gpt-5.1", "",
+		model.ChannelInfo{
+			IsMultiKey:         true,
+			MultiKeySize:       2,
+			MultiKeyMode:       constant.MultiKeyModePolling,
+			MultiKeyModels:     map[int][]string{0: {"gpt-5.1"}, 1: {"gpt-4.1"}},
+			MultiKeyScopeModes: map[int]string{0: "allowlist", 1: "allowlist"},
+			MultiKeyStatusList: map[int]int{1: common.ChannelStatusManuallyDisabled},
+		}, server.URL)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/channel/test/"+strconv.Itoa(channel.Id)+"?model=gpt-4.1&endpoint_type=openai", nil)
+	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+	c.Set("id", userID)
+	TestChannel(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	var response map[string]any
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+	assert.Equal(t, false, response["success"])
+	assert.Equal(t, string(types.ErrorCodeChannelKeyScopeUnsatisfied), response["error_code"])
+	assert.Equal(t, []any{
+		map[string]any{"code": "key_does_not_allow_model", "keys": []any{float64(1)}, "model": "gpt-4.1"},
+		map[string]any{"code": "disabled_by_administrator", "keys": []any{float64(2)}},
+	}, response["key_failure_reasons"])
+	// The legacy English sentence stays, so an API caller without the locale
+	// files still reads what happened.
+	assert.Contains(t, response["message"], "no enabled key serves this request")
+}
+
 // A single-key channel whose only credential is recorded as unavailable is
 // probed too, and a success clears the record.
 func TestChannelManualTestSingleKeyRecord(t *testing.T) {
@@ -446,7 +499,8 @@ func TestChannelManualTestSingleKeyRecord(t *testing.T) {
 // Real requests keep the existing selection rule: a recorded key is skipped,
 // an administrator-disabled key is refused, and a model outside every key's
 // scope is refused. Only the manual test above may select those.
-func TestChannelManualTestLeavesRealRequestSelectionUnchanged(t *testing.T) {	userID := setupChannelDiagnosticRequests(t)
+func TestChannelManualTestLeavesRealRequestSelectionUnchanged(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
 	_, server := newChannelTestServer(t, "sk-first", "sk-second")
 	channel := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1", "",
 		multiKeyInfo(2, map[int][]string{0: {"gpt-4.1"}, 1: {"gpt-4.1"}}, nil), server.URL)
@@ -481,7 +535,7 @@ func TestChannelManualTestNamesManuallyDisabledKeys(t *testing.T) {
 	assert.Contains(t, keyErr.Error(), "disabled by an administrator")
 }
 
-	// Budget exhaustion is enforced by the activation marker. Only the key whose
+// Budget exhaustion is enforced by the activation marker. Only the key whose
 // budget is exhausted is classified as such; other keys are unaffected.
 func TestChannelManualTestExcludesExhaustedBudgetKey(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
@@ -546,6 +600,49 @@ func TestChannelManualTestNamesUserBoundKey(t *testing.T) {
 	assert.Empty(t, upstream.seen(), "a user-bound key is never probed")
 }
 
+// A failed budget read is classified by itself and names every eligible key,
+// even though the allowed map is nil then, and the message never carries an
+// empty class list.
+func TestChannelManualTestReportsBudgetReadFailure(t *testing.T) {
+	keys := []string{"sk-first", "sk-second"}
+	channel := &model.Channel{
+		Name: "budget-read-failure", Type: constant.ChannelTypeOpenAI, Key: "sk-first\nsk-second",
+		Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{
+			IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling,
+			MultiKeyModels:     map[int][]string{0: {"gpt-4.1"}, 1: {"gpt-4.1"}},
+			MultiKeyScopeModes: map[int]string{0: "allowlist", 1: "allowlist"},
+		},
+	}
+	failure := manualTestKeyFailure(channel, "gpt-4.1", keys, map[int]bool{}, nil, errors.New("ledger unavailable"))
+	assert.Equal(t, "no enabled key serves this request (budget status read failed: key #1, key #2)", failure.message)
+	assert.Equal(t, []manualTestKeyReason{
+		{Code: manualTestKeyReasonBudgetReadFail, Keys: []int{1, 2}},
+	}, failure.reasons)
+	assert.NotContains(t, failure.message, "()")
+	assert.NotContains(t, failure.message, "budget exhausted")
+}
+
+// A class list is never printed empty: when nothing classifies, the message
+// keeps the plain sentence without parentheses.
+func TestChannelManualTestNeverPrintsEmptyReasonList(t *testing.T) {
+	keys := []string{"sk-first"}
+	channel := &model.Channel{
+		Name: "nothing-to-classify", Type: constant.ChannelTypeOpenAI, Key: "sk-first",
+		Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1, MultiKeyMode: constant.MultiKeyModePolling},
+	}
+	// The key serves the model and every other restriction is clear, so no
+	// class applies; the caller gets the plain sentence, never "( )".
+	failure := manualTestKeyFailure(channel, "gpt-4.1", keys, nil, map[int64]bool{0: true}, nil)
+	assert.Equal(t, "no enabled key serves this request", failure.message)
+	assert.Empty(t, failure.reasons)
+
+	empty := manualTestKeyFailure(channel, "gpt-4.1", nil, nil, nil, nil)
+	assert.Equal(t, "no enabled key serves this request: the channel has no keys", empty.message)
+	assert.Equal(t, []manualTestKeyReason{{Code: manualTestKeyReasonNoKeys}}, empty.reasons)
+}
+
 // A manual test never probes a key that was disabled by an administrator,
 // even if that key's serving model was previously refused upstream. A stored
 // key can be manually disabled first, then the refusal recorded on the
@@ -557,7 +654,7 @@ func TestChannelManualTestNeverProbesManuallyDisabledRecordedKey(t *testing.T) {
 		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, map[int]int{1: common.ChannelStatusManuallyDisabled}), server.URL)
 	channel = loadTestChannel(t, channel.Id)
 	channel.ChannelInfo.ModelUnavailable = []model.ChannelModelUnavailability{{
-		UpstreamModel: "gpt-4.1",
+		UpstreamModel:  "gpt-4.1",
 		KeyFingerprint: model.ChannelKeyFingerprint("sk-manual"),
 		KeyIndex:       1,
 		StatusCode:     http.StatusNotFound,
