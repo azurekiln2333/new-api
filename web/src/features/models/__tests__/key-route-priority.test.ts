@@ -96,6 +96,13 @@ function renderedOrder(
 }
 
 /** Asserts the plan puts the Key in exactly the requested slot. */
+/** Asserts the plan puts the Key in exactly the requested slot. */
+function byEntry(changes: KeyRoutePriorityChange[]): Record<string, number> {
+  return Object.fromEntries(
+    changes.map((change) => [change.entryId, change.priority])
+  )
+}
+
 function expectLands(
   items: ModelKeyRouteItem[],
   movingId: string,
@@ -140,11 +147,87 @@ describe('planKeyRoutePriorityChanges', () => {
     expectLands(items, '1', '3', 'after')
   })
 
-  test('a full-zero interior drop stays in the shared tier', () => {
+  test('a full-zero interior drop splits the tier instead of staying at zero', () => {
     const items = [key('1', 0), key('2', 0), key('3', 0)]
-    expect(planKeyRoutePriorityChanges(items, '1', '2', 'after')).toEqual([])
+    expect(
+      byEntry(planKeyRoutePriorityChanges(items, '1', '2', 'after'))
+    ).toEqual({ '1': 1, '2': 2 })
     expectLands(items, '1', '2', 'after')
     expectLands(items, '3', '2', 'before')
+  })
+
+  test('an interior drop splits only the tier it lands in and leaves every other tier alone', () => {
+    // Keys 1..4 share tier 0; moving 2 after 3 keeps [1,3] above it, 2 in the
+    // middle and [4] below it. The tier above stays untouched.
+    const items = [key('1', 0), key('2', 0), key('3', 0), key('4', 0)]
+    expect(
+      byEntry(planKeyRoutePriorityChanges(items, '2', '3', 'after'))
+    ).toEqual({ '1': 2, '2': 1, '3': 2 })
+    expectLands(items, '2', '3', 'after')
+    const tiered = [key('1', 10), key('2', 0), key('3', 0), key('4', 0)]
+    expect(
+      byEntry(planKeyRoutePriorityChanges(tiered, '2', '3', 'after'))
+    ).toEqual({ '2': 1, '3': 2 })
+    expectLands(tiered, '2', '3', 'after')
+    expectLands(tiered, '4', '2', 'before')
+  })
+
+  test('an interior drop shifts the tiers above before splitting the target tier', () => {
+    // The tier above (2) is too close to leave room for the split, so it moves
+    // up by the smallest amount that opens the gap, then tier 0 splits.
+    const items = [key('1', 2), key('2', 0), key('3', 0), key('4', 0)]
+    expect(
+      byEntry(planKeyRoutePriorityChanges(items, '2', '3', 'after'))
+    ).toEqual({ '1': 3, '2': 1, '3': 2 })
+    expectLands(items, '2', '3', 'after')
+  })
+
+  test('a split that would exceed the priority range renumbers the whole list by tier first', () => {
+    const top = MAX_KEY_ROUTE_PRIORITY
+    const items = [
+      key('1', top),
+      key('2', top - 2),
+      key('3', top - 2),
+      key('4', top - 2),
+    ]
+    const changes = planKeyRoutePriorityChanges(items, '2', '3', 'after')
+    expect(changes.every((change) => change.priority <= top)).toBe(true)
+    expect(byEntry(changes)).toEqual({ '1': 4, '2': 2, '3': 3, '4': 1 })
+    expectLands(items, '2', '3', 'after')
+  })
+
+  test('a full-zero tier still splits when a Key returns to the middle of it', () => {
+    const items = [
+      key('1', 0),
+      key('2', 0),
+      key('3', 0),
+      key('4', 0),
+      key('5', 0),
+    ]
+    for (const movingId of ['1', '2', '3', '4', '5']) {
+      for (const targetId of ['1', '2', '3', '4', '5']) {
+        if (movingId === targetId) continue
+        for (const position of ['before', 'after'] as const) {
+          const changes = planKeyRoutePriorityChanges(
+            items,
+            movingId,
+            targetId,
+            position
+          )
+          expectLands(items, movingId, targetId, position)
+          const order = savedOrder(items, movingId, targetId, position)
+          // A drop that keeps the Key exactly where it was writes nothing.
+          if (order.every((id, index) => id === items[index]?.entry_id)) {
+            expect(changes).toEqual([])
+            continue
+          }
+          const moved = applied(items, changes)
+          expect(
+            moved.find((item) => item.entry_id === movingId)?.effective_priority
+          ).not.toBe(0)
+        }
+      }
+    }
   })
 
   test('dragging into a tier of three joins that tier', () => {
