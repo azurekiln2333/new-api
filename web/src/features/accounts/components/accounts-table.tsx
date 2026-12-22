@@ -221,6 +221,13 @@ function AccountsTableContent() {
   const [cpaSourceStops, setCpaSourceStops] = useState<Map<number, string>>(
     () => new Map()
   )
+  // Snapshots produced by a manual refresh on this page. The list refetch that
+  // follows a refresh can still carry the snapshot the server held when the
+  // request started, so the newer local result stays visible until the server
+  // reports an equal or newer `fetched_at`.
+  const [refreshedUsage, setRefreshedUsage] = useState<
+    Map<string, AccountUsage>
+  >(() => new Map())
   // Refresh results are written into the list cache before the refetch settles
   // so the row, its card and the details dialog all show the new snapshot
   // immediately. The refetch then reconciles with the stored server value.
@@ -389,6 +396,29 @@ function AccountsTableContent() {
     () => new Map(cpaSources.map((source) => [source.id, source.name])),
     [cpaSources]
   )
+  // A server snapshot strictly newer than the local refresh wins; otherwise the
+  // local result stays on screen so a stale refetch cannot roll it back.
+  const freshUsage = useCallback(
+    (key: string, server: AccountUsage | null | undefined) => {
+      const local = refreshedUsage.get(key)
+      if (!local) return server ?? null
+      if ((local.fetched_at ?? 0) < (server?.fetched_at ?? 0)) return server
+      return local
+    },
+    [refreshedUsage]
+  )
+  const freshCpaUsage = useCallback(
+    (
+      key: string,
+      server: CpaUsageSnapshot | AccountUsage | null | undefined
+    ): CpaUsageSnapshot | null => {
+      const stored = normalizeCpaUsageSnapshot(server)
+      const usage = freshUsage(key, stored?.usage)
+      if (!usage) return stored
+      return { ...stored, usage, fetched_at: usage.fetched_at }
+    },
+    [freshUsage]
+  )
   const unifiedRows = useMemo<UnifiedAccountRow[]>(() => {
     return (credentials?.items ?? []).map((row) => {
       const raw = row as unknown as Record<string, unknown>
@@ -431,7 +461,8 @@ function AccountsTableContent() {
           hidden: Boolean(raw.hidden),
           group_name: typeof raw.group_name === 'string' ? raw.group_name : '',
           tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
-          usage_snapshot: normalizeCpaUsageSnapshot(
+          usage_snapshot: freshCpaUsage(
+            `cpa:${sourceId}:${cpa.credential?.auth_index ?? ''}`,
             cpa.usage_snapshot ?? cpa.credential?.usage_snapshot
           ),
           usage_supported:
@@ -463,14 +494,26 @@ function AccountsTableContent() {
         hidden: Boolean(raw.hidden),
         group_name: typeof raw.group_name === 'string' ? raw.group_name : '',
         tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
-        account: { ...account, id: accountId },
+        account: {
+          ...account,
+          id: accountId,
+          usage_snapshot:
+            freshUsage(`local:${accountId}`, account.usage_snapshot) ?? null,
+        },
         cnb:
           canonicalPlatform(local.platform || account.platform || '') === 'cnb'
             ? cnbByAccountId.get(accountId)
             : undefined,
       }
     })
-  }, [cnbByAccountId, credentials?.items, sourceNameMap, t])
+  }, [
+    cnbByAccountId,
+    credentials?.items,
+    freshCpaUsage,
+    freshUsage,
+    sourceNameMap,
+    t,
+  ])
 
   const accounts = useMemo(
     () =>
@@ -735,6 +778,16 @@ function AccountsTableContent() {
         }
       }
       if (byAccount.size === 0 && byCredential.size === 0) return
+      setRefreshedUsage((previous) => {
+        const next = new Map(previous)
+        for (const [id, snapshot] of byAccount) {
+          next.set(`local:${id}`, snapshot)
+        }
+        for (const [key, snapshot] of byCredential) {
+          next.set(`cpa:${key}`, snapshot)
+        }
+        return next
+      })
       // Only the pages currently on screen are rewritten. Other cached pages
       // were invalidated by a filter change; writing them would also clear the
       // invalidated flag and show stale rows again on return.
