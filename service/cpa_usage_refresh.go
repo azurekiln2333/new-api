@@ -55,12 +55,12 @@ func (cpaUsageRefreshHandler) Enabled() bool {
 func (cpaUsageRefreshHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	refreshed, skipped, err := refreshCPAUsageSnapshots(ctx, DefaultCPAClient, time.Now().Add(-cpaUsageRefreshCutoff), cpaUsageRefreshBatchSize)
+	refreshed, failed, skipped, err := refreshCPAUsageSnapshots(ctx, DefaultCPAClient, time.Now().Add(-cpaUsageRefreshCutoff), cpaUsageRefreshBatchSize)
 	if err != nil {
 		failSystemTask(task, runnerID, err)
 		return
 	}
-	result := map[string]int{"refreshed": refreshed, "skipped": skipped}
+	result := map[string]int{"refreshed": refreshed, "failed": failed, "skipped": skipped}
 	if err := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, result, ""); err != nil {
 		logSystemTaskLockError(ctx, task, err)
 	}
@@ -73,21 +73,23 @@ func init() {
 // RefreshCPAUsageSnapshotsForTest exposes the refresh cycle to integration
 // tests with an explicit database, cutoff and batch size.
 func RefreshCPAUsageSnapshotsForTest(ctx context.Context, database *gorm.DB, cutoff time.Time, limit int) (int, error) {
-	refreshed, _, err := refreshCPAUsageSnapshots(ctx, &CPAClient{Database: database}, cutoff, limit)
+	refreshed, _, _, err := refreshCPAUsageSnapshots(ctx, &CPAClient{Database: database}, cutoff, limit)
 	return refreshed, err
 }
 
 // refreshCPAUsageSnapshots refreshes stale snapshots. Credentials are grouped by
 // source and each source is processed sequentially, so one source never
 // receives concurrent provider probes. Disabled credentials and credentials in
-// backoff are skipped without a request.
-func refreshCPAUsageSnapshots(ctx context.Context, client *CPAClient, cutoff time.Time, limit int) (refreshed, skipped int, err error) {
+// backoff are skipped without a request. A provider refusal is persisted and
+// counted as refreshed; a management or transport failure wrote nothing and is
+// counted as failed, so the task result never claims work it did not do.
+func refreshCPAUsageSnapshots(ctx context.Context, client *CPAClient, cutoff time.Time, limit int) (refreshed, failed, skipped int, err error) {
 	if client == nil {
 		client = DefaultCPAClient
 	}
 	candidates, err := model.ListCPAUsageRefreshCandidates(ctx, client.database(), cutoff.Unix(), limit)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	groups := make(map[int][]model.CPAUsageRefreshCandidate, len(candidates))
 	order := make([]int, 0, len(candidates))
@@ -99,7 +101,7 @@ func refreshCPAUsageSnapshots(ctx context.Context, client *CPAClient, cutoff tim
 	}
 	for _, sourceID := range order {
 		if ctx.Err() != nil {
-			return refreshed, skipped, ctx.Err()
+			return refreshed, failed, skipped, ctx.Err()
 		}
 		source, sourceErr := model.GetCPASource(ctx, sourceID, client.database())
 		if sourceErr != nil {
@@ -114,7 +116,9 @@ func refreshCPAUsageSnapshots(ctx context.Context, client *CPAClient, cutoff tim
 		}
 		listed, listErr := client.ListSourceCredentials(ctx, sourceID)
 		if listErr != nil {
-			skipped += len(groups[sourceID])
+			// Without the credential list nothing can be probed, so the whole
+			// source is a management failure rather than refreshed work.
+			failed += len(groups[sourceID])
 			continue
 		}
 		known := make(map[string]CPACredential, len(listed.Items))
@@ -123,7 +127,7 @@ func refreshCPAUsageSnapshots(ctx context.Context, client *CPAClient, cutoff tim
 		}
 		for _, candidate := range groups[sourceID] {
 			if ctx.Err() != nil {
-				return refreshed, skipped, ctx.Err()
+				return refreshed, failed, skipped, ctx.Err()
 			}
 			credential, found := known[candidate.AuthIndex]
 			if !found || credential.Disabled || !CPAUsageSupported(credential.Provider) {
@@ -141,27 +145,31 @@ func refreshCPAUsageSnapshots(ctx context.Context, client *CPAClient, cutoff tim
 				select {
 				case <-ctx.Done():
 					timer.Stop()
-					return refreshed, skipped, ctx.Err()
+					return refreshed, failed, skipped, ctx.Err()
 				case <-timer.C:
 				}
 			}
-			if _, refreshErr := client.RefreshCredentialUsageWithSnapshot(ctx, sourceID, source.Revision, candidate.AuthIndex, true); refreshErr != nil {
-				if errors.Is(refreshErr, ErrCPAUsageUnsupported) || errors.Is(refreshErr, ErrCPACredentialNotFound) {
-					skipped++
-					continue
-				}
-				// A classified provider failure is persisted; count it as processed
-				// so the cycle makes forward progress and the backoff applies.
+			_, refreshErr := client.RefreshCredentialUsageWithSnapshot(ctx, sourceID, source.Revision, candidate.AuthIndex, true)
+			switch {
+			case refreshErr == nil:
 				refreshed++
-				continue
+			case errors.Is(refreshErr, ErrCPAUsageUnsupported), errors.Is(refreshErr, ErrCPACredentialNotFound):
+				skipped++
+			case errors.Is(refreshErr, ErrCPAUsageAuth), errors.Is(refreshErr, ErrCPARateLimited), errors.Is(refreshErr, ErrCPAResponse):
+				// The provider answered with a refusal; the outcome was persisted as
+				// an error class that keeps the last good usage.
+				refreshed++
+			default:
+				// Management, gate, busy, uncertain or transport failure: nothing was
+				// written to the snapshot, so this is not refreshed work.
+				failed++
 			}
-			refreshed++
 		}
 	}
 	if common.DebugEnabled {
-		logger.LogDebug(ctx, "cpa usage refresh: refreshed=%d skipped=%d", refreshed, skipped)
+		logger.LogDebug(ctx, "cpa usage refresh: refreshed=%d failed=%d skipped=%d", refreshed, failed, skipped)
 	}
-	return refreshed, skipped, nil
+	return refreshed, failed, skipped, nil
 }
 
 // cpaUsageInBackoff reports whether a previous rate-limit or auth failure is

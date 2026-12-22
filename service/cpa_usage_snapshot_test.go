@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -255,7 +256,7 @@ func TestCPAUsageAutoRefreshSkipsDisabledAndBacksOff(t *testing.T) {
 		Provider: "kimi", UsageJSON: `{"old":true}`, FetchedAt: now - 7200, UpdatedAt: now - 7200, SourceRevision: "rev-1",
 	}).Error)
 
-	refreshed, skipped, err := refreshCPAUsageSnapshots(context.Background(), &CPAClient{Database: database}, time.Now().Add(-30*time.Minute), 50)
+	refreshed, _, skipped, err := refreshCPAUsageSnapshots(context.Background(), &CPAClient{Database: database}, time.Now().Add(-30*time.Minute), 50)
 	require.NoError(t, err)
 	assert.Equal(t, 1, refreshed)
 	assert.GreaterOrEqual(t, skipped, 1)
@@ -271,7 +272,7 @@ func TestCPAUsageAutoRefreshSkipsDisabledAndBacksOff(t *testing.T) {
 	require.NoError(t, database.Model(&model.CPACredentialUsageSnapshot{}).
 		Where("source_id = ? AND auth_index_hash = ?", source.Id, model.CPAUsageAuthIndexHash("kimi-row")).
 		Updates(map[string]any{"fetched_at": now - 7200, "updated_at": now - 7200}).Error)
-	refreshed, _, err = refreshCPAUsageSnapshots(context.Background(), &CPAClient{Database: database}, time.Now().Add(-30*time.Minute), 50)
+	refreshed, _, _, err = refreshCPAUsageSnapshots(context.Background(), &CPAClient{Database: database}, time.Now().Add(-30*time.Minute), 50)
 	require.NoError(t, err)
 	assert.Equal(t, 1, refreshed, "a failed refresh still counts as processed")
 	stored, err = model.GetCPAUsageSnapshots(context.Background(), database, source.Id, "rev-1")
@@ -281,7 +282,7 @@ func TestCPAUsageAutoRefreshSkipsDisabledAndBacksOff(t *testing.T) {
 
 	// The next cycle backs off instead of hammering the provider.
 	callsBefore := len(upstream.calls())
-	refreshed, skipped, err = refreshCPAUsageSnapshots(context.Background(), &CPAClient{Database: database}, time.Now().Add(-30*time.Minute), 50)
+	refreshed, _, skipped, err = refreshCPAUsageSnapshots(context.Background(), &CPAClient{Database: database}, time.Now().Add(-30*time.Minute), 50)
 	require.NoError(t, err)
 	assert.Zero(t, refreshed)
 	assert.GreaterOrEqual(t, skipped, 1)
@@ -317,6 +318,38 @@ func TestCPAUsageRefreshProviderFailures(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotContains(t, string(encoded), "synthetic-upstream-body")
 	}
+}
+
+func TestCPAUsageRefreshSeparatesManagementFailuresFromProcessing(t *testing.T) {
+	database := newCPAUsageStore(t)
+	const key = "synthetic-cpa-usage-key"
+	files := `{"files":[{"auth_index":"kimi-row","name":"Kimi","provider":"kimi","status":"active"}]}`
+	upstream := newCPASnapshotUpstream(t, key, files, map[string]string{
+		"kimi-row": `{"usage":{"limit":200,"remaining":150}}`,
+	})
+	source := model.CPASource{Name: "source", BaseURL: upstream.server.URL, SealedKey: sealCPAUsageTestKey(t, key), Enabled: true, Revision: "rev-1", CreatedTime: 1, UpdatedTime: 1}
+	require.NoError(t, database.Create(&source).Error)
+	now := time.Now().Unix()
+	require.NoError(t, database.Create(&model.CPACredentialUsageSnapshot{
+		SourceID: source.Id, AuthIndex: "kimi-row", AuthIndexHash: model.CPAUsageAuthIndexHash("kimi-row"),
+		Provider: "kimi", UsageJSON: `{"stale":true}`, FetchedAt: now - 7200, UpdatedAt: now - 7200, SourceRevision: "rev-1",
+	}).Error)
+
+	// The management endpoint is unreachable: no provider probe happens and the
+	// cycle must not report the credential as refreshed.
+	client := &CPAClient{Database: database, HTTPClient: &http.Client{Transport: &cpaUsageFailingTransport{}}}
+	refreshed, failed, skipped, err := refreshCPAUsageSnapshots(context.Background(), client, time.Now().Add(-30*time.Minute), 50)
+	require.NoError(t, err)
+	assert.Zero(t, refreshed, "a management failure is not a refreshed credential")
+	assert.Equal(t, 1, failed, "a management or transport failure is counted as failed")
+	assert.Zero(t, skipped)
+}
+
+// cpaUsageFailingTransport makes every management call fail as a transport error.
+type cpaUsageFailingTransport struct{}
+
+func (cpaUsageFailingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("synthetic transport failure")
 }
 
 func TestCPAUsageScheduledHandlerInterval(t *testing.T) {
