@@ -147,7 +147,7 @@ for (const width of [1440, 390]) {
         codexIDs.add(codex.id)
         const codexRow = page.getByRole(width === 390 ? 'group' : 'row', { name: `Details #${codex.id}: ${codexName}`, exact: true })
         await codexRow.getByRole('button', { name: `Refresh usage for ${codexName}`, exact: true }).click()
-        await expect(codexRow.getByRole('progressbar', { name: 'Primary window', exact: true })).toHaveAttribute('aria-valuenow', '21')
+        await expect(codexRow.getByRole('progressbar', { name: 'Primary', exact: true })).toHaveAttribute('aria-valuenow', '21')
         await openHeaderMore(page)
         await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
         const exportDialog = page.getByRole('dialog', { name: 'Export credential files', exact: true })
