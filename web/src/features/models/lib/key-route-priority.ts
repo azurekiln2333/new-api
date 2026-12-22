@@ -278,7 +278,7 @@ export function planKeyRouteRenumber(
   const changes: KeyRouteRenumberChange[] = []
   items.forEach((item, index) => {
     const priority = items.length - index
-    if (item.effective_priority === priority) return
+    if (item.priority_override === priority) return
     changes.push({
       entryId: item.entry_id,
       priority,

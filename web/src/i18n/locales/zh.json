@@ -7249,6 +7249,8 @@
     "Renamed an access token": "重命名了访问令牌",
     "Renamed successfully": "重命名成功",
     "Renaming metadata does not rename channel models or move pricing. Existing prices stay with the original model name.": "修改元信息名称不会重命名渠道模型或迁移定价，已有价格仍归原模型名称。",
+    "Channel priority renumber undone": "已撤销渠道优先级重排",
+    "Channel priorities renumbered": "渠道优先级已按当前顺序重排",
     "Key priority renumber undone": "已撤销密钥优先级重排",
     "Key priorities renumbered": "密钥优先级已按当前顺序重排",
     "Renumber priorities": "一键排序",

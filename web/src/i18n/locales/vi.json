@@ -7249,6 +7249,8 @@
     "Renamed an access token": "Đã đổi tên token truy cập",
     "Renamed successfully": "Đổi tên thành công",
     "Renaming metadata does not rename channel models or move pricing. Existing prices stay with the original model name.": "Đổi tên siêu dữ liệu không đổi tên mô hình trong kênh hay chuyển giá. Giá hiện có vẫn gắn với tên mô hình ban đầu.",
+    "Channel priority renumber undone": "Đã hoàn tác đánh số lại độ ưu tiên kênh",
+    "Channel priorities renumbered": "Đã đánh số lại độ ưu tiên kênh",
     "Key priority renumber undone": "Đã hoàn tác đánh số lại độ ưu tiên khóa",
     "Key priorities renumbered": "Đã đánh số lại độ ưu tiên khóa",
     "Renumber priorities": "Đánh số lại độ ưu tiên",

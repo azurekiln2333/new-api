@@ -2164,10 +2164,9 @@ test('renumbering keys writes N down to 1 and its undo restores the previous ove
     await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
   )
   await user.click(
-    await screen.findByRole('button', { name: 'Renumber priorities' })
+    await screen.findByRole('button', { name: 'Renumber Key priorities' })
   )
-  // Display order is Third's zero tier last only when priorities descend; the
-  // complete list is renumbered N..1 so the visible order never changes.
+  // Complete list is renumbered N..1 so the visible order never changes.
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/channel/model_key_route/order',
@@ -2180,7 +2179,6 @@ test('renumbering keys writes N down to 1 and its undo restores the previous ove
           '9007199254740995',
           '9007199254740997',
         ],
-        // The top Key is already 3, so the save carries only the two that moved.
         priority_changes: [
           { entry_id: '9007199254740995', priority: 2 },
           { entry_id: '9007199254740997', priority: 1 },
@@ -2214,6 +2212,138 @@ test('renumbering keys writes N down to 1 and its undo restores the previous ove
   )
 })
 
+test('renumbering keys numbers the full saved list even when a filter hides entries', async () => {
+  const user = userEvent.setup()
+  const order: ModelKeyRouteOrder = {
+    ...initialOrder,
+    custom: true,
+    custom_scope: 'group',
+    items: [firstKey, { ...secondKey, key_status: 2 }],
+  }
+  const { post } = renderModelsPage({ order })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  // The disabled filter hides Backup, yet the complete list is what gets numbered.
+  await user.click(
+    await screen.findByRole('button', { name: 'Renumber Key priorities' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      expect.objectContaining({
+        entry_ids: ['9007199254740993', '9007199254740995'],
+        priority_changes: [
+          { entry_id: '9007199254740993', priority: 2 },
+          { entry_id: '9007199254740995', priority: 1 },
+        ],
+      }),
+      expect.anything()
+    )
+  )
+})
+
+test('a rejected key renumber reports the conflict and refreshes the route', async () => {
+  const user = userEvent.setup()
+  const { get, post } = renderModelsPage({
+    failSave: true,
+    order: { ...initialOrder, custom: true, custom_scope: 'group' },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const readsBefore = get.mock.calls.filter(
+    ([url]) => url === '/api/channel/model_key_route/order'
+  ).length
+  await user.click(
+    await screen.findByRole('button', { name: 'Renumber Key priorities' })
+  )
+  expect(
+    await screen.findByText('Key route changed. Refresh and try again.')
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(1)
+  await waitFor(() =>
+    expect(
+      get.mock.calls.filter(
+        ([url]) => url === '/api/channel/model_key_route/order'
+      ).length
+    ).toBeGreaterThan(readsBefore)
+  )
+  expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+})
+
+test('renumbering channel priorities writes N down to 1 and its Undo restores the previous scope', async () => {
+  const user = userEvent.setup()
+  const { post } = renderModelsPage({
+    priorityOrder: {
+      ...priorityOrder,
+      items: priorityOrder.items.map((item) => ({
+        ...item,
+        effective_priority: 0,
+        group_priority: null,
+        all_groups_priority: null,
+      })),
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await screen.findByRole('region', { name: 'Model priority' })
+  // The existing mock's restore branch clears overrides, so assert the exact
+  // restore payload in both directions and verify the committed order.
+  await user.click(
+    screen.getByRole('button', { name: 'Renumber channel priorities' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_priority/reorder',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-priority-v1',
+        restore: [
+          { id: 10, previous: null, priority: 4 },
+          { id: 20, previous: null, priority: 3 },
+          { id: 30, previous: null, priority: 2 },
+          { id: 40, previous: null, priority: 1 },
+        ],
+      },
+      expect.anything()
+    )
+  )
+  const undo = await screen.findByRole('button', { name: 'Undo' })
+  await user.click(undo)
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/model_priority/reorder',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-priority-v1-saved',
+        restore: [
+          { id: 10, previous: 4, priority: null },
+          { id: 20, previous: 3, priority: null },
+          { id: 30, previous: 2, priority: null },
+          { id: 40, previous: 1, priority: null },
+        ],
+      },
+      expect.anything()
+    )
+  )
+})
+
+test('renumbering channel priorities follows the write permission', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({ canWrite: false })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await screen.findByRole('region', { name: 'Model priority' })
+  expect(
+    await screen.findByRole('button', { name: 'Renumber channel priorities' })
+  ).toBeDisabled()
+})
+
 test('renumbering is unavailable without write permission or while saving', async () => {
   const user = userEvent.setup()
   renderModelsPage({
@@ -2224,7 +2354,7 @@ test('renumbering is unavailable without write permission or while saving', asyn
     await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
   )
   expect(
-    await screen.findByRole('button', { name: 'Renumber priorities' })
+    await screen.findByRole('button', { name: 'Renumber Key priorities' })
   ).toBeDisabled()
 })
 

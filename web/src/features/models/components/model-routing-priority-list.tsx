@@ -27,6 +27,7 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { EmptyState } from '@/components/empty-state'
@@ -35,6 +36,11 @@ import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import {
   ChannelConcurrencyCell,
   ChannelConcurrencyContext,
@@ -47,6 +53,7 @@ import {
 import { ChannelPriorityDropHint } from '@/features/channels/components/channel-priority-drop-hint'
 import { ChannelTypeLogo } from '@/features/channels/components/channel-type-badge'
 import { useChannelConcurrency } from '@/features/channels/hooks/use-channel-concurrency'
+import type { PriorityChange } from '@/features/channels/lib/channel-priority-order'
 import { useChannelPriorityDrag } from '@/features/channels/hooks/use-channel-priority-drag'
 import {
   getChannelStatusBadge,
@@ -57,6 +64,7 @@ import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { useModelRoutingPriority } from '../hooks/use-model-routing-priority'
+import { planChannelPriorityRenumber } from '../lib/channel-priority-renumber'
 import type {
   ModelChannelPriorityItem,
   ModelChannelPriorityQueryIdentity,
@@ -198,6 +206,45 @@ export function ModelRoutingPriorityList(props: {
     )
   )
   const hasDisabled = disabledItems.length > 0
+  const canRenumber =
+    props.identity.canWrite &&
+    !order.saving &&
+    !order.active &&
+    !order.query.isFetching &&
+    resetRevision === null &&
+    order.snapshot.items.length > 0
+
+    function handleRenumber() {
+    if (!canRenumber || !order.snapshot) return
+    const plan = planChannelPriorityRenumber(
+      order.snapshot.items,
+      props.group
+    )
+    if (plan.length === 0) return
+    // `restore` is the server's nullable-state write: previous is the stored
+    // override and priority is the new one, so undo sends the two swapped and
+    // an override this renumber introduced is deleted again, not frozen.
+    const undo: PriorityChange[] = plan.map((change) => ({
+      id: change.id,
+      previous: change.priority,
+      priority: change.previous,
+    }))
+    void order.renumber(order.snapshot.revision, plan).then((saved) => {
+      if (!saved) return
+      toast.success(t('Channel priorities renumbered'), {
+        action: {
+          label: t('Undo'),
+          onClick: () => {
+            void order.renumber(saved.revision, undo).then((reverted) => {
+              if (reverted) {
+                toast.success(t('Channel priority renumber undone'))
+              }
+            })
+          },
+        },
+      })
+    })
+  }
 
   return (
     <ChannelPriorityContext.Provider value={controls}>
@@ -222,6 +269,27 @@ export function ModelRoutingPriorityList(props: {
               ) : null}
             </div>
             <div className='flex shrink-0 flex-wrap gap-2'>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      aria-label={t('Renumber channel priorities')}
+                      disabled={!canRenumber}
+                      onClick={handleRenumber}
+                    >
+                      {t('Renumber priorities')}
+                    </Button>
+                  }
+                />
+                <TooltipContent>
+                  {t(
+                    'Renumbers by the current order; the higher number is used first'
+                  )}
+                </TooltipContent>
+              </Tooltip>
               <Button
                 type='button'
                 size='sm'

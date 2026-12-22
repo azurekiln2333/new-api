@@ -403,6 +403,7 @@ export function ModelKeyRouteCard(props: {
                       type='button'
                       size='sm'
                       variant='outline'
+                      aria-label={t('Renumber Key priorities')}
                       disabled={!canRenumber}
                       onClick={handleRenumber}
                     >
