@@ -805,3 +805,4 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - CPA 用量（p5B，`feat/cpa-usage-snapshots-20261222`）：用量落库，网页刷新后仍显示，每 30 分钟自动刷新，补 Kimi、Grok、Antigravity；本地账号批量编辑接口。
 - 凭证管理页（p5C，`feat/accounts-page-redesign-20261222`）：列表和卡片重做，加批量编辑，保留全部旧功能，同时完成 R78 未完成项。
 - main 定时 CI 的 `TestChannelWaitPoolGrantLostReplyRetriesExactCleanup` 数据竞争（p58，`fix/channel-wait-test-race-20261222`）。
+- 模型路由优先级（`fix/route-priority-ranking-20261222`）：全 0 列表里拖到同档中间时拆开该档，优先级随拖动变化；加「一键排序」，按当前顺序从 N 编到 1（数字越大越先用），可撤销。从别的档拖入仍按 #228 加入该档。
