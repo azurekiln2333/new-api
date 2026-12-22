@@ -1677,6 +1677,47 @@ test('export scope: mixed selection passes only selected local IDs to the export
   ).toHaveLength(1)
 })
 
+test('stored CPA usage under credential.usage_snapshot survives a page reload', async () => {
+  const now = Math.floor(Date.now() / 1000)
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedResponse([
+        {
+          kind: 'cpa',
+          credential: {
+            ...credOne,
+            usage_snapshot: {
+              usage: {
+                fetched_at: now - 60,
+                five_hour: { utilization: 63 },
+                seven_day: { utilization: 79 },
+              },
+              fetched_at: now - 60,
+            },
+          },
+        },
+      ])
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts('/accounts')
+  const row = await screen.findByRole('row', { name: /Synthetic CPA Claude/ })
+  expect(within(row).getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '63'
+  )
+  expect(within(row).getByRole('progressbar', { name: '7d' })).toHaveAttribute(
+    'aria-valuenow',
+    '79'
+  )
+})
+
 test('bulk enable and disable send the agreed contracts and name partial failures', async () => {
   const user = userEvent.setup()
   toastError.mockClear()

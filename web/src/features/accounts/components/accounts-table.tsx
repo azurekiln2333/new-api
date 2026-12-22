@@ -773,6 +773,20 @@ function AccountsTableContent() {
         }
         if (result.source_id && result.auth_index) {
           byCredential.set(`${result.source_id}:${result.auth_index}`, usage)
+          continue
+        }
+        if (result.kind === 'cpa' && result.auth_index) {
+          const source = cpaSources.find((candidate) =>
+            unifiedRows.some(
+              (row) =>
+                row.kind === 'cpa' &&
+                row.sourceId === candidate.id &&
+                row.credential.auth_index === result.auth_index
+            )
+          )
+          if (source) {
+            byCredential.set(`${source.id}:${result.auth_index}`, usage)
+          }
         }
       }
       if (byAccount.size === 0 && byCredential.size === 0) return
@@ -842,7 +856,7 @@ function AccountsTableContent() {
         )
       }
     },
-    [client, scope.queryKey]
+    [client, cpaSources, scope.queryKey, unifiedRows]
   )
 
   // Mixed batch refresh: up to 100 items per request, local ids and CPA
