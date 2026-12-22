@@ -542,3 +542,59 @@ test('partial metadata batch failure reports the unupdated count and keeps every
   expect(within(firstAgain).getByRole('checkbox')).toBeChecked()
   expect(within(secondAgain).getByRole('checkbox')).toBeChecked()
 })
+
+test('stat chip counts match the status each chip filters, and rate limit is separately filterable', async () => {
+  const user = userEvent.setup()
+  const rateLimited: Account = {
+    ...localAccount,
+    id: 19,
+    name: 'Rate Limited Claude',
+    status: 'error',
+    rate_limit_reset_at: Math.floor(Date.now() / 1000) + 3600,
+  }
+  const errored: Account = { ...localAccount, id: 20, name: 'Errored Claude', status: 'error' }
+  const disabled: Account = { ...localAccount, id: 21, name: 'Disabled Claude', status: 'disabled' }
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([
+        localRow(localAccount),
+        localRow(rateLimited),
+        localRow(errored),
+        localRow(disabled),
+        { ...localRow({ ...localAccount, id: 22, name: 'Hidden Claude' }), hidden: true },
+      ])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+
+  await mountAccounts()
+  await screen.findByRole('row', { name: /Local Claude/ })
+  const stats = screen.getByRole('group', { name: 'Account statistics' })
+  expect(screen.getByText('Current page statistics')).toBeVisible()
+  expect(within(stats).getByRole('button', { name: /^All/ })).toHaveTextContent('4')
+  expect(within(stats).getByRole('button', { name: /^Normal/ })).toHaveTextContent('1')
+  expect(within(stats).getByRole('button', { name: /^Abnormal/ })).toHaveTextContent('2')
+  expect(within(stats).getByRole('button', { name: /^Disabled/ })).toHaveTextContent('1')
+  expect(within(stats).getByRole('button', { name: /^Hidden/ })).toHaveTextContent('1')
+
+  await user.click(within(stats).getByRole('button', { name: /^Abnormal/ }))
+  await waitFor(() => {
+    const last = get.mock.calls
+      .filter(([url]) => url === '/api/account/credentials')
+      .at(-1)
+    expect(last?.[1]?.params).toMatchObject({ status: 'error' })
+  })
+  await waitFor(() =>
+    expect(
+      within(
+        screen.getByRole('group', { name: 'Account statistics' })
+      ).getByRole('button', { name: /^Abnormal/ })
+    ).toHaveAttribute('aria-pressed', 'true')
+  )
+})
