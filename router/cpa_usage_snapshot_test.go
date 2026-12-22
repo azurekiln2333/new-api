@@ -418,10 +418,10 @@ func TestCPACredentialStatusToggle(t *testing.T) {
 	require.Len(t, audits, 1)
 	var params struct {
 		SourceID int `json:"source_id"`
-		Items []struct {
+		Items    []struct {
 			AuthIndex string `json:"auth_index"`
-			Disabled bool `json:"disabled"`
-			Success bool `json:"success"`
+			Disabled  bool   `json:"disabled"`
+			Success   bool   `json:"success"`
 		} `json:"items"`
 	}
 	require.NoError(t, common.UnmarshalJsonStr(audits[0].ParamsJson, &params))
