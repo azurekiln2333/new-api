@@ -270,13 +270,15 @@ func TestChannelModelUnavailability(t *testing.T) {
 
 // A recorded upstream model refusal expires for real routing: once the
 // observation is older than the probe interval, one request may try the
-// combination again. A success clears the record and a new refusal restarts
-// the interval.
+// A recorded upstream model refusal expires for real routing: once every
+// enabling key of the model carries an expired record, one request may probe
+// one of the combinations again. A success clears that record and a new
+// refusal restarts the interval.
 func TestChannelModelUnavailabilityExpiresForOneProbe(t *testing.T) {
-	for _, memoryCache := range []bool{false, true} {
-		t.Run(fmt.Sprintf("cache=%v", memoryCache), func(t *testing.T) {
+	for _, variant := range []string{"no-cache", "cache"} {
+		t.Run(variant, func(t *testing.T) {
 			useScheduledChannelDatabase(t)
-			common.MemoryCacheEnabled = memoryCache
+			common.MemoryCacheEnabled = variant == "cache"
 			priority, weight := int64(0), uint(1)
 			channel := Channel{
 				Type: 1, Status: common.ChannelStatusEnabled, Name: "expiring",
@@ -287,19 +289,21 @@ func TestChannelModelUnavailabilityExpiresForOneProbe(t *testing.T) {
 			require.NoError(t, channel.Insert())
 			InitChannelCache()
 
-			written, err := RecordChannelModelUnavailability(channel.Id, "gpt-6-astra", "sk-a", "", "gpt-6-astra", http.StatusNotFound, ChannelModelUnavailableEvidenceCode)
-			require.NoError(t, err)
-			require.True(t, written)
+			for _, key := range []string{"sk-a", "sk-b"} {
+				written, err := RecordChannelModelUnavailability(channel.Id, "gpt-6-astra", key, "", "gpt-6-astra", http.StatusNotFound, ChannelModelUnavailableEvidenceCode)
+				require.NoError(t, err)
+				require.True(t, written)
+			}
 			cached, err := CacheGetChannel(channel.Id)
 			require.NoError(t, err)
 
-			// A fresh record still refuses the credential in real routing.
-			key, index, apiErr := cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
-			require.Nil(t, apiErr)
-			assert.Equal(t, 1, index, "a fresh record keeps skipping its credential")
-			assert.Equal(t, "sk-b", key)
+			// Fresh records still refuse the model in real routing.
+			_, _, apiErr := cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, apiErr.GetErrorCode())
+			assert.False(t, ProbedChannelModelUnavailability(cached.Id, ChannelKeyFingerprint("sk-a"), "gpt-6-astra"))
 
-			// Age the record past the probe interval without touching its status.
+			// Age both records past the probe interval without touching status.
 			aged := common.GetTimestamp() - ChannelModelUnavailableProbeIntervalSeconds - 1
 			_, err = UpdateChannelLocked(channel.Id, func(current *Channel) error {
 				for entryIndex := range current.ChannelInfo.ModelUnavailable {
@@ -308,48 +312,58 @@ func TestChannelModelUnavailabilityExpiresForOneProbe(t *testing.T) {
 				return nil
 			})
 			require.NoError(t, err)
+			storedAged, err := GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			require.Len(t, storedAged.ChannelInfo.ModelUnavailable, 2)
 			InitChannelCache()
 			cached, err = CacheGetChannel(channel.Id)
 			require.NoError(t, err)
 
-			key, index, apiErr = cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
-			require.Nil(t, apiErr, "the expired record lets the combination be probed")
+			key, index, apiErr := cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
+			require.Nil(t, apiErr, "an expired record lets the combination be probed")
 			assert.Equal(t, "sk-a", key)
 			assert.Equal(t, 0, index)
 			assert.True(t, ProbedChannelModelUnavailability(cached.Id, ChannelKeyFingerprint("sk-a"), "gpt-6-astra"),
 				"the caller can tell the attempt is a probe")
 
-			// The probe is single: the same credential is not offered twice.
-			_, index, apiErr = cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
-			require.Nil(t, apiErr)
-			assert.Equal(t, 1, index, "only one probe of a combination runs at a time")
+			// The probe is single: another request waits, it does not probe the
+			// same combination a second time.
+			_, _, apiErr = cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, apiErr.GetErrorCode())
 
-			// A success clears the record, so the credential is a normal one again.
+			// A success clears the record, so the credential is a normal one again
+			// and serves the next request.
 			cleared, err := ClearChannelModelUnavailability(channel.Id, ChannelKeyFingerprint("sk-a"), "gpt-6-astra")
 			require.NoError(t, err)
 			assert.True(t, cleared)
 			cached, err = CacheGetChannel(channel.Id)
 			require.NoError(t, err)
-			assert.Empty(t, cached.ChannelInfo.ModelUnavailable)
+			require.Len(t, cached.ChannelInfo.ModelUnavailable, 1, "the other credential keeps its record")
+			assert.True(t, modelUnavailableForChannel(cached, 1, "gpt-6-astra"))
+			assert.False(t, modelUnavailableForChannel(cached, 0, "gpt-6-astra"))
 			assert.False(t, ProbedChannelModelUnavailability(cached.Id, ChannelKeyFingerprint("sk-a"), "gpt-6-astra"))
+			key, index, apiErr = cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
+			require.Nil(t, apiErr)
+			assert.Equal(t, "sk-a", key)
+			assert.Equal(t, 0, index)
 
 			// A failed probe re-records with a fresh timestamp, which restarts
-			// the interval.
+			// the interval instead of probing every request.
 			require.NoError(t, ForgetChannelModelUnavailabilityProbe(channel.Id, ChannelKeyFingerprint("sk-a"), "gpt-6-astra"))
-			written, err = RecordChannelModelUnavailability(channel.Id, "gpt-6-astra", "sk-a", "", "gpt-6-astra", http.StatusNotFound, ChannelModelUnavailableEvidenceCode)
+			written, err := RecordChannelModelUnavailability(channel.Id, "gpt-6-astra", "sk-a", "", "gpt-6-astra", http.StatusNotFound, ChannelModelUnavailableEvidenceCode)
 			require.NoError(t, err)
 			assert.True(t, written)
-			stored, err := GetChannelById(channel.Id, true)
-			require.NoError(t, err)
-			require.Len(t, stored.ChannelInfo.ModelUnavailable, 1)
-			assert.GreaterOrEqual(t, stored.ChannelInfo.ModelUnavailable[0].ObservedAt, common.GetTimestamp()-5)
-			InitChannelCache()
 			cached, err = CacheGetChannel(channel.Id)
 			require.NoError(t, err)
-			_, index, apiErr = cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
-			require.Nil(t, apiErr)
-			assert.Equal(t, 1, index, "a re-recorded refusal waits for the next interval")
-			require.NoError(t, channel.Delete())
+			_, _, apiErr = cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
+			require.NotNil(t, apiErr, "a re-recorded refusal waits for the next interval")
+			assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, apiErr.GetErrorCode())
 		})
 	}
+}
+
+func modelUnavailableForChannel(channel *Channel, index int, modelName string) bool {
+	upstream, ok := channel.RoutingUpstreamModelNameForKey(index, modelName)
+	return ok && channel.keyModelUnavailable(index, upstream)
 }

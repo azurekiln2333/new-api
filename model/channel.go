@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -398,14 +399,25 @@ func (channel *Channel) GetRoutedKeyFor(modelName string, userId int, entryID in
 	// If not in multi-key mode, return the original key string directly. A
 	// single credential recorded as unable to serve the model is refused here
 	// too, so a pin or queued candidate recheck that skipped selection cannot
-	// forward a known-unavailable combination.
+	// forward a known-unavailable combination. An expired record offers this
+	// request as the single probe of the combination.
 	if !channel.ChannelInfo.IsMultiKey {
 		if !entryEligible(0) || !channel.KeyServesModel(0, modelName) {
 			return "", 0, types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied)
 		}
 		if len(channel.ChannelInfo.ModelUnavailable) > 0 {
-			if upstreamModel, ok := channel.RoutingUpstreamModelNameForKey(0, modelName); ok && channel.keyModelUnavailable(0, upstreamModel) {
-				return "", 0, types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+			if upstreamModel, ok := channel.RoutingUpstreamModelNameForKey(0, modelName); ok {
+				now := common.GetTimestamp()
+				unavailable, probe := channel.keyModelUnavailabilityProbe(0, upstreamModel, now)
+				if unavailable {
+					return "", 0, types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+				}
+				if probe != nil {
+					if !claimChannelModelUnavailabilityProbe(channel.Id, probe, now) {
+						return "", 0, types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+					}
+					SetProbedChannelModelUnavailability(channel.Id, probe.KeyFingerprint, probe.UpstreamModel)
+				}
 			}
 		}
 		return channel.Key, 0, nil
@@ -436,12 +448,19 @@ func (channel *Channel) GetRoutedKeyFor(modelName string, userId int, entryID in
 
 	// Collect the enabled keys that may serve this request. Without any key
 	// scope or user binding this is exactly the previous set of enabled keys.
-	// A key recorded as unable to serve the model upstream is skipped, so a
-	// retry uses another key of the same channel instead of repeating the
-	// refusal.
+	// A key recorded as unable to serve the model upstream is skipped while its
+	// record is fresh, so a retry uses another key of the same channel instead
+	// of repeating the refusal. Once that record expired, the first key that
+	// slips into pending is offered as the single probe of its combination.
 	enabledIdx := make([]int, 0, len(keys))
 	candidates := make([]int, 0, len(keys))
 	boundIdx := make([]int, 0, len(keys))
+	type expiredProbe struct {
+		index int
+		entry ChannelModelUnavailability
+	}
+	pending := make([]expiredProbe, 0, 1)
+	now := common.GetTimestamp()
 	for i := range keys {
 		if getStatus(i) != common.ChannelStatusEnabled {
 			continue
@@ -452,7 +471,12 @@ func (channel *Channel) GetRoutedKeyFor(modelName string, userId int, entryID in
 		}
 		if len(channel.ChannelInfo.ModelUnavailable) > 0 {
 			upstreamModel, _ := channel.RoutingUpstreamModelNameForKey(i, modelName)
-			if channel.keyModelUnavailable(i, upstreamModel) {
+			unavailable, probe := channel.keyModelUnavailabilityProbe(i, upstreamModel, now)
+			if unavailable {
+				continue
+			}
+			if probe != nil {
+				pending = append(pending, expiredProbe{index: i, entry: *probe})
 				continue
 			}
 		}
@@ -474,6 +498,20 @@ func (channel *Channel) GetRoutedKeyFor(modelName string, userId int, entryID in
 	}
 	// Enabled keys exist but none may serve this request. The channel itself is
 	// healthy, so this error is retryable elsewhere and must not disable it.
+	if len(candidates) == 0 && len(pending) > 0 {
+		// No healthy key serves the model. The oldest expired record offers its
+		// credential as the one probe of this combination.
+		probe := pending[0]
+		for _, candidate := range pending[1:] {
+			if candidate.entry.ObservedAt < probe.entry.ObservedAt {
+				probe = candidate
+			}
+		}
+		if claimChannelModelUnavailabilityProbe(channel.Id, &probe.entry, now) {
+			SetProbedChannelModelUnavailability(channel.Id, probe.entry.KeyFingerprint, probe.entry.UpstreamModel)
+			return keys[probe.index], probe.index, nil
+		}
+	}
 	if len(candidates) == 0 {
 		return "", 0, types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
 	}
@@ -727,6 +765,133 @@ func (channel *Channel) keyModelUnavailable(idx int, upstreamModel string) bool 
 	})
 }
 
+// ChannelModelUnavailableProbeIntervalSeconds bounds how long a recorded
+// upstream model refusal keeps a credential out of routing. After it, one real
+// request may probe the combination again: a success clears the record and a
+// new refusal restarts the interval. Without it, a provider that refused a
+// model once would block that combination until an administrator restored it by
+// hand.
+const ChannelModelUnavailableProbeIntervalSeconds int64 = 30 * 60
+
+// channelModelUnavailableFresh reports whether the record is still inside its
+// interval. A record without a usable timestamp counts as fresh: an unknown age
+// never widens routing.
+func channelModelUnavailableFresh(entry ChannelModelUnavailability, now int64) bool {
+	if entry.ObservedAt <= 0 {
+		return true
+	}
+	return now-entry.ObservedAt < ChannelModelUnavailableProbeIntervalSeconds
+}
+
+// keyModelUnavailabilityProbe decides how routing treats one recorded refusal
+// of the credential at idx: skip it while fresh, offer it as the single expired
+// probe otherwise. It reports the (possibly expired) entry it decided on so the
+// attempt can be told apart from an ordinary request.
+func (channel *Channel) keyModelUnavailabilityProbe(idx int, upstreamModel string, now int64) (unavailable bool, probe *ChannelModelUnavailability) {
+	if upstreamModel == "" {
+		return false, nil
+	}
+	keys := channel.GetKeys()
+	if idx < 0 || idx >= len(keys) {
+		return false, nil
+	}
+	fingerprint := ChannelKeyFingerprint(keys[idx])
+	if fingerprint == "" {
+		return false, nil
+	}
+	for entryIndex := range channel.ChannelInfo.ModelUnavailable {
+		entry := &channel.ChannelInfo.ModelUnavailable[entryIndex]
+		if entry.UpstreamModel != upstreamModel || entry.KeyFingerprint != fingerprint {
+			continue
+		}
+		if channelModelUnavailableFresh(*entry, now) {
+			return true, nil
+		}
+		return false, entry
+	}
+	return false, nil
+}
+
+// channelModelUnavailabilityProbeTTL bounds a probe slot while its request is
+// in flight. A probe that crashes or never reports back therefore frees the
+// slot instead of blocking the combination until its record expires again.
+const channelModelUnavailabilityProbeTTL = 2 * time.Minute
+
+// channelModelUnavailabilityProbes remembers which combinations an expired
+// record offered as the single in-flight probe. The key combines the channel,
+// the key fingerprint and the upstream model. One node serves one probe
+// locally; with Redis the slot is claimed across nodes with SET NX and a short
+// TTL, never with a database row lock on the channel or option tables.
+var channelModelUnavailabilityProbes sync.Map
+
+func channelModelUnavailabilityProbeRedisKey(channelID int, fingerprint, upstreamModel string) string {
+	sum := sha256.Sum256([]byte(upstreamModel))
+	return "channel:model_unavailable_probe:" + strconv.Itoa(channelID) + ":" + fingerprint + ":" + hex.EncodeToString(sum[:8])
+}
+
+// claimChannelModelUnavailabilityProbe reports whether this request may be the
+// one real attempt of an expired combination. With Redis the claim is atomic
+// across nodes; without it the process itself is the only runtime.
+func claimChannelModelUnavailabilityProbe(channelID int, entry *ChannelModelUnavailability, now int64) bool {
+	if entry == nil || entry.UpstreamModel == "" || entry.KeyFingerprint == "" {
+		return false
+	}
+	key := channelModelUnavailabilityProbeRedisKey(channelID, entry.KeyFingerprint, entry.UpstreamModel)
+	if common.RedisEnabled && common.RDB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		owner := strconv.FormatInt(now, 10) + ":" + common.GetRandomString(8)
+		acquired, err := common.RDB.SetNX(ctx, key, owner, channelModelUnavailabilityProbeTTL).Result()
+		if err == nil {
+			return acquired
+		}
+		// A Redis failure must not widen routing: fall back to the process slot.
+	}
+	if _, loaded := channelModelUnavailabilityProbes.LoadOrStore(key, now); loaded {
+		return false
+	}
+	return true
+}
+
+// SetProbedChannelModelUnavailability records that the current attempt is the
+// expired probe of one credential and upstream model, so the caller can clear
+// the record on success.
+func SetProbedChannelModelUnavailability(channelID int, fingerprint, upstreamModel string) {
+	if channelID <= 0 || fingerprint == "" || upstreamModel == "" {
+		return
+	}
+	probedChannelModelUnavailability.Store(channelModelUnavailabilityProbeRedisKey(channelID, fingerprint, upstreamModel), struct{}{})
+}
+
+// ProbedChannelModelUnavailability reports whether the current attempt was
+// offered as the expired probe of one credential and upstream model.
+func ProbedChannelModelUnavailability(channelID int, fingerprint, upstreamModel string) bool {
+	if channelID <= 0 || fingerprint == "" || upstreamModel == "" {
+		return false
+	}
+	_, ok := probedChannelModelUnavailability.Load(channelModelUnavailabilityProbeRedisKey(channelID, fingerprint, upstreamModel))
+	return ok
+}
+
+// ForgetChannelModelUnavailabilityProbe releases the single-probe slot once the
+// attempt has finished, so a failure that wrote no new record can be probed
+// again instead of waiting for the TTL.
+func ForgetChannelModelUnavailabilityProbe(channelID int, fingerprint, upstreamModel string) error {
+	key := channelModelUnavailabilityProbeRedisKey(channelID, fingerprint, upstreamModel)
+	probedChannelModelUnavailability.Delete(key)
+	channelModelUnavailabilityProbes.Delete(key)
+	if common.RedisEnabled && common.RDB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := common.RDB.Del(ctx, key).Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var probedChannelModelUnavailability sync.Map
+
 // ModelUnavailableForServingKeys reports whether every enabled key that may
 // serve modelName is recorded as unable to serve the model upstream. Other
 // models, other keys and the configured model list stay untouched.
@@ -918,6 +1083,16 @@ func RestoreChannelModelUnavailability(channelID int, upstreamModel, keyFingerpr
 		return true, CacheRefreshChannelModelUnavailability(channelID)
 	}
 	return false, nil
+}
+
+// ClearChannelModelUnavailability removes the record of one credential and
+// upstream model after a real request proved the combination works. It writes
+// only that pair: other models and other credentials keep their records.
+func ClearChannelModelUnavailability(channelID int, keyFingerprint, upstreamModel string) (bool, error) {
+	if channelID <= 0 || keyFingerprint == "" || upstreamModel == "" {
+		return false, nil
+	}
+	return RestoreChannelModelUnavailability(channelID, upstreamModel, keyFingerprint)
 }
 
 // modelsServedByKeys returns the subset of models that at least one of the
