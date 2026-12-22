@@ -1146,6 +1146,7 @@ afterEach(() => {
   localStorage.clear()
   toast.dismiss()
   vi.useRealTimers()
+  Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
 })
 
 const visibilityRouteKeys: Record<string, ModelKeyRouteItem> = {
@@ -2183,6 +2184,11 @@ test('renumbering keys writes N down to 1 and its undo restores the previous ove
     )
   )
   const undo = await screen.findByRole('button', { name: 'Undo' })
+  // jsdom has no pointer capture; clicking the sonner action calls it.
+  Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+    configurable: true,
+    value: () => undefined,
+  })
   await user.click(undo)
   await waitFor(() =>
     expect(post).toHaveBeenLastCalledWith(
@@ -2305,6 +2311,11 @@ test('renumbering channel priorities writes N down to 1 and its Undo restores th
   expect(await screen.findByText('Channel priorities renumbered')).toBeVisible()
   expect(screen.queryByText('Model priorities saved')).not.toBeInTheDocument()
   const undo = await screen.findByRole('button', { name: 'Undo' })
+  // jsdom has no pointer capture; clicking the sonner action calls it.
+  Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+    configurable: true,
+    value: () => undefined,
+  })
   await user.click(undo)
   await waitFor(() =>
     expect(post).toHaveBeenLastCalledWith(
