@@ -267,3 +267,89 @@ func TestChannelModelUnavailability(t *testing.T) {
 		})
 	}
 }
+
+// A recorded upstream model refusal expires for real routing: once the
+// observation is older than the probe interval, one request may try the
+// combination again. A success clears the record and a new refusal restarts
+// the interval.
+func TestChannelModelUnavailabilityExpiresForOneProbe(t *testing.T) {
+	for _, memoryCache := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cache=%v", memoryCache), func(t *testing.T) {
+			useScheduledChannelDatabase(t)
+			common.MemoryCacheEnabled = memoryCache
+			priority, weight := int64(0), uint(1)
+			channel := Channel{
+				Type: 1, Status: common.ChannelStatusEnabled, Name: "expiring",
+				Key: "sk-a\nsk-b", Models: "gpt-6-astra", Group: "g1",
+				Priority: &priority, Weight: &weight,
+				ChannelInfo: ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+			}
+			require.NoError(t, channel.Insert())
+			InitChannelCache()
+
+			written, err := RecordChannelModelUnavailability(channel.Id, "gpt-6-astra", "sk-a", "", "gpt-6-astra", http.StatusNotFound, ChannelModelUnavailableEvidenceCode)
+			require.NoError(t, err)
+			require.True(t, written)
+			cached, err := CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+
+			// A fresh record still refuses the credential in real routing.
+			key, index, apiErr := cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
+			require.Nil(t, apiErr)
+			assert.Equal(t, 1, index, "a fresh record keeps skipping its credential")
+			assert.Equal(t, "sk-b", key)
+
+			// Age the record past the probe interval without touching its status.
+			aged := common.GetTimestamp() - ChannelModelUnavailableProbeIntervalSeconds - 1
+			_, err = UpdateChannelLocked(channel.Id, func(current *Channel) error {
+				for entryIndex := range current.ChannelInfo.ModelUnavailable {
+					current.ChannelInfo.ModelUnavailable[entryIndex].ObservedAt = aged
+				}
+				return nil
+			})
+			require.NoError(t, err)
+			InitChannelCache()
+			cached, err = CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+
+			key, index, apiErr = cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
+			require.Nil(t, apiErr, "the expired record lets the combination be probed")
+			assert.Equal(t, "sk-a", key)
+			assert.Equal(t, 0, index)
+			assert.True(t, ProbedChannelModelUnavailability(cached.Id, ChannelKeyFingerprint("sk-a"), "gpt-6-astra"),
+				"the caller can tell the attempt is a probe")
+
+			// The probe is single: the same credential is not offered twice.
+			_, index, apiErr = cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
+			require.Nil(t, apiErr)
+			assert.Equal(t, 1, index, "only one probe of a combination runs at a time")
+
+			// A success clears the record, so the credential is a normal one again.
+			cleared, err := ClearChannelModelUnavailability(channel.Id, ChannelKeyFingerprint("sk-a"), "gpt-6-astra")
+			require.NoError(t, err)
+			assert.True(t, cleared)
+			cached, err = CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			assert.Empty(t, cached.ChannelInfo.ModelUnavailable)
+			assert.False(t, ProbedChannelModelUnavailability(cached.Id, ChannelKeyFingerprint("sk-a"), "gpt-6-astra"))
+
+			// A failed probe re-records with a fresh timestamp, which restarts
+			// the interval.
+			require.NoError(t, ForgetChannelModelUnavailabilityProbe(channel.Id, ChannelKeyFingerprint("sk-a"), "gpt-6-astra"))
+			written, err = RecordChannelModelUnavailability(channel.Id, "gpt-6-astra", "sk-a", "", "gpt-6-astra", http.StatusNotFound, ChannelModelUnavailableEvidenceCode)
+			require.NoError(t, err)
+			assert.True(t, written)
+			stored, err := GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			require.Len(t, stored.ChannelInfo.ModelUnavailable, 1)
+			assert.GreaterOrEqual(t, stored.ChannelInfo.ModelUnavailable[0].ObservedAt, common.GetTimestamp()-5)
+			InitChannelCache()
+			cached, err = CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			_, index, apiErr = cached.GetNextEnabledKeyFor("gpt-6-astra", 0)
+			require.Nil(t, apiErr)
+			assert.Equal(t, 1, index, "a re-recorded refusal waits for the next interval")
+			require.NoError(t, channel.Delete())
+		})
+	}
+}
