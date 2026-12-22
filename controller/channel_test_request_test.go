@@ -715,7 +715,7 @@ func setupChannelDiagnosticRequests(t *testing.T) int {
 	require.NoError(t, i18n.Init())
 	userID := setupChannelCreateTest(t)
 	service.InitHttpClient()
-	const modelRatios = `{"gpt-4.1":1,"gpt-5.1":1,"codex-fixture":1}`
+	const modelRatios = `{"gpt-4.1":1,"gpt-5.1":1,"gpt-4.1-mini":1,"alias-a":1,"codex-fixture":1}`
 	oldRatios, oldGroups := ratio_setting.ModelRatio2JSONString(), ratio_setting.GroupRatio2JSONString()
 	oldLogs := common.LogConsumeEnabled
 	settings := model_setting.GetGlobalSettings()

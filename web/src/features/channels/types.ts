@@ -348,6 +348,23 @@ export interface ChannelTestUpstreamError {
   body: string
 }
 
+/** Server-owned reason codes for a manual test that found no testable key. */
+export type ChannelTestKeyFailureReasonCode =
+  | 'channel_has_no_keys'
+  | 'key_does_not_allow_model'
+  | 'disabled_by_administrator'
+  | 'bound_to_another_user'
+  | 'budget_exhausted'
+  | 'budget_status_read_failed'
+  | 'invalid_model_mapping'
+
+export interface ChannelTestKeyFailureReason {
+  code?: ChannelTestKeyFailureReasonCode
+  /** One-based key numbers, as shown in the channel key editor. */
+  keys?: number[]
+  model?: string
+}
+
 /** Normalized diagnostic data passed from channel actions to the test dialog. */
 export interface ChannelTestDiagnostic {
   upstreamStatus: number | null
@@ -355,6 +372,12 @@ export interface ChannelTestDiagnostic {
   responseBodyTruncated: boolean
   /** R64 evidence, or null when this test produced no upstream error. */
   upstreamError: ChannelTestUpstreamError | null
+  /** Key of the channel that served a manual test; -1 for a single-key channel. */
+  keyIndex: number | null
+  /** Operator name of that key, when the server knows one. */
+  keyName: string | null
+  /** Structured reasons when no key could be tested. */
+  keyFailureReasons: ChannelTestKeyFailureReason[]
 }
 
 /**
@@ -381,6 +404,12 @@ export interface ChannelTestResponse {
   message?: string
   error_code?: string
   time?: number
+  /** Key that served this test: -1 when the channel has one key. */
+  key_index?: number
+  /** Operator name of that key, when one is set. */
+  key_name?: string
+  /** Structured reasons when no key could be tested. */
+  key_failure_reasons?: ChannelTestKeyFailureReason[]
   data?: {
     response_time?: number
     error?: string

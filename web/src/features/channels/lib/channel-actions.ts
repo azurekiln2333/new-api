@@ -46,6 +46,7 @@ import {
 import { CHANNEL_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import type {
   ChannelTestDiagnostic,
+  ChannelTestKeyFailureReason,
   ChannelTestResponse,
   ChannelTestUpstreamError,
   CopyChannelParams,
@@ -121,6 +122,18 @@ function getChannelTestDiagnostic(
   const encodedBody = new TextEncoder().encode(rawBody)
   const bodyLimit = 16 * 1024
   const truncated = encodedBody.length > bodyLimit
+  const keyIndex = response?.key_index
+  const keyName = response?.key_name
+  const keyFailureReasons = Array.isArray(response?.key_failure_reasons)
+    ? response.key_failure_reasons.filter(
+        (reason): reason is ChannelTestKeyFailureReason =>
+          !!reason &&
+          typeof reason === 'object' &&
+          typeof reason.code === 'string' &&
+          Array.isArray(reason.keys) &&
+          reason.keys.every((key) => Number.isInteger(key) && key > 0)
+      )
+    : []
   return {
     upstreamStatus:
       typeof upstreamStatus === 'number' &&
@@ -137,6 +150,17 @@ function getChannelTestDiagnostic(
     responseBodyTruncated:
       truncated || response?.response_body_truncated === true,
     upstreamError: getChannelTestUpstreamError(response),
+    // A single-key channel reports -1: it has no key number to show, so the
+    // dialog falls back to the channel itself.
+    keyIndex:
+      typeof keyIndex === 'number' &&
+      Number.isInteger(keyIndex) &&
+      keyIndex >= 0
+        ? keyIndex
+        : null,
+    keyName:
+      typeof keyName === 'string' && keyName.trim() ? keyName.trim() : null,
+    keyFailureReasons,
   }
 }
 
