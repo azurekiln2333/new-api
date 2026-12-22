@@ -35,7 +35,7 @@ var channelEgressCoverageMatrix = []channelEgressCoverageRow{
 	{"model discovery", "service.DoChannelManagementRequest", "unified entry", "bound node", "TestChannelEgressFetchModelsRequestLeavesFromBoundNode", ""},
 	{"balance check", "service.DoChannelManagementRequest", "unified entry", "bound node", "TestChannelEgressBalanceRequestLeavesFromBoundNode", ""},
 	{"upstream update check", "service.lookupCodexModelClientVersion", "unified entry", "bound node", "TestChannelEgressUpdateCheckLeavesFromBoundNode", ""},
-	{"Codex usage", "controller/codex_usage.go DoChannelManagementRequest", "unified entry", "bound node", "TestChannelEgressSendsEveryPurposeThroughBoundNode", ""},
+	{"Codex usage", "controller/codex_usage.go DoChannelManagementRequest", "unified entry", "bound node or refused", "TestCodexWhamUsageRefusesBoundChannelWithoutEgressPath", ""},
 	{"credential refresh", "service.RefreshCodexOAuthTokenForChannel", "unified entry", "bound node", "TestChannelEgressCredentialRefreshLeavesFromBoundNode", ""},
 	{"ratio sync", "controller/ratio_sync.go DoChannelManagementRequest", "unified entry", "bound node", "TestChannelEgressSendsEveryPurposeThroughBoundNode", ""},
 	{"site check-in", "service.channelCheckinSiteAdapter.request", "unified entry", "bound node", "TestChannelEgressCheckinLeavesFromBoundNode", ""},
