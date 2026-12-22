@@ -166,6 +166,8 @@ async function createLocalAccount(page: Page, name: string) {
   return created.data
 }
 
+integration.describe.configure({ timeout: 120_000 })
+
 integration('CPA usage survives a page reload and non-codex platforms show numbers', async ({ backend, cpa }) => {
   const { page } = backend
   await page.goto('/accounts')

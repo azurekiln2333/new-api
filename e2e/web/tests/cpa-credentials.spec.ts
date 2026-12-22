@@ -312,7 +312,7 @@ for (const width of [1440, 390]) {
       dialog = page.getByRole('dialog', { name: 'CPA sources', exact: true })
       await expect(dialog.getByText('cpa.azurekiln.cn', { exact: true })).toBeVisible()
       expect(sourceWrites).toHaveLength(1)
-      await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+      await dialog.locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
 
       // Both CPA sources now appear together in the unified table.
       const secondRow = page.getByRole(rowRole, { name: /Synthetic CPA Codex/ })
@@ -330,7 +330,7 @@ for (const width of [1440, 390]) {
       await expect(dialog.getByText('Connected (1 credentials)', { exact: true })).toBeVisible()
       expect(probes).toBe(2)
       await dialog.getByRole('button', { name: 'Back', exact: true }).click()
-      await page.getByRole('dialog', { name: 'CPA sources', exact: true }).getByRole('button', { name: 'Close', exact: true }).first().click()
+      await page.getByRole('dialog', { name: 'CPA sources', exact: true }).locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
 
       // A saved probe leaves revision and auth_failed_at unchanged. The same page
       // must drop the stop and display a new usage result, not its cached 0%.

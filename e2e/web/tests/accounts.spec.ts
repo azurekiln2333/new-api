@@ -138,7 +138,7 @@ for (const width of [1440, 390]) {
         await importDialog.getByLabel('sub2api JSON file').setInputFiles({ name: 'synthetic-sub2api.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(payload)) })
         await importDialog.getByRole('button', { name: 'Import', exact: true }).click()
         await expect(importDialog.getByRole('status')).toContainText('Imported 2 accounts; 0 failed')
-        await importDialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+        await importDialog.locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
         listed = await apiRequest<{ items: { id: number; name: string; credentials_masked: Record<string, string> }[] }>(page, '/api/account/', { params: { keyword: `e2e-`, page_size: 100 } })
         const imported = listed.data?.items.filter((item) => [importedName, codexName].includes(item.name)) ?? []
         expect(imported).toHaveLength(2)

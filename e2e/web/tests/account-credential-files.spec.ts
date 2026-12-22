@@ -76,7 +76,7 @@ for (const width of [1440, 390]) {
         await expect(dialog.getByRole('status')).toContainText('Imported 2 credentials; 0 failed')
         await expect(dialog).not.toContainText('synthetic-one')
         await expect(dialog).not.toContainText(`${prefix}-one.json`)
-        await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+        await dialog.locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
 
         const listed = await apiRequest<{ items: { id: number; name: string }[] }>(page, '/api/account/', { params: { keyword: prefix, page_size: 100 } })
         const accounts = listed.data?.items ?? []
@@ -122,7 +122,7 @@ for (const width of [1440, 390]) {
         await dialog.getByLabel('Credential files', { exact: true }).setInputFiles({ name: 'native.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ name: `${prefix}-native`, platform: 'anthropic', type: 'apikey', credentials: { api_key: 'synthetic-native' }, concurrency: 0, schedulable: false })) })
         await dialog.getByRole('button', { name: 'Import credential files', exact: true }).click()
         await expect(dialog.getByRole('status')).toContainText('Imported 1 credentials; 0 failed')
-        await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+        await dialog.locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
         const nativeRows = await apiRequest<{ items: { id: number; name: string }[] }>(page, '/api/account/', { params: { keyword: `${prefix}-native` } })
         const native = nativeRows.data?.items[0]
         expect(native).toBeDefined()
@@ -256,7 +256,7 @@ test('credential source ZIP rejection, verification cancellation and failed down
   }
   await importDialog.getByRole('combobox').selectOption('cliproxy-auth-files')
   await expect(importDialog.getByLabel('Credential files', { exact: true })).toHaveValue('')
-  await importDialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+  await importDialog.locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
   await openHeaderMore(page)
   await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
   let dialog = page.getByRole('dialog', { name: 'Export credential files', exact: true })
