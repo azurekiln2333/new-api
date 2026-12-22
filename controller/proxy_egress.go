@@ -351,7 +351,7 @@ func CreateEgressGroup(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid egress data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "egress_group_create", nil)
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -381,7 +381,7 @@ func UpdateEgressGroup(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid egress data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "egress_group_update", []int{id})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -423,7 +423,7 @@ func TestEgressEndpoint(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, ok := requireProxyProof(c, "egress_endpoint_test", []int{id}); !ok {
+	if _, ok := requireProxyBrowserSession(c); !ok {
 		return
 	}
 	endpoint, err := model.GetEgressEndpoint(c.Request.Context(), id)

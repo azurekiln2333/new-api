@@ -33,11 +33,11 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, model.DB.Save(&model.SystemInstance{NodeName: "cluster-node-a", StartedAt: common.StartTime, LastSeenAt: now, Info: string(infoBytes)}).Error)
 
-	// 1. Bare domain save via PUT /api/proxy/egress/endpoints/:id/domain with proof.
+	// 1. Bare domain save via PUT /api/proxy/egress/endpoints/:id/domain from the
+	// root browser session alone, without a proof.
 	idStr := fmt.Sprint(endpoint.Id)
-	domainProof := proxyEgressProof(t, identity, "egress_endpoint_domain", []int{endpoint.Id})
 	resp := adminUserRequest(http.MethodPut, "/api/proxy/egress/endpoints/"+idStr+"/domain",
-		`{"domain":"hk.example.com"}`, domainProof, identity, common.RoleRootUser, proxyEgressGroupParams(idStr), UpdateEgressEndpointDomain)
+		`{"domain":"hk.example.com"}`, "", identity, common.RoleRootUser, proxyEgressGroupParams(idStr), UpdateEgressEndpointDomain)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	res := decodeProxyEgressResponse(t, resp)
 	require.True(t, res.Success)
@@ -45,18 +45,16 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	assert.Equal(t, "https://hk.example.com", service.NodeRelayDomain("cluster-node-a"))
 
 	// Plain HTTP domain must be rejected.
-	badProof := proxyEgressProof(t, identity, "egress_endpoint_domain", []int{endpoint.Id})
 	resp = adminUserRequest(http.MethodPut, "/api/proxy/egress/endpoints/"+idStr+"/domain",
-		`{"domain":"http://hk.example.com"}`, badProof, identity, common.RoleRootUser, proxyEgressGroupParams(idStr), UpdateEgressEndpointDomain)
+		`{"domain":"http://hk.example.com"}`, "", identity, common.RoleRootUser, proxyEgressGroupParams(idStr), UpdateEgressEndpointDomain)
 	assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
 
 	// Non-cluster_node endpoint must be rejected.
 	proxyEndpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindProxy, "42")
 	require.NoError(t, err)
 	proxyEpID := fmt.Sprint(proxyEndpoint.Id)
-	nonClusterProof := proxyEgressProof(t, identity, "egress_endpoint_domain", []int{proxyEndpoint.Id})
 	resp = adminUserRequest(http.MethodPut, "/api/proxy/egress/endpoints/"+proxyEpID+"/domain",
-		`{"domain":"hk.example.com"}`, nonClusterProof, identity, common.RoleRootUser, proxyEgressGroupParams(proxyEpID), UpdateEgressEndpointDomain)
+		`{"domain":"hk.example.com"}`, "", identity, common.RoleRootUser, proxyEgressGroupParams(proxyEpID), UpdateEgressEndpointDomain)
 	assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
 
 	// 2. GET /api/proxy/cluster reports local_enabled=false and the configured node domain.

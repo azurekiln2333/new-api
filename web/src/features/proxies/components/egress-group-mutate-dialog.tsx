@@ -34,10 +34,7 @@ import {
 import {
   type EgressEndpoint,
   type EgressGroup,
-  EGRESS_PROOF_ACTIONS,
-  EgressIdError,
   createEgressGroup,
-  proofIds,
   updateEgressGroup,
 } from '../egress-api'
 import { useProxySession } from '../hooks/use-proxy-session'
@@ -221,34 +218,10 @@ export function EgressGroupMutateDialog(props: EgressGroupMutateDialogProps) {
     setPending(true)
     setError(null)
     const isEdit = props.group !== undefined
-    const action = isEdit
-      ? EGRESS_PROOF_ACTIONS.updateGroup
-      : EGRESS_PROOF_ACTIONS.createGroup
-    let ids: number[]
-    try {
-      ids = proofIds(isEdit && props.group ? [props.group.id] : [])
-    } catch (caught: unknown) {
-      setError(
-        caught instanceof EgressIdError
-          ? t('Egress ID exceeds the safe integer range')
-          : getServerErrorMessage(caught, t('Operation failed'))
-      )
-      setPending(false)
-      return
-    }
-    let authorized: Awaited<ReturnType<typeof session.authorize>> = null
-    try {
-      authorized = await session.authorize(action, ids)
-    } catch (caught: unknown) {
-      setError(getServerErrorMessage(caught, t('Operation failed')))
-      setPending(false)
-      return
-    }
-    if (!authorized) {
-      setPending(false)
-      return
-    }
-    const request = authorized.request
+    // Group create/update only requires the root browser session on the
+    // server, so the dialog saves directly without a step-up prompt. The
+    // single-use proof remains mandatory for deleting a group.
+    const request = session.beginRequest()
     let created: EgressGroup | undefined
     try {
       const endpointIds = selectedRefs
@@ -269,7 +242,7 @@ export function EgressGroupMutateDialog(props: EgressGroupMutateDialogProps) {
             enabled,
             endpoint_ids: endpointIds,
           },
-          authorized.proof,
+          '',
           request.signal
         )
         setRevision(updated.revision)
@@ -281,7 +254,7 @@ export function EgressGroupMutateDialog(props: EgressGroupMutateDialogProps) {
             enabled,
             endpoint_ids: endpointIds,
           },
-          authorized.proof,
+          '',
           request.signal
         )
       }

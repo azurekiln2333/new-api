@@ -135,10 +135,22 @@ for (const width of [1440, 375]) {
       expect(response.ok()).toBe(true)
       // [H0,A,H1,B,C,H2] -> [H0,H1,B,C,A,H2], not visible-slot swapping.
       const expected = [h0, h1, b, c, a, h2]
-      // Every Key still shares the default tier, and the drop lands between two
-      // of them, so the saved order alone decides the slot: the legacy body
-      // shape carries no priority and no second settings write follows.
-      expect(response.request().postDataJSON()).toEqual({ model, group: 'default', revision: saved.data.revision, entry_ids: expected })
+      // The moving Key stays inside the shared zero tier and lands between two
+      // of its members, so the drop splits that tier: the Keys above the slot
+      // take p+2, A takes p+1 and the Key below it keeps p.
+      expect(response.request().postDataJSON()).toEqual({
+        model,
+        group: 'default',
+        revision: saved.data.revision,
+        entry_ids: expected,
+        priority_changes: [
+          { entry_id: h0, priority: 2 },
+          { entry_id: a, priority: 1 },
+          { entry_id: h1, priority: 2 },
+          { entry_id: b, priority: 2 },
+          { entry_id: c, priority: 2 },
+        ],
+      })
       const result = await response.json() as { success: boolean; data: RouteOrder }
       expect(result.success).toBe(true)
       expect(result.data.items.map((item) => item.entry_id)).toEqual(expected)
@@ -174,9 +186,18 @@ for (const width of [1440, 375]) {
       const headExpected = [h0, h1, c, b, a, h2]
       // The first drag's save advanced the route revision; the third POST must
       // carry that returned revision, not the pre-UI saved.data.revision.
-      // C stays inside the shared default tier, so the body keeps its legacy
-      // shape: order only, no priority changes.
-      expect(headResponse.request().postDataJSON()).toEqual({ model, group: 'default', revision: result.data.revision, entry_ids: headExpected })
+      // C joins the tier it was dropped into, so that tier splits again.
+      expect(headResponse.request().postDataJSON()).toEqual({
+        model,
+        group: 'default',
+        revision: result.data.revision,
+        entry_ids: headExpected,
+        priority_changes: [
+          { entry_id: h0, priority: 4 },
+          { entry_id: h1, priority: 4 },
+          { entry_id: c, priority: 3 },
+        ],
+      })
       expect((await headResponse.json() as { data: RouteOrder }).data.items.map((item) => item.entry_id)).toEqual(headExpected)
       expect(headExpected.filter((id) => id !== c)).toEqual(expected.filter((id) => id !== c))
       await expect.poll(() => routeWrites).toBe(2)
@@ -190,15 +211,17 @@ for (const width of [1440, 375]) {
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
       await page.screenshot({ path: testInfo.outputPath(`disabled-keys-route-${width}.png`), fullPage: true })
       expect(routeWrites).toBe(2)
-      // With every Key visible, the second Key can move above the entire zero tier.
-      expect(retained.data?.items.map((item) => item.effective_priority)).toEqual([0, 0, 0, 0, 0, 0])
+      // The first split left the Keys above A at 2; the second split lifted the
+      // head Keys to 4 and put C in its own tier at 3.
+      expect(retained.data?.items.map((item) => item.effective_priority)).toEqual([4, 4, 3, 2, 1, 0])
       const promoted = page.waitForResponse((candidate) => new URL(candidate.url()).pathname === '/api/channel/model_key_route/order' && candidate.request().method() === 'POST')
       await card.getByRole('button', { name: 'Reorder Key H1', exact: true }).press('ArrowUp')
       const promotion = await promoted
-      expect(promotion.request().postDataJSON()).toMatchObject({ priority_changes: [{ entry_id: h1, priority: 10 }] })
+      // The head tier is 4, so crossing above it steps ten past that value.
+      expect(promotion.request().postDataJSON()).toMatchObject({ priority_changes: [{ entry_id: h1, priority: 14 }] })
       const reloaded = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
       expect(reloaded.data?.items.map((item) => item.entry_id)).toEqual([h1, h0, c, b, a, h2])
-      expect(reloaded.data?.items.map((item) => item.effective_priority)).toEqual([10, 0, 0, 0, 0, 0])
+      expect(reloaded.data?.items.map((item) => item.effective_priority)).toEqual([14, 4, 3, 2, 1, 0])
       expect(routeWrites).toBe(3)
       await card.getByRole('button', { name: 'Apply to global', exact: true }).click()
       const dialog = page.getByRole('alertdialog', { name: 'Apply to global?' })
@@ -209,7 +232,7 @@ for (const width of [1440, 375]) {
       await expect(dialog).toBeHidden()
       const shared = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: '' } })
       expect(shared.data?.items.map((item) => item.entry_id)).toEqual([h1, h0, c, b, a, h2])
-      expect(shared.data?.items.map((item) => item.effective_priority)).toEqual([10, 0, 0, 0, 0, 0])
+      expect(shared.data?.items.map((item) => item.effective_priority)).toEqual([14, 4, 3, 2, 1, 0])
       await expect(card.getByText('Custom order', { exact: true })).toBeVisible()
     } finally {
       for (const id of channels) await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
@@ -895,6 +918,173 @@ export function login(ctx, input) {
       await expect(firstHeader).toHaveAttribute('aria-expanded', 'true')
       await expect(firstArticle.getByRole('list', { name: `Keys for ${models[0]}`, exact: true })).toBeVisible()
     })
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`zero-priority routing changes real numbers when a Key drops inside its tier and renumbers on demand at ${width}px`, async ({ page }, testInfo) => {
+    test.setTimeout(180_000)
+    await page.setViewportSize({ width, height: 1000 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await loginAsRoot(page)
+    const model = `r98-zero-${randomUUID().slice(0, 8)}`
+    const channels: number[] = []
+    type RouteOrder = {
+      model: string
+      group: string
+      custom: boolean
+      revision: string
+      items: Array<{ entry_id: string; key_name: string; effective_priority: number }>
+    }
+    try {
+      const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+        method: 'POST',
+        data: {
+          mode: 'multi_to_single', multi_key_mode: 'random',
+          channel: {
+            type: 1, name: `${model}-primary`, status: 1, group: 'default', models: model, priority: 0,
+            key: 'zero-a\nzero-b\nzero-c',
+          },
+        },
+      })
+      const channelID = created.data?.ids[0]
+      if (!channelID) throw new Error('The R98 zero-priority channel was not created')
+      channels.push(channelID)
+      const keys = await apiRequest<{ keys: Array<{ id: string; rev: number }> }>(page, '/api/channel/multi_key/manage', {
+        method: 'POST', data: { channel_id: channelID, action: 'get_key_status', page_size: 100 },
+      })
+      if (!keys.data) throw new Error('The R98 stable allocations were not returned')
+      for (const [index, key] of keys.data.keys.entries()) {
+        await apiRequest(page, '/api/channel/multi_key/manage', {
+          method: 'POST',
+          data: {
+            channel_id: channelID, action: 'set_key_name', key_entry_id: key.id, expected_rev: key.rev,
+            name: ['A', 'B', 'C'][index],
+          },
+        })
+      }
+      const initial = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
+      if (!initial.data) throw new Error('The R98 route was not returned')
+      expect(initial.data.items.map((item) => item.effective_priority)).toEqual([0, 0, 0])
+      const [first, second, third] = initial.data.items.map((item) => item.entry_id)
+      await page.goto('/models/routing')
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(model)
+      const card = page.getByRole('article', { name: model, exact: true })
+      await card.getByRole('button', { name: `Expand Keys for ${model}`, exact: true }).click()
+      const list = card.getByRole('list', { name: `Keys for ${model}`, exact: true })
+      const priorityOf = async () =>
+        await card.locator('[data-key-route-tier]').evaluateAll((nodes) =>
+          nodes.map((node) => node.textContent?.trim() ?? '')
+        )
+
+      const saveResponse = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/channel/model_key_route/order' &&
+        response.request().method() === 'POST'
+      )
+      const source = card.getByRole('button', { name: 'Reorder Key C', exact: true })
+      const target = list.locator(`[data-route-entry-id="${first}"]`)
+      await source.scrollIntoViewIfNeeded()
+      const from = await source.boundingBox()
+      if (!from) throw new Error('The R98 drag handle has no geometry')
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+      await page.mouse.down()
+      await target.scrollIntoViewIfNeeded()
+      const to = await target.boundingBox()
+      if (!to) throw new Error('The R98 drop target has no geometry')
+      // Dropping after A puts C between two members of the zero tier, which is
+      // the only interior slot where the tier has to be split.
+      await page.mouse.move(to.x + to.width * 0.75, to.y + to.height / 2, { steps: 8 })
+      await page.mouse.up()
+      const response = await saveResponse
+      expect(response.ok()).toBe(true)
+      // A stays above, C takes the middle tier and B keeps zero: A = p+2,
+      // C = p+1, B = p for the shared zero tier.
+      expect(response.request().postDataJSON()).toMatchObject({
+        model, group: 'default',
+        priority_changes: [
+          { entry_id: first, priority: 2 },
+          { entry_id: third, priority: 1 },
+        ],
+      })
+      await expect.poll(priorityOf).toEqual(['2', '1', '0'])
+      expect(await list.getByRole('listitem').evaluateAll((items) => items.map((item) => item.getAttribute('data-route-entry-id'))))
+        .toEqual([first, third, second])
+
+      const renumbered = page.waitForResponse((candidate) =>
+        new URL(candidate.url()).pathname === '/api/channel/model_key_route/order' &&
+        candidate.request().method() === 'POST'
+      )
+      await card.getByRole('button', { name: 'Renumber Key priorities', exact: true }).click()
+      const renumberResponse = await renumbered
+      expect(renumberResponse.request().postDataJSON()).toMatchObject({
+        model, group: 'default',
+        entry_ids: [first, third, second],
+        priority_changes: [
+          { entry_id: first, priority: 3 },
+          { entry_id: third, priority: 2 },
+          { entry_id: second, priority: 1 },
+        ],
+      })
+      await expect.poll(priorityOf).toEqual(['3', '2', '1'])
+      await expect(page.getByText('Key priorities renumbered', { exact: true })).toBeVisible()
+
+      const undone = page.waitForResponse((candidate) =>
+        new URL(candidate.url()).pathname === '/api/channel/model_key_route/order' &&
+        candidate.request().method() === 'POST'
+      )
+      await page.getByRole('button', { name: 'Undo', exact: true }).click()
+      expect((await undone).request().postDataJSON()).toMatchObject({
+        model, group: 'default',
+        entry_ids: [first, third, second],
+        priority_changes: [
+          { entry_id: first, priority: 2 },
+          { entry_id: third, priority: 1 },
+          { entry_id: second, priority: null },
+        ],
+      })
+      // B had no override before the split, so undo deletes that override
+      // instead of freezing its inherited value as an explicit 0.
+      await expect.poll(priorityOf).toEqual(['2', '1', '0'])
+
+      const renumberedAgain = page.waitForResponse((candidate) =>
+        new URL(candidate.url()).pathname === '/api/channel/model_key_route/order' &&
+        candidate.request().method() === 'POST'
+      )
+      await card.getByRole('button', { name: 'Renumber Key priorities', exact: true }).click()
+      await renumberedAgain
+      await expect.poll(priorityOf).toEqual(['3', '2', '1'])
+
+      await page.reload()
+      await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(model)
+      await card.getByRole('button', { name: `Expand Keys for ${model}`, exact: true }).click()
+      await expect.poll(priorityOf).toEqual(['3', '2', '1'])
+      expect(await list.getByRole('listitem').evaluateAll((items) => items.map((item) => item.getAttribute('data-route-entry-id'))))
+        .toEqual([first, third, second])
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      // The card, the Key list, the channel priority panel and both toolbar
+      // rows must stay inside the viewport at narrow widths, including the
+      // Renumber priorities buttons.
+      const priorityPanel = card.getByRole('region', { name: 'Channel priority', exact: true })
+      for (const panel of [card, list, priorityPanel]) {
+        await expect.poll(() => panel.evaluate((element) => {
+          const bounds = element.getBoundingClientRect()
+          return element.scrollWidth <= element.clientWidth + 1 && bounds.left >= -1 && bounds.right <= window.innerWidth + 1
+        })).toBe(true)
+      }
+      for (const button of [
+        card.getByRole('button', { name: 'Renumber Key priorities', exact: true }),
+        card.getByRole('button', { name: 'Apply to global', exact: true }),
+        priorityPanel.getByRole('button', { name: 'Renumber channel priorities', exact: true }),
+      ]) {
+        const bounds = await button.boundingBox()
+        if (!bounds) throw new Error('The R98 toolbar button has no geometry')
+        expect(bounds.x).toBeGreaterThanOrEqual(-1)
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width + 1)
+      }
+      await page.screenshot({ path: testInfo.outputPath(`zero-priority-renumber-${width}.png`), fullPage: true })
+    } finally {
+      for (const id of channels) await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+    }
   })
 }
 
