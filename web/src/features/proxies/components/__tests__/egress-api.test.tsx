@@ -247,9 +247,9 @@ test('cluster endpoint domain draft comes from the relay host name', () => {
   expect(
     clusterEndpointDomain({ relay_url: 'https://hk-1.example.invalid:8443/x' })
   ).toBe('hk-1.example.invalid:8443')
-  expect(clusterEndpointDomain({ relay_url: 'https://hk-1.example.invalid' })).toBe(
-    'hk-1.example.invalid'
-  )
+  expect(
+    clusterEndpointDomain({ relay_url: 'https://hk-1.example.invalid' })
+  ).toBe('hk-1.example.invalid')
   expect(clusterEndpointDomain({ relay_url: '' })).toBe('')
   expect(clusterEndpointDomain({ relay_url: 'not a url' })).toBe('')
 })
@@ -311,9 +311,7 @@ test('the node table edits a domain in place, saves on Enter and clears it', asy
     </ProxySessionContext.Provider>
   )
   try {
-    await user.click(
-      screen.getByRole('button', { name: 'Edit domain hk-1' })
-    )
+    await user.click(screen.getByRole('button', { name: 'Edit domain hk-1' }))
     const input = screen.getByLabelText('Domain')
     expect(input).toHaveValue('hk-1.example.invalid')
     await user.clear(input)
@@ -335,9 +333,7 @@ test('the node table edits a domain in place, saves on Enter and clears it', asy
     expect(put.mock.calls[0]?.[2]).not.toHaveProperty('headers')
 
     // Clearing the domain submits an empty value instead of a validation error.
-    await user.click(
-      screen.getByRole('button', { name: 'Edit domain hk-1' })
-    )
+    await user.click(screen.getByRole('button', { name: 'Edit domain hk-1' }))
     await user.clear(screen.getByLabelText('Domain'))
     await user.keyboard('{Enter}')
     await waitFor(() =>
@@ -366,9 +362,7 @@ test('an empty domain shows the set-domain action instead of an input', () => {
     </ProxySessionContext.Provider>
   )
   try {
-    expect(
-      screen.getByRole('button', { name: 'Set domain' })
-    ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Set domain' })).toBeVisible()
     expect(screen.queryByLabelText('Domain')).not.toBeInTheDocument()
   } finally {
     cleanup()
@@ -398,9 +392,7 @@ test('Esc keeps the stored domain when a draft is cancelled', async () => {
     </ProxySessionContext.Provider>
   )
   try {
-    await user.click(
-      screen.getByRole('button', { name: 'Edit domain hk-1' })
-    )
+    await user.click(screen.getByRole('button', { name: 'Edit domain hk-1' }))
     const input = screen.getByLabelText('Domain')
     await user.clear(input)
     await user.type(input, 'discarded.example.invalid{Escape}')
@@ -677,7 +669,12 @@ describe('egress wire contract', () => {
     })
     const signal = new AbortController().signal
     await expect(
-      updateEgressEndpointDomain('12', 'hk-1.example.invalid', undefined, signal)
+      updateEgressEndpointDomain(
+        '12',
+        'hk-1.example.invalid',
+        undefined,
+        signal
+      )
     ).resolves.toBeUndefined()
     expect(put).toHaveBeenCalledWith(
       '/api/proxy/egress/endpoints/12/domain',

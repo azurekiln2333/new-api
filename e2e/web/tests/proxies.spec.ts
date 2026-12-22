@@ -110,21 +110,11 @@ for (const width of [1440, 375]) {
       await expect(edit).toHaveCount(0)
       await page.reload()
       await expect(page.getByText(`${name}-edited`, { exact: true })).toBeVisible()
-      await page.getByRole('button', { name: `Delete ${name}-edited`, exact: true }).click()
-      const removed = page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === `/api/proxy/${editId}` &&
-          response.request().method() === 'DELETE'
-      )
-      await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click()
-      await verifyProxyAction(page, false)
-      expect((await removed).ok()).toBe(true)
-      await expect(page.getByText(`${name}-edited`, { exact: true })).toHaveCount(0)
 
       // Probes and quality checks run from the browser session without a step-up.
       // The fixture host is unreachable, so the probe itself may fail; what
       // matters is that the server answered the call instead of demanding a
-      // proof.
+      // proof. They run before the delete below removes the row.
       const verificationRequests: string[] = []
       const onVerify = (request: Request): void => {
         if (new URL(request.url()).pathname === '/api/verify') {
@@ -160,6 +150,17 @@ for (const width of [1440, 375]) {
       await quality.getByRole('button', { name: 'Close', exact: true }).click()
       page.off('request', onVerify)
       expect(verificationRequests).toHaveLength(0)
+
+      await page.getByRole('button', { name: `Delete ${name}-edited`, exact: true }).click()
+      const removed = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/api/proxy/${editId}` &&
+          response.request().method() === 'DELETE'
+      )
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click()
+      await verifyProxyAction(page, false)
+      expect((await removed).ok()).toBe(true)
+      await expect(page.getByText(`${name}-edited`, { exact: true })).toHaveCount(0)
 
       await page.getByRole('tab', { name: 'Subscriptions', exact: true }).click()
       // Fixed product copy on the subscription panel: the import entry and

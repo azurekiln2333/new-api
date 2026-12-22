@@ -35,18 +35,15 @@ import {
   testEgressEndpoint,
 } from '../egress-api'
 import { useProxySession } from '../hooks/use-proxy-session'
-import {
-  egressFailureText,
-  egressProbeFailed,
-} from '../lib/egress-display'
+import { egressFailureText, egressProbeFailed } from '../lib/egress-display'
 import { EgressBulkDomainDialog } from './egress-bulk-domain-dialog'
-import { EgressEndpointsPanel } from './egress-endpoints'
 import { useEgressCatalog } from './egress-catalog-select'
+import { DeleteEgressGroupDialog } from './egress-delete-dialog'
+import { EgressEndpointsPanel } from './egress-endpoints'
 import {
   EgressGroupMutateDialog,
   type EgressConflictState,
 } from './egress-group-mutate-dialog'
-import { DeleteEgressGroupDialog } from './egress-delete-dialog'
 
 /**
  * Region groups and egress nodes inside the Proxies "IP / Egress" tab. The
@@ -504,10 +501,7 @@ export function EgressGroupsPanel(props: {
                     <span className='truncate text-sm font-semibold'>
                       {group.name}
                     </span>
-                    <Badge
-                      variant='outline'
-                      className='h-5 px-1.5 text-[11px]'
-                    >
+                    <Badge variant='outline' className='h-5 px-1.5 text-[11px]'>
                       #{group.id}
                     </Badge>
                     {!group.enabled && (
@@ -592,7 +586,7 @@ export function EgressGroupsPanel(props: {
                           className={
                             failed
                               ? 'bg-destructive me-1 size-1.5 rounded-full'
-                              : 'bg-emerald-500 me-1 size-1.5 rounded-full'
+                              : 'me-1 size-1.5 rounded-full bg-emerald-500'
                           }
                           aria-hidden='true'
                         />

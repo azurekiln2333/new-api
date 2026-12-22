@@ -32,10 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import {
-  ToggleGroup,
-  ToggleGroupItem,
-} from '@/components/ui/toggle-group'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   Tooltip,
   TooltipContent,
@@ -703,11 +700,7 @@ function DomainCell(props: {
           className='h-6 px-2 text-[11px]'
           disabled={busy}
         >
-          {busy ? (
-            <Spinner className='size-3' aria-hidden='true' />
-          ) : (
-            t('Save')
-          )}
+          {busy ? <Spinner className='size-3' aria-hidden='true' /> : t('Save')}
         </Button>
         <Button
           type='button'

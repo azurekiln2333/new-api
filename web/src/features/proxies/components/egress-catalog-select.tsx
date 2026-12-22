@@ -179,8 +179,7 @@ export function useEgressCatalog(
     // Probe results change on the server repeatedly; while the tab is visible
     // the list follows them. A hidden tab or an off-screen section stops
     // polling and resumes from the cached rows when it is visible again.
-    refetchInterval:
-      pollInterval > 0 && pollVisible ? pollInterval : false,
+    refetchInterval: pollInterval > 0 && pollVisible ? pollInterval : false,
     refetchIntervalInBackground: false,
     retry: false,
     refetchOnWindowFocus: false,

@@ -55,9 +55,7 @@ export function ProxyCheckDialog(props: {
       if (kind === 'test') {
         setTestResult(await testProxy(proxy.id, request.signal))
       } else {
-        setQualityResult(
-          await checkProxyQuality(proxy.id, request.signal)
-        )
+        setQualityResult(await checkProxyQuality(proxy.id, request.signal))
       }
     } catch (failure) {
       if (session.isCurrent()) {

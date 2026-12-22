@@ -148,9 +148,7 @@ export function EgressBulkDomainDialog(props: {
             disabled={busy || changed.length === 0}
             onClick={() => void submit()}
           >
-            {submitting && (
-              <Spinner className='size-3.5' aria-hidden='true' />
-            )}
+            {submitting && <Spinner className='size-3.5' aria-hidden='true' />}
             {t('Save changes')}
           </Button>
         </div>

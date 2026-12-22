@@ -215,9 +215,7 @@ test('failed nodes are hidden by default and the all filter restores them', asyn
   expect(screen.getByText('hk-1')).toBeVisible()
   expect(screen.queryByText('us-1')).not.toBeInTheDocument()
   // The status filter counts hidden failures next to "All".
-  expect(
-    screen.getByRole('button', { name: /All/ })
-  ).toHaveTextContent('2')
+  expect(screen.getByRole('button', { name: /All/ })).toHaveTextContent('2')
 
   await user.click(screen.getByRole('button', { name: /All/ }))
   expect(await screen.findByText('us-1')).toBeVisible()
@@ -258,9 +256,7 @@ test('the online/all choice is remembered across a reload', async () => {
 test('an unreadable storage value falls back to hiding failed nodes', () => {
   expect(readEgressVisibility()).toBe('online')
   writeEgressVisibility('all')
-  expect(window.localStorage.getItem(EGRESS_VISIBILITY_STORAGE_KEY)).toBe(
-    'all'
-  )
+  expect(window.localStorage.getItem(EGRESS_VISIBILITY_STORAGE_KEY)).toBe('all')
   window.localStorage.setItem(EGRESS_VISIBILITY_STORAGE_KEY, 'garbage')
   expect(readEgressVisibility()).toBe('online')
 })
@@ -463,7 +459,9 @@ test('the node table scrolls inside its own card instead of the page', () => {
   expect(section?.className).toContain('overflow-hidden')
   const scroller = container.querySelector('[data-slot="table-container"]')
   expect(scroller?.className).toContain('overflow-x-auto')
-  expect(container.querySelector('table')?.className).toContain('min-w-[1080px]')
+  expect(container.querySelector('table')?.className).toContain(
+    'min-w-[1080px]'
+  )
 })
 
 test('region groups render as a responsive card grid below the node table', async () => {
@@ -489,7 +487,9 @@ test('region groups render as a responsive card grid below the node table', asyn
 })
 
 test('region group cards keep the available node count and bound channel count', async () => {
-  mockCatalog(undefined, [{ ...group, eligible_count: 1, bound_channel_count: 4 }])
+  mockCatalog(undefined, [
+    { ...group, eligible_count: 1, bound_channel_count: 4 },
+  ])
   render(
     <QueryClientProvider client={client()}>
       <ProxySessionContext.Provider value={session()}>
@@ -557,7 +557,10 @@ test('the status tooltip prints the translated reason, not the raw code', async 
 
 test('batch test walks the nodes one by one and keeps per-row reasons', async () => {
   const user = userEvent.setup()
-  mockCatalog([node(), { ...node(), id: '14', source_key: 'jp-1', name: 'jp-1' }])
+  mockCatalog([
+    node(),
+    { ...node(), id: '14', source_key: 'jp-1', name: 'jp-1' },
+  ])
   vi.spyOn(api, 'post').mockImplementation(async (url) => {
     if (String(url).includes('/endpoints/12/test')) {
       return {
