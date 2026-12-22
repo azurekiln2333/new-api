@@ -192,9 +192,11 @@ test('manual channel test names the used key and translates per-key reasons on d
       await expect(summary).not.toContainText(
         'no enabled key serves this request'
       )
+      // The dialog renders the footer Close button before the sr-only icon
+      // button of the same name, so the footer is addressed explicitly.
       await dialog
+        .locator('[data-slot="dialog-footer"]')
         .getByRole('button', { name: 'Close', exact: true })
-        .last()
         .click()
       await expect(dialog).toHaveCount(0)
     }
