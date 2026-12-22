@@ -238,8 +238,13 @@ func ReloadFingerprintBankStartup(ctx context.Context) {
 
 // fingerprintBankCheck compares the active bank with the published release
 // without persisting anything. Only a bundle read is needed: the detector is
-// downloaded by the update the administrator confirms afterwards.
+// downloaded by the update the administrator confirms afterwards. A pinned data
+// directory keeps priority, so a direct call cannot bypass the page's disabled
+// button and report a diff against the wrong bank.
 func fingerprintBankCheck(ctx context.Context, fetcher *fingerprintBankFetcher) (*FingerprintBankCheck, error) {
+	if fingerprintBankDirectoryOverride() {
+		return nil, ErrFingerprintBankDirectoryOverride
+	}
 	current := FingerprintBankStatusSnapshot()
 	check := &FingerprintBankCheck{FingerprintBankStatus: current}
 	if fetcher == nil {

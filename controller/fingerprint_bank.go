@@ -30,7 +30,11 @@ func CheckFingerprintBankUpdate(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	check, err := service.CheckFingerprintBank(c.Request.Context(), nil)
 	if err != nil {
-		common.ApiError(c, err)
+		statusCode := http.StatusInternalServerError
+		if errors.Is(err, service.ErrFingerprintBankDirectoryOverride) {
+			statusCode = http.StatusConflict
+		}
+		common.ApiErrorStatus(c, statusCode, err)
 		return
 	}
 	common.ApiSuccess(c, check)

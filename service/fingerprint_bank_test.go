@@ -240,6 +240,15 @@ func TestFingerprintBankCheckDiffsNewVersion(t *testing.T) {
 	assert.Equal(t, "2026-12-22T02:55:47Z", active.BuiltAt)
 }
 
+func TestFingerprintBankCheckHonoursDirectoryOverride(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	t.Setenv("FINGERPRINT_DATA_DIR", t.TempDir())
+	fetcher := testFetcher("https://example.invalid/data/")
+
+	_, err := fingerprintBankCheck(context.Background(), fetcher)
+	require.ErrorIs(t, err, ErrFingerprintBankDirectoryOverride)
+}
+
 func TestFingerprintBankUpdateAdoptsAndPersists(t *testing.T) {
 	useFingerprintBankTestDB(t)
 	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
