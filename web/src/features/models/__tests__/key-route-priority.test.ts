@@ -156,14 +156,14 @@ describe('planKeyRoutePriorityChanges', () => {
     const items = [key('1', 0), key('2', 0), key('3', 0), key('4', 0)]
     expect(planKeyRoutePriorityChanges(items, '2', '3', 'after')).toEqual([
       { entryId: '1', priority: 2 },
-      { entryId: '2', priority: 1 },
       { entryId: '3', priority: 2 },
+      { entryId: '2', priority: 1 },
     ])
     expectLands(items, '2', '3', 'after')
     const tiered = [key('1', 10), key('2', 0), key('3', 0), key('4', 0)]
     expect(planKeyRoutePriorityChanges(tiered, '2', '3', 'after')).toEqual([
-      { entryId: '2', priority: 1 },
       { entryId: '3', priority: 2 },
+      { entryId: '2', priority: 1 },
     ])
     expectLands(tiered, '2', '3', 'after')
     expectLands(tiered, '4', '2', 'before')
@@ -180,8 +180,8 @@ describe('planKeyRoutePriorityChanges', () => {
     const items = [key('1', 2), key('2', 0), key('3', 0), key('4', 0)]
     expect(planKeyRoutePriorityChanges(items, '2', '3', 'after')).toEqual([
       { entryId: '1', priority: 3 },
-      { entryId: '2', priority: 1 },
       { entryId: '3', priority: 2 },
+      { entryId: '2', priority: 1 },
     ])
     expectLands(items, '2', '3', 'after')
   })
@@ -198,8 +198,9 @@ describe('planKeyRoutePriorityChanges', () => {
     expect(changes.every((change) => change.priority <= top)).toBe(true)
     expect(changes).toEqual([
       { entryId: '1', priority: 4 },
-      { entryId: '2', priority: 2 },
-      { entryId: '3', priority: 3 },
+      { entryId: '2', priority: 3 },
+      { entryId: '4', priority: 1 },
+      { entryId: '3', priority: 2 },
     ])
     expectLands(items, '2', '3', 'after')
   })
