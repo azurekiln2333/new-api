@@ -1442,6 +1442,7 @@ interface MetadataRowFixture {
   hidden: boolean
   group_name?: string
   tags?: string[]
+  sourceId?: number
 }
 
 function unifiedRowsMock(rows: MetadataRowFixture[]) {
@@ -1469,11 +1470,11 @@ function unifiedRowsMock(rows: MetadataRowFixture[]) {
         }
       : {
           kind: 'cpa' as const,
-          row_id: `cpa:1:${row.name}`,
-          source_key: 'cpa:1',
-          source_id: 1,
-          source_name: 'Primary CPA',
-          source_label: 'CPA · Primary CPA',
+          row_id: `cpa:${row.sourceId ?? 1}:${row.name}`,
+          source_key: `cpa:${row.sourceId ?? 1}`,
+          source_id: row.sourceId ?? 1,
+          source_name: row.sourceId === 2 ? sourceTwo.name : sourceOne.name,
+          source_label: `CPA · ${row.sourceId === 2 ? sourceTwo.name : sourceOne.name}`,
           name: row.name,
           platform: 'claude',
           type: 'oauth',
@@ -1482,7 +1483,13 @@ function unifiedRowsMock(rows: MetadataRowFixture[]) {
           hidden: row.hidden,
           group_name: row.group_name ?? '',
           tags: row.tags ?? [],
-          credential: { ...credOne, auth_index: row.name, name: row.name },
+          credential: {
+            ...credOne,
+            source_id: row.sourceId ?? 1,
+            source_name: row.sourceId === 2 ? sourceTwo.name : sourceOne.name,
+            auth_index: row.name,
+            name: row.name,
+          },
         }
   )
   return {
@@ -2517,4 +2524,78 @@ test('saving a CPA source refetches the unified list and group options through t
       screen.getByRole('row', { name: 'Synthetic CPA Claude' })
     ).toBeVisible()
   )
+})
+
+test('CPA-only batch refresh renders the typed items envelope after a reload', async () => {
+  const now = Math.floor(Date.now() / 1000)
+  // The server persists the refreshed usage snapshot on the credential.
+  let persistedUsage: CpaUsageSnapshot | undefined
+  vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/account/batch/refresh-usage') {
+      const usage_snapshot: CpaUsageSnapshot = {
+        usage: {
+          fetched_at: now + 10,
+          five_hour: { utilization: 57 },
+          seven_day: { utilization: 81 },
+        },
+        fetched_at: now + 10,
+      }
+      persistedUsage = usage_snapshot
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                kind: 'cpa',
+                source_id: 1,
+                auth_index: credOne.auth_index,
+                success: true,
+                usage_snapshot,
+              },
+            ],
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected POST ${String(url)}`)
+  })
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([], [credOne], {
+        ...(persistedUsage
+          ? { usage: { [credOne.auth_index]: persistedUsage } }
+          : {}),
+      })
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts('/accounts')
+  const row = await screen.findByRole('row', { name: /Synthetic CPA Claude/ })
+  await userEvent.click(
+    within(row).getByRole('button', {
+      name: 'Refresh usage for Synthetic CPA Claude',
+    })
+  )
+  await waitFor(() =>
+    expect(
+      within(row).getByRole('progressbar', { name: '5h' })
+    ).toHaveAttribute('aria-valuenow', '57')
+  )
+  // A fresh mount with no browser-memory state reads the persisted snapshot
+  // from the list payload (no usage POST on mount).
+  cleanup()
+  await mountAccounts('/accounts')
+  const reloaded = await screen.findByRole('row', {
+    name: /Synthetic CPA Claude/,
+  })
+  expect(
+    within(reloaded).getByRole('progressbar', { name: '5h' })
+  ).toHaveAttribute('aria-valuenow', '57')
 })
