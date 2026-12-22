@@ -28,6 +28,16 @@ import type {
 } from '../../cpa-types'
 import { Accounts } from '../../index'
 import { validateTagItems } from '../../lib/account-metadata'
+
+// The bulk enable/disable path reports per-row failures through a toast, so the
+// toast calls are the observable contract for partial failures.
+const { toastError, toastSuccess } = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  toastSuccess: vi.fn(),
+}))
+vi.mock('sonner', () => ({
+  toast: { error: toastError, success: toastSuccess },
+}))
 import type { Account, AccountListParams } from '../../types'
 
 const clients: QueryClient[] = []
@@ -1665,6 +1675,112 @@ test('export scope: mixed selection passes only selected local IDs to the export
   expect(
     proof.mock.calls.filter(([url]) => url === '/api/verify')
   ).toHaveLength(1)
+})
+
+test('bulk enable and disable send the agreed contracts and name partial failures', async () => {
+  const user = userEvent.setup()
+  toastError.mockClear()
+  toastSuccess.mockClear()
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/account/batch/update') {
+      return {
+        data: {
+          success: true,
+          data: [
+            { id: 1, success: true },
+            {
+              id: 2,
+              success: false,
+              message: 'Account changed; reload and try again',
+            },
+          ],
+        },
+      }
+    }
+    throw new Error(`Unexpected POST ${String(url)}`)
+  })
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources/1/credentials/status') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                auth_index: 'bulk-cpa',
+                success: false,
+                message: 'Source key expired',
+              },
+            ],
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected PATCH ${String(url)}`)
+  })
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedRowsMock([
+        { kind: 'local', name: 'Local A', pinned: false, hidden: false },
+        { kind: 'local', name: 'Local B', pinned: false, hidden: false },
+        { kind: 'cpa', name: 'bulk-cpa', pinned: false, hidden: false },
+      ])
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts('/accounts?visibility=%5B%22all%22%5D')
+  await screen.findByRole('row', { name: /Local A/ })
+  // Every metadata write revalidates the list and swaps in new row nodes, so
+  // select from the live DOM each round instead of keeping stale handles.
+  for (let guard = 0; guard < 5; guard += 1) {
+    const unchecked = screen
+      .getAllByRole('checkbox')
+      .filter(
+        (candidate) =>
+          candidate.getAttribute('aria-label') === 'Select row' &&
+          candidate.getAttribute('aria-checked') === 'false'
+      )
+    if (unchecked.length === 0) break
+    await user.click(unchecked[0] as HTMLElement)
+  }
+
+  // Enable sends the status patch for local rows and one per-source PATCH for
+  // the CPA credential, with disabled:false.
+  await clickBulkMore(user, 'Enable')
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(post.mock.calls[0][0]).toBe('/api/account/batch/update')
+  expect(post.mock.calls[0][1]).toEqual({
+    ids: [1, 2],
+    patch: { status: 'active' },
+  })
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+  expect(patch.mock.calls[0][0]).toBe('/api/cpa/sources/1/credentials/status')
+  expect(patch.mock.calls[0][1]).toEqual({
+    items: [{ auth_index: 'bulk-cpa', disabled: false }],
+  })
+  // Every failed row is named; the merged call never reports success.
+  await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+  const failures = String(toastError.mock.calls[0]?.[0])
+  expect(failures).toContain('Account changed; reload and try again')
+  expect(failures).toContain('Source key expired')
+  expect(toastSuccess).not.toHaveBeenCalled()
+
+  await clickBulkMore(user, 'Disable')
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+  expect(post.mock.calls[1][1]).toEqual({
+    ids: [1, 2],
+    patch: { status: 'disabled' },
+  })
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
+  expect(patch.mock.calls[1][1]).toEqual({
+    items: [{ auth_index: 'bulk-cpa', disabled: true }],
+  })
 })
 
 test('bulk Pin/Unpin/Hide/Restore always send explicit true/false regardless of row state', async () => {
