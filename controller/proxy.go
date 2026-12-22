@@ -597,7 +597,7 @@ func runManagedProxyProbe(c *gin.Context, quality bool) {
 	if quality {
 		action = "quality"
 	}
-	if _, ok := requireProxyProof(c, action, []int{id}); !ok {
+	if _, ok := requireProxyBrowserSession(c); !ok {
 		return
 	}
 	proxy, err := model.GetProxy(c.Request.Context(), id)
@@ -869,7 +869,7 @@ func managedProxyNodeView(node *model.ProxyNode) gin.H {
 }
 
 func SyncManagedMihomo(c *gin.Context) {
-	if _, ok := requireProxyProof(c, "mihomo_sync", []int{}); !ok {
+	if _, ok := requireProxyBrowserSession(c); !ok {
 		return
 	}
 	settings, err := model.GetProxyMihomoSettings(c.Request.Context())
