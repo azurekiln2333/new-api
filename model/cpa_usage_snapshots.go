@@ -25,7 +25,7 @@ type CPACredentialUsageSnapshot struct {
 	AuthIndex string `gorm:"type:varchar(128);not null" json:"auth_index"`
 	// Hash the exact bytes so case-insensitive MySQL collations cannot merge
 	// distinct auth indices. Identity remains (source_id, auth_index).
-	AuthIndexHash string `gorm:"type:char(64);not null;uniqueIndex:idx_cpa_credential_usage_identity,priority:2" json:"-"`
+	AuthIndexHash string `gorm:"type:varchar(64);not null;uniqueIndex:idx_cpa_credential_usage_identity,priority:2" json:"-"`
 	// SourceRevision records which source revision produced this row. Rows from
 	// a superseded revision are never served and late writers are rejected.
 	SourceRevision string `gorm:"type:varchar(64);index" json:"-"`

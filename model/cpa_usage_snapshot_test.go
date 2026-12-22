@@ -145,6 +145,9 @@ func TestCPAUsageSnapshotDatabaseMatrix(t *testing.T) {
 	assert.Equal(t, `{"legacy":true}`, upgraded.UsageJSON)
 	assert.Equal(t, int64(42), upgraded.FetchedAt)
 	assert.Zero(t, upgraded.LastAttemptAt)
+	recorder.reset()
+	require.NoError(t, migrator.AutoMigrate(&CPACredentialUsageSnapshot{}))
+	assert.Empty(t, recorder.schemaMutations(), "migration after upgrading a legacy row performs no DDL")
 
 	now := time.Now().Unix()
 	source := CPASource{Name: "source", BaseURL: "https://cpa.example.test", Enabled: true, Revision: "rev-1", CreatedTime: now, UpdatedTime: now}
