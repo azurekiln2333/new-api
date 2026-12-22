@@ -57,7 +57,11 @@ type fingerprintBankRelease struct {
 }
 
 func newFingerprintBankFetcher() *fingerprintBankFetcher {
-	return &fingerprintBankFetcher{client: newProtectedFetchHTTPClient(), sources: fingerprintBankSources}
+	client := newProtectedFetchHTTPClient()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &fingerprintBankFetcher{client: client, sources: fingerprintBankSources}
 }
 
 // fetch reads bundle.json and the detector parts from one source, verifies the

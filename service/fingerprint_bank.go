@@ -45,9 +45,9 @@ type FingerprintBankStatus struct {
 // FingerprintBankCheck reports the comparison with the published release.
 type FingerprintBankCheck struct {
 	FingerprintBankStatus
-	UpToDate      bool                  `json:"up_to_date"`
-	AddedModels   int                   `json:"added_models"`
-	RemovedModels int                   `json:"removed_models"`
+	UpToDate      bool                   `json:"up_to_date"`
+	AddedModels   int                    `json:"added_models"`
+	RemovedModels int                    `json:"removed_models"`
 	Latest        *FingerprintBankStatus `json:"latest,omitempty"`
 }
 
@@ -80,9 +80,9 @@ func currentFingerprintBankStatus() FingerprintBankStatus {
 
 // FingerprintBankStatusSnapshot reports the bank currently used for scoring.
 func FingerprintBankStatusSnapshot() FingerprintBankStatus {
+	_, status := fingerprintBankCurrentState(context.Background())
 	fingerprintBankState.mu.Lock()
 	defer fingerprintBankState.mu.Unlock()
-	status := fingerprintBankState.status
 	status.LastError = fingerprintBankState.lastError
 	return status
 }
@@ -127,7 +127,7 @@ func loadFingerprintBankDetector(ctx context.Context) (*lmfp.Detector, Fingerpri
 		fingerprintBankState.lastError = ""
 		return nil, fingerprintBankState.status
 	}
-	detector, err := loadStoredFingerprintBank(ctx, selection)
+	detector, bankID, err := loadStoredFingerprintBank(ctx, selection)
 	if err != nil {
 		fingerprintBankState.detector = nil
 		fingerprintBankState.loadedSelection = selection
@@ -140,6 +140,8 @@ func loadFingerprintBankDetector(ctx context.Context) (*lmfp.Detector, Fingerpri
 	fingerprintBankState.detector = detector
 	fingerprintBankState.loadedSelection = selection
 	fingerprintBankState.status = fingerprintBankStatusFromDetector(detector)
+	fingerprintBankState.status.StoredBankID = bankID
+	fingerprintBankState.status.StoredAvailable = true
 	fingerprintBankState.lastError = ""
 	return detector, fingerprintBankState.status
 }
@@ -159,12 +161,16 @@ func builtinFingerprintBankStatus() FingerprintBankStatus {
 
 // loadStoredFingerprintBank reads one stored bank and loads it through the SDK.
 // Stored content is re-verified, so database damage fails closed.
-func loadStoredFingerprintBank(ctx context.Context, selection string) (*lmfp.Detector, error) {
+func loadStoredFingerprintBank(ctx context.Context, selection string) (*lmfp.Detector, int64, error) {
 	bank, detectorBytes, err := model.ReadFingerprintBankBySelection(ctx, selection)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return lmfp.LoadBank(ctx, []byte(bank.BankJSON), detectorBytes)
+	detector, err := lmfp.LoadBank(ctx, []byte(bank.BankJSON), detectorBytes)
+	if err != nil {
+		return nil, 0, err
+	}
+	return detector, bank.ID, nil
 }
 
 // loadFingerprintDetectorWithStatus resolves the detector and keeps status in
