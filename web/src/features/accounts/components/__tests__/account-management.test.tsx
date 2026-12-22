@@ -534,7 +534,7 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
   let finish: (value: {
     data: {
       success: boolean
-      data: { fetched_at: number; five_hour: { utilization: number } }
+      data: { id: number; success: boolean; usage_snapshot: AccountUsage }[]
     }
   }) => void = () => undefined
   vi.spyOn(api, 'post').mockImplementation(
@@ -569,7 +569,16 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
     finish({
       data: {
         success: true,
-        data: { fetched_at: 10, five_hour: { utilization: 87 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: {
+              fetched_at: 10,
+              five_hour: { utilization: 87 },
+            },
+          },
+        ],
       },
     })
   })
@@ -591,7 +600,16 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
     finish({
       data: {
         success: true,
-        data: { fetched_at: 11, five_hour: { utilization: 88 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: {
+              fetched_at: 11,
+              five_hour: { utilization: 88 },
+            },
+          },
+        ],
       },
     })
   })
@@ -606,7 +624,16 @@ test('a newer server snapshot overrides a local refresh, and skipped pages keep 
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
-      data: { fetched_at: now + 15, five_hour: { utilization: 70 } },
+      data: [
+        {
+          id: 18,
+          success: true,
+          usage_snapshot: {
+            fetched_at: now + 15,
+            five_hour: { utilization: 70 },
+          },
+        },
+      ],
     },
   })
   const client = new QueryClient({
@@ -741,13 +768,25 @@ test('a same-second later refresh and a server reset win over the local estimate
     .mockResolvedValueOnce({
       data: {
         success: true,
-        data: { fetched_at: now, five_hour: { utilization: 70 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: { fetched_at: now, five_hour: { utilization: 70 } },
+          },
+        ],
       },
     })
     .mockResolvedValueOnce({
       data: {
         success: true,
-        data: { fetched_at: now, five_hour: { utilization: 71 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: { fetched_at: now, five_hour: { utilization: 71 } },
+          },
+        ],
       },
     })
   const client = new QueryClient({
@@ -812,7 +851,13 @@ test('a successful row refresh updates only the native list and preserves CPA ca
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
-      data: { fetched_at: 12, five_hour: { utilization: 15 } },
+      data: [
+        {
+          id: account.id,
+          success: true,
+          usage_snapshot: { fetched_at: 12, five_hour: { utilization: 15 } },
+        },
+      ],
     },
   })
   const client = new QueryClient({
@@ -866,7 +911,10 @@ test('a successful row refresh updates only the native list and preserves CPA ca
 test('changing the same root session aborts a row request and hides the late result', async () => {
   const signals: AbortSignal[] = []
   let finish: (value: {
-    data: { success: boolean; data: AccountUsage }
+    data: {
+      success: boolean
+      data: { id: number; success: boolean; usage_snapshot: AccountUsage }[]
+    }
   }) => void = () => undefined
   vi.spyOn(api, 'post').mockImplementation((_url, _body, options) => {
     if (options?.signal) signals.push(options.signal as AbortSignal)
@@ -903,7 +951,13 @@ test('changing the same root session aborts a row request and hides the late res
     finish({
       data: {
         success: true,
-        data: { fetched_at: 13, five_hour: { utilization: 95 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: { fetched_at: 13, five_hour: { utilization: 95 } },
+          },
+        ],
       },
     })
   })

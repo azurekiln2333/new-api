@@ -216,17 +216,31 @@ export function AccountUsageCell(props: {
   useEffect(() => {
     if (serverRef.current === serverSnapshot) return
     serverRef.current = serverSnapshot
+    setLatest((previous) => {
+      if (!previous || previous.source.id !== props.account.id) return previous
+      if (previous.snapshot === serverSnapshot) return previous
+      if (
+        serverSnapshot &&
+        (serverSnapshot.fetched_at ?? 0) < (previous.snapshot.fetched_at ?? 0)
+      ) {
+        // A stale list response arriving after the local refresh must not
+        // roll the newer estimate back.
+        return previous
+      }
+      // An equal-timestamp server row arriving after the refresh (the list
+        // reloads and resolves the same second) is the newer response and wins.
+      return null
+    })
   }, [serverSnapshot, props.account.id])
-  // Prefer the refreshed estimate while it is current and not older than the
-  // server row; the server snapshot wins as soon as it is strictly newer.
-  // Every local success is also written to the active page cache, so the row
-  // and the details dialog converge on the same snapshot without a local
-  // state copy that a stale refetch could clear.
+  // A local refresh wins only while it is strictly newer than the server row;
+  // an equal second means the later server response (the list reload) is the
+  // newest fact and takes over. Every local success is also written to the
+  // active page cache, so the row and the details dialog converge.
   const localSnapshot =
     latest?.source.id === props.account.id &&
     latest.request.isCurrent() &&
     (!serverSnapshot ||
-      (latest.snapshot.fetched_at ?? 0) >= (serverSnapshot.fetched_at ?? 0))
+      (latest.snapshot.fetched_at ?? 0) > (serverSnapshot.fetched_at ?? 0))
       ? latest.snapshot
       : undefined
   const snapshot = localSnapshot ?? serverSnapshot
