@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
@@ -809,6 +810,60 @@ func TestChannelEgressWebSocketClosesWithEitherSide(t *testing.T) {
 	}
 	assert.Eventually(t, func() bool { return runtime.NumGoroutine() <= before+6 }, 10*time.Second, 100*time.Millisecond,
 		"a closed bridge must not leave goroutines behind")
+}
+
+// TestChannelEgressWebSocketVersionMatrix proves the bridge's version contract:
+// a control shaped like the pre-scoped-digest sender is refused, while the
+// current sender is accepted and really carries frames. A sender that predates
+// the bridge has no bridge endpoint at all, so there is no older accepted form.
+func TestChannelEgressWebSocketVersionMatrix(t *testing.T) {
+	fixture := setupChannelEgressTwoInstances(t, nil)
+	bridgeURL := channelEgressBridgeServer(t, fixture)
+	bridgeWS := "ws" + strings.TrimPrefix(bridgeURL, "http") + NodeEgressWSInternalPath
+
+	buildControl := func(digestVersion int) []byte {
+		now := common.GetTimestamp()
+		control := nodeEgressWSRequest{Version: NodeEgressProtocolVersion, Action: "relay-ws", Purpose: string(ChannelEgressWebSocket),
+			Source: "node-a", SourceStartedAt: common.StartTime, Target: "node-b", StartedAt: common.StartTime + 1,
+			Origin: fixture.target.origin, Timestamp: now, Nonce: rand.Text(), Hop: 1,
+			ChannelID: fixture.channel.Id, Revision: fixture.decision.revision, ChannelRevision: fixture.decision.channelRevision,
+			PolicyDigestVersion: digestVersion, PolicyDigest: fixture.decision.digest, URL: "wss://api.openai.com/v1/realtime"}
+		control.MAC = control.signatureWithMode(true)
+		encoded, err := common.Marshal(control)
+		require.NoError(t, err)
+		return encoded
+	}
+	dial := func(encoded []byte) (*websocket.Conn, error) {
+		conn, response, err := websocket.DefaultDialer.Dial(bridgeWS,
+			http.Header{nodeEgressWSControlHeader: []string{base64.RawURLEncoding.EncodeToString(encoded)}})
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
+		if err != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return nil, err
+		}
+		return conn, nil
+	}
+
+	// The pre-scoped-digest shape of the bridge control is refused outright.
+	_, err := dial(buildControl(0))
+	require.Error(t, err, "a bridge control without the scoped digest version must be refused")
+	assert.Zero(t, fixture.upstreamHits.Load(), "a refused control never reaches an upstream")
+
+	// The current sender is accepted and the bridge really carries frames.
+	conn, err := DialChannelEgressWebSocket(ChannelEgressRequest{
+		ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: ChannelEgressWebSocket,
+	}, "wss://api.openai.com/v1/realtime", http.Header{})
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("matrix-ok")))
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, message, err := conn.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, "matrix-ok", string(message))
 }
 
 // TestChannelEgressWebSocketRejectsReplaySecondHopAndUnknownOrigin proves the

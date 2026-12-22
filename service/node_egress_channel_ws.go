@@ -323,7 +323,6 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 			control.Purpose != string(ChannelEgressWebSocket) || control.Target != localName || control.Source == "" || control.Source == control.Target ||
 			len(control.Source) > 128 || control.StartedAt != localStart || control.SourceStartedAt <= 0 || len(control.Nonce) < 20 || len(control.Nonce) > 64 ||
 			control.Timestamp < now-60 || control.Timestamp > now+60 || control.Origin != origin || len(control.MAC) != sha256.Size*2 ||
-			control.PolicyDigestVersion != 0 && control.PolicyDigestVersion != NodeEgressDigestVersion ||
 			!hmac.Equal([]byte(control.MAC), []byte(control.signatureWithMode(domainMode))) {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return
@@ -348,12 +347,10 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 		var decision *nodeEgressDecision
 		// The scoped digest is computed from the receiver's own rows, so an
 		// unrelated write on either side cannot break a live WebSocket bridge.
-		// Version 0 is a sender that predates the field: it still sends the scoped
-		// digest and keeps the old exact-revision contract.
-		sourceApplied := nodeEgressInstanceApplied(source, control.Revision, control.ChannelRevision)
-		targetApplied := nodeEgressInstanceApplied(target, control.Revision, control.ChannelRevision)
-		if !nodeEgressLocalApplied(control.Revision) || !nodeEgressLocalChannelsApplied(control.ChannelRevision) ||
-			control.PolicyDigestVersion == 0 && (!sourceApplied || !targetApplied) {
+		// The bridge is newer than the legacy relay shape, so a control without
+		// the scoped digest version cannot come from a real sender: an unchanged
+		// node has no bridge to send it with. It is refused instead of guessed.
+		if control.PolicyDigestVersion != NodeEgressDigestVersion || !nodeEgressLocalApplied(control.Revision) || !nodeEgressLocalChannelsApplied(control.ChannelRevision) {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return
 		}

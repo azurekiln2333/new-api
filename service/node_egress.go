@@ -1949,10 +1949,8 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 			continue
 		}
 		digestVersion := nodeEgressPeerDigestVersion(live)
-		// A non-relay purpose needs the scoped-digest control, so a target that
-		// only reads the legacy shape cannot carry it. Only the reviewed relay
-		// shapes keep the old wire format; every other request names its purpose,
-		// so a target that cannot read the purpose cannot serve it either.
+		// A receiver that cannot read the scoped digest has no bridge endpoint at
+		// all, so a non-relay purpose needs a target that advertises it.
 		if transport.purpose != "" && channelEgressPurposeNeedsWire(transport.purpose, decision.channel.Type) && digestVersion != NodeEgressDigestVersion {
 			purposeUnsupported = true
 			continue
