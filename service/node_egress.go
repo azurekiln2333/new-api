@@ -1241,9 +1241,13 @@ func handleNodeEgressProbeWithIdentity(w http.ResponseWriter, r *http.Request, e
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	// The probe only answers reachability. A channel revision that has been
+	// applied by the sync topic but not yet republished in the snapshot must not
+	// make a reachable peer look offline; forwarding still checks the scoped
+	// digest and the latest heartbeat independently.
 	snapshot := nodeEgressRuntimeSnapshot()
-	source := nodeEgressInstance(snapshot, request.Source, now)
-	if !nodeEgressSnapshotIsCurrent(snapshot) || !nodeEgressClusterIdentity(snapshot, request.Source) || !nodeEgressClusterIdentity(snapshot, request.Target) || source == nil || source.StartedAt != request.SourceStartedAt || request.Source == request.Target {
+	source := nodeEgressInstanceLookup(request.Source, now)
+	if !nodeEgressClusterIdentity(snapshot, request.Source) || !nodeEgressClusterIdentity(snapshot, request.Target) || source == nil || source.StartedAt != request.SourceStartedAt || request.Source == request.Target {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
