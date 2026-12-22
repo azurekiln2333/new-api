@@ -54,7 +54,10 @@ type EntryOptions struct {
 	Models      string
 	Status      int
 	ChannelName string
-	Settings    func(*dto.ChannelSettings)
+	// MultiKey stores two newline-separated keys, so per-key entries have a key
+	// index to select.
+	MultiKey bool
+	Settings func(*dto.ChannelSettings)
 }
 
 // SetupEntryFixture creates one saved channel bound to a healthy node-b and
@@ -124,6 +127,11 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 	if key == "" {
 		key = "sk-test"
 	}
+	channelInfo := model.ChannelInfo{}
+	if options.MultiKey {
+		key = key + "\n" + key + "-second"
+		channelInfo.IsMultiKey, channelInfo.MultiKeySize = true, 2
+	}
 	models := options.Models
 	if models == "" {
 		models = "gpt-4o"
@@ -137,7 +145,7 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 		name = "egress-entry-fixture"
 	}
 	fixture.Channel = &model.Channel{Type: channelType, Key: key, Name: name, Models: models,
-		Group: "default", Status: status, BaseURL: &baseURL, Setting: &settingText}
+		Group: "default", Status: status, ChannelInfo: channelInfo, BaseURL: &baseURL, Setting: &settingText}
 	require.NoError(t, model.DB.Create(fixture.Channel).Error)
 	fixture.Settings = settings
 
