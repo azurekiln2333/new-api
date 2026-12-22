@@ -50,6 +50,7 @@ type CPACredential struct {
 	AuthIndex      string                         `json:"auth_index"`
 	Name           string                         `json:"name"`
 	Provider       string                         `json:"provider"`
+	ProjectID      string                         `json:"project_id,omitempty"`
 	Type           string                         `json:"type,omitempty"`
 	Label          string                         `json:"label,omitempty"`
 	Status         string                         `json:"status"`
@@ -68,6 +69,22 @@ type CPACredential struct {
 	ModelQuotas    map[string]CPAQuotaObservation `json:"model_quotas,omitempty"`
 	Success        int64                          `json:"success"`
 	Failed         int64                          `json:"failed"`
+	// UsageSnapshot is the persisted last-good usage read from the database on
+	// every list. A process restart or another node therefore serves the same
+	// numbers as the node that fetched them. UsageSupported states whether the
+	// provider has a whitelisted usage endpoint at all.
+	UsageSnapshot  *CPACredentialUsageSnapshotView `json:"usage_snapshot"`
+	UsageSupported bool                            `json:"usage_supported"`
+}
+
+// CPACredentialUsageSnapshotView is the browser projection of one stored
+// snapshot. Usage holds only the projected quota numbers, never a token or an
+// upstream body.
+type CPACredentialUsageSnapshotView struct {
+	Usage     common.RawMessage `json:"usage,omitempty"`
+	FetchedAt int64             `json:"fetched_at"`
+	ErrorCode string            `json:"error_code"`
+	ErrorAt   int64             `json:"error_at"`
 }
 
 type CPACredentialsResult struct {
@@ -85,6 +102,9 @@ type CPACredentialUsage struct {
 	SourceID  int                   `json:"source_id,omitempty"`
 	AuthIndex string                `json:"auth_index"`
 	Usage     *AccountUsageSnapshot `json:"usage"`
+	// Snapshot carries the persisted view so the caller sees the same numbers a
+	// later list would serve, including the last error class.
+	Snapshot *CPACredentialUsageSnapshotView `json:"usage_snapshot,omitempty"`
 }
 
 type cpaCacheEntry struct {
@@ -175,6 +195,12 @@ func (client *CPAClient) ListCredentials(ctx context.Context) (*CPACredentialsRe
 	}); err != nil {
 		return nil, err
 	}
+	// Overlay persisted usage outside the display cache: a refresh on this or
+	// another node must be visible on the very next list, without invalidating
+	// the credential list cache.
+	if err := client.attachUsageSnapshots(ctx, 0, "", result.Items); err != nil {
+		return nil, err
+	}
 	return &result, nil
 }
 
@@ -190,7 +216,7 @@ func (client *CPAClient) CredentialUsage(ctx context.Context, authIndex string) 
 		}
 		for _, credential := range list.Items {
 			if credential.AuthIndex == authIndex {
-				return client.fetchUsage(owner, 0, revision, credential)
+				return client.fetchCredentialUsage(owner, 0, revision, credential)
 			}
 		}
 		return nil, ErrCPACredentialNotFound
@@ -205,6 +231,13 @@ func (client *CPAClient) ListSourceCredentials(ctx context.Context, sourceID int
 	if err := client.cached(ctx, sourceID, "list", time.Minute, &result, func(owner context.Context, revision, sourceName string) (any, error) {
 		return client.fetchList(owner, sourceID, sourceName, revision, false)
 	}); err != nil {
+		return nil, err
+	}
+	view, err := model.GetCPASource(ctx, sourceID, client.database())
+	if err != nil {
+		return nil, err
+	}
+	if err := client.attachUsageSnapshots(ctx, sourceID, view.Revision, result.Items); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -222,7 +255,7 @@ func (client *CPAClient) SourceCredentialUsage(ctx context.Context, sourceID int
 		}
 		for _, credential := range list.Items {
 			if credential.AuthIndex == authIndex {
-				return client.fetchUsage(owner, sourceID, revision, credential)
+				return client.fetchCredentialUsage(owner, sourceID, revision, credential)
 			}
 		}
 		return nil, ErrCPACredentialNotFound
@@ -301,6 +334,13 @@ func (client *CPAClient) ListAllSourceCredentials(ctx context.Context, filterSou
 			continue
 		}
 		items = append(items, results[index].items...)
+	}
+	// One bulk query per source, appended after the cached lists so persisted
+	// refreshes from any node are visible without stale display cache hits.
+	for _, source := range targets {
+		if err := client.attachUsageSnapshots(ctx, source.Id, source.Revision, items); err != nil {
+			return nil, nil, 0, err
+		}
 	}
 	return items, failures, fetchedAt, nil
 }
@@ -586,6 +626,10 @@ func (client *CPAClient) parseListBody(body []byte, managementKey string, source
 			&credential.PlanType, &credential.Prefix} {
 			*field = cpaDisplayText(*field, managementKey, 512)
 		}
+		// The antigravity usage probe needs the auth file's project id. It is a
+		// non-secret identifier echoed in a request body, bounded like the rest.
+		credential.ProjectID = cpaDisplayText(credential.ProjectID, managementKey, 128)
+		credential.UsageSupported = CPAUsageSupported(credential.Provider)
 		for _, timestamp := range []*string{&credential.LastRefresh, &credential.NextRetryAfter} {
 			if _, err := time.Parse(time.RFC3339, *timestamp); err != nil || strings.Contains(*timestamp, managementKey) {
 				*timestamp = ""
@@ -673,30 +717,50 @@ func sanitizeCPAQuota(input CPAQuotaObservation, managementKey string) CPAQuotaO
 	return result
 }
 
-func (client *CPAClient) fetchUsage(ctx context.Context, sourceID int, revision string, credential CPACredential) (*CPACredentialUsage, error) {
-	headers := map[string]string{"Authorization": "Bearer $TOKEN$"}
-	target := ""
-	switch strings.ToLower(credential.Provider) {
-	case "claude":
-		target = "https://api.anthropic.com/api/oauth/usage"
-		headers["anthropic-beta"] = "oauth-2025-04-20"
-	case "codex":
-		target = "https://chatgpt.com/backend-api/wham/usage"
-		headers["Accept"], headers["originator"] = "application/json", "codex_cli_rs"
-		if credential.AccountID != "" {
-			headers["ChatGPT-Account-Id"] = credential.AccountID
-		}
-	default:
-		return nil, ErrCPAUsageUnsupported
-	}
-	request := struct {
-		AuthIndex string            `json:"auth_index"`
-		Method    string            `json:"method"`
-		URL       string            `json:"url"`
-		Header    map[string]string `json:"header"`
-	}{AuthIndex: credential.AuthIndex, Method: http.MethodGet, URL: target, Header: headers}
+// fetchCredentialUsage is the cached read path used by the usage endpoints.
+// It serves the persisted snapshot when one exists and falls back to a live
+// probe otherwise, so a successful manual refresh is visible on another node.
+func (client *CPAClient) fetchCredentialUsage(ctx context.Context, sourceID int, revision string, credential CPACredential) (*CPACredentialUsage, error) {
 	result := &CPACredentialUsage{SourceID: sourceID, AuthIndex: credential.AuthIndex}
-	err := client.dispatch(ctx, sourceID, revision, false, "/api-call", request, func(body []byte, _ string, _ http.Header) (bool, error) {
+	if sourceID > 0 && revision != "" {
+		stored, err := model.GetCPAUsageSnapshots(ctx, client.database(), sourceID, revision)
+		if err != nil {
+			return nil, err
+		}
+		if row, ok := stored[credential.AuthIndex]; ok {
+			result.Snapshot = cpaUsageSnapshotView(row)
+		}
+	}
+	usage, class, err := client.fetchUsage(ctx, sourceID, revision, credential)
+	if class != "" {
+		return result, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	result.Usage = usage
+	return result, nil
+}
+
+// fetchUsage issues the provider's whitelisted /api-call request. The provider
+// status is returned as its own error class (auth, rate_limit, response) so a
+// non-2xx quota response is persisted without failing the caller; a management
+// transport or gate failure is returned as err and is not persisted.
+func (client *CPAClient) fetchUsage(ctx context.Context, sourceID int, revision string, credential CPACredential) (*AccountUsageSnapshot, string, error) {
+	descriptor, err := cpaUsageRequest(credential)
+	if err != nil {
+		return nil, "", err
+	}
+	request := cpaUsageRequestPayload{
+		AuthIndex: credential.AuthIndex,
+		Method:    descriptor.Method,
+		URL:       descriptor.URL,
+		Header:    descriptor.Header,
+		Data:      descriptor.Data,
+	}
+	var usage *AccountUsageSnapshot
+	var providerCode string
+	err = client.dispatch(ctx, sourceID, revision, false, "/api-call", request, func(body []byte, _ string, _ http.Header) (bool, error) {
 		var payload struct {
 			StatusCode *int    `json:"status_code"`
 			Body       *string `json:"body"`
@@ -706,27 +770,25 @@ func (client *CPAClient) fetchUsage(ctx context.Context, sourceID int, revision 
 		}
 		// A recognized management envelope proves authentication independently
 		// of the provider's status and whether its quota payload is usable.
-		switch *payload.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden:
-			return true, ErrCPAUsageAuth
-		case http.StatusTooManyRequests:
-			return true, ErrCPARateLimited
-		}
-		if *payload.StatusCode < 200 || *payload.StatusCode >= 300 {
+		if class := cpaUsageErrorCode(*payload.StatusCode); class != "" {
+			providerCode = class
 			return true, ErrCPAResponse
 		}
-		var err error
-		if strings.EqualFold(credential.Provider, "claude") {
-			result.Usage, err = ParseClaudeAccountUsage([]byte(*payload.Body), client.now().Unix())
-		} else {
-			result.Usage, err = ParseCodexAccountUsage([]byte(*payload.Body), client.now().Unix())
-		}
-		if err != nil {
+		parsed, parseErr := ParseCPAProviderUsage(credential.Provider, []byte(*payload.Body), client.now().Unix())
+		if parseErr != nil {
+			providerCode = cpaUsageResponseError
 			return true, ErrCPAResponse
 		}
+		usage = parsed
 		return true, nil
 	})
-	return result, err
+	if providerCode != "" {
+		return nil, providerCode, nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return usage, "", nil
 }
 
 // DownloadCredentialFiles is an explicit mutation acquisition, not a coalesced

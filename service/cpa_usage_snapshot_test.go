@@ -2,21 +2,18 @@ package service
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -84,6 +81,8 @@ func (upstream *cpaSnapshotUpstream) calls() []map[string]any {
 
 func newCPAUsageStore(t *testing.T) *gorm.DB {
 	t.Helper()
+	t.Setenv("CRYPTO_SECRET", "synthetic-cpa-usage-storage-key")
+	t.Setenv("SESSION_SECRET", "synthetic-cpa-usage-session-key")
 	path := t.TempDir() + "/cpa_usage.db?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)"
 	database, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
@@ -91,6 +90,11 @@ func newCPAUsageStore(t *testing.T) *gorm.DB {
 	model.DB = database
 	t.Cleanup(func() { model.DB = previous })
 	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.CPASource{}, &model.CPACredentialUsageSnapshot{}))
+	t.Cleanup(func() {
+		if sqlDB, dbErr := database.DB(); dbErr == nil {
+			_ = sqlDB.Close()
+		}
+	})
 	return database
 }
 
@@ -132,7 +136,7 @@ func TestCPAUsageSnapshotSurvivesRestartAndKeepsLastGood(t *testing.T) {
 	kimiCall, xaiCall, agCall := calls[0], calls[1], calls[2]
 	assert.Equal(t, "GET", kimiCall["method"])
 	assert.Equal(t, "https://api.kimi.com/coding/v1/usages", kimiCall["url"])
-	assert.Contains(t, kimiCall["header"], map[string]any{"Authorization": "Bearer $TOKEN$"})
+	assert.Equal(t, "Bearer $TOKEN$", kimiCall["header"].(map[string]any)["Authorization"])
 	assert.Equal(t, "GET", xaiCall["method"])
 	assert.Equal(t, "https://cli-chat-proxy.grok.com/v1/billing?format=credits", xaiCall["url"])
 	xaiHeaders := xaiCall["header"].(map[string]any)
@@ -150,7 +154,7 @@ func TestCPAUsageSnapshotSurvivesRestartAndKeepsLastGood(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, snapshots, 3)
 	require.NotNil(t, snapshots["kimi-row"])
-	assert.Contains(t, snapshots["kimi-row"].Usage, `"kimi-5h"`)
+	assert.Contains(t, string(snapshots["kimi-row"].Usage), `"kimi-5h"`)
 	assert.False(t, restarted.usageCacheWarm(source.Id, "kimi-row"), "the persisted value is not held in the memory cache")
 
 	// A failed refresh keeps the last good usage and records the error code.
@@ -183,7 +187,7 @@ func TestCPAUsageSnapshotSurvivesRestartAndKeepsLastGood(t *testing.T) {
 	snapshot, err = restarted.RefreshCredentialUsageWithSnapshot(context.Background(), source.Id, source.Revision, "disabled-row", true)
 	require.ErrorIs(t, err, ErrCPACredentialNotFound)
 	assert.Nil(t, snapshot)
-	assert.Len(t, upstream.calls(), 4, "two successes, two failures; disabled and unsupported were skipped")
+	assert.Len(t, upstream.calls(), 5, "three initial refreshes and two failures; disabled and unsupported were skipped")
 
 	// Response and stored snapshot must never carry the management key or the
 	// synthetic provider tokens.
@@ -197,7 +201,7 @@ func TestCPAUsageSnapshotSurvivesRestartAndKeepsLastGood(t *testing.T) {
 	for _, row := range rows {
 		assert.NotContains(t, row.UsageJSON, key)
 		assert.NotContains(t, row.UsageJSON, "$TOKEN$")
-		assert.NotContains(t, row, "Authorization")
+		assert.NotContains(t, row.UsageJSON, "Authorization")
 	}
 }
 
@@ -217,6 +221,8 @@ func TestCPAUsageStaleRevisionCannotOverwrite(t *testing.T) {
 	// The source changes revision while the previous refresh is in flight; a
 	// writer carrying the superseded revision must not overwrite rev-2.
 	require.NoError(t, database.Model(&model.CPASource{}).Where("id = ?", source.Id).Update("revision", "rev-2").Error)
+	_, err = client.RefreshCredentialUsageWithSnapshot(context.Background(), source.Id, "rev-1", "kimi-row", true)
+	require.ErrorIs(t, err, model.ErrCPASettingsChanged)
 	written, err := model.SaveCPAUsageSnapshot(context.Background(), database, model.CPAUsageSnapshotWrite{
 		SourceID: source.Id, AuthIndex: "kimi-row", Provider: "kimi", Revision: "rev-1", UsageJSON: `{"stale":true}`, FetchedAt: time.Now().Unix(),
 	})
@@ -225,9 +231,6 @@ func TestCPAUsageStaleRevisionCannotOverwrite(t *testing.T) {
 	stored, err := model.GetCPAUsageSnapshots(context.Background(), database, source.Id, "rev-2")
 	require.NoError(t, err)
 	assert.Empty(t, stored, "the superseded snapshot is not served under the new revision")
-
-	_, err = client.RefreshCredentialUsageWithSnapshot(context.Background(), source.Id, "rev-1", "kimi-row", true)
-	require.ErrorIs(t, err, model.ErrCPASettingsChanged)
 }
 
 func TestCPAUsageAutoRefreshSkipsDisabledAndBacksOff(t *testing.T) {
@@ -245,11 +248,11 @@ func TestCPAUsageAutoRefreshSkipsDisabledAndBacksOff(t *testing.T) {
 	now := time.Now().Unix()
 	require.NoError(t, database.Create(&model.CPACredentialUsageSnapshot{
 		SourceID: source.Id, AuthIndex: "kimi-row", AuthIndexHash: model.CPAUsageAuthIndexHash("kimi-row"),
-		Provider: "kimi", UsageJSON: `{"stale":true}`, FetchedAt: now - 7200, UpdatedAt: now - 7200,
+		Provider: "kimi", UsageJSON: `{"stale":true}`, FetchedAt: now - 7200, UpdatedAt: now - 7200, SourceRevision: "rev-1",
 	}).Error)
 	require.NoError(t, database.Create(&model.CPACredentialUsageSnapshot{
 		SourceID: source.Id, AuthIndex: "disabled-row", AuthIndexHash: model.CPAUsageAuthIndexHash("disabled-row"),
-		Provider: "kimi", UsageJSON: `{"old":true}`, FetchedAt: now - 7200, UpdatedAt: now - 7200,
+		Provider: "kimi", UsageJSON: `{"old":true}`, FetchedAt: now - 7200, UpdatedAt: now - 7200, SourceRevision: "rev-1",
 	}).Error)
 
 	refreshed, skipped, err := refreshCPAUsageSnapshots(context.Background(), &CPAClient{Database: database}, time.Now().Add(-30*time.Minute), 50)
@@ -308,8 +311,8 @@ func TestCPAUsageRefreshProviderFailures(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, snapshot)
 		assert.Equal(t, scenario.class, snapshot.ErrorCode)
-		assert.NotContains(t, snapshot.Usage, "synthetic-upstream-body")
-		assert.Contains(t, snapshot.Usage, `"kimi-weekly"`, "previous usage is retained")
+		assert.NotContains(t, string(snapshot.Usage), "synthetic-upstream-body")
+		assert.Contains(t, string(snapshot.Usage), `"kimi-weekly"`, "previous usage is retained")
 		encoded, err := common.Marshal(snapshot)
 		require.NoError(t, err)
 		assert.NotContains(t, string(encoded), "synthetic-upstream-body")
@@ -322,5 +325,4 @@ func TestCPAUsageScheduledHandlerInterval(t *testing.T) {
 	assert.Equal(t, 30*time.Minute, handler.Interval())
 	_, scheduled := any(handler).(ScheduledSystemTaskHandler)
 	assert.True(t, scheduled)
-	assert.False(t, errors.Is(nil, ErrCPAUsageUnsupported))
 }
