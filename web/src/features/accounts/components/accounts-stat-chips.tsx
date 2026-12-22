@@ -53,12 +53,13 @@ export function AccountsStatChips(props: {
     'hidden',
   ]
   return (
-    <div
-      role='group'
-      aria-label={t('Account statistics')}
-      aria-busy={props.isLoading}
-      className='flex min-w-0 flex-wrap items-center gap-2'
-    >
+    <div className='flex min-w-0 flex-col gap-1'>
+      <div
+        role='group'
+        aria-label={t('Account statistics')}
+        aria-busy={props.isLoading}
+        className='flex min-w-0 flex-wrap items-center gap-2'
+      >
       {order.map((key) => {
         const pressed = props.active === key
         return (
@@ -88,6 +89,10 @@ export function AccountsStatChips(props: {
           </button>
         )
       })}
+      </div>
+      <p className='text-muted-foreground text-[11px]'>
+        {t('Current page statistics')}
+      </p>
     </div>
   )
 }

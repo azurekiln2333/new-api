@@ -87,7 +87,7 @@ import type {
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
 import { identityKey, metadataIdentity } from '../lib/account-metadata'
-import { accountStatusGroup, resolveAccountStatus } from '../lib/account-status'
+import { isNativeRateLimited } from '../lib/account-status'
 import { cpaSourceStopCode } from '../lib/cpa-usage'
 import type {
   Account,
@@ -266,6 +266,11 @@ function AccountsTableContent() {
   const pinnedFilter = filters.pinned ?? ''
   const visibilityFilter = filters.visibility ?? 'visible'
   const statusFilter = filters.status ?? ''
+  // Rate limiting is derived from active-account cooldown timestamps, which the
+  // credentials endpoint cannot match, so that option filters the page instead
+  // of the server query.
+  const rateLimitedOnly = statusFilter === 'rate_limited'
+  const serverStatusFilter = rateLimitedOnly ? '' : statusFilter
   const sortFilter = filters.sort ?? 'priority'
 
   const pageIndex = state.pagination.pageIndex
@@ -281,7 +286,7 @@ function AccountsTableContent() {
     keyword: state.globalFilter,
     platform: filters.platform,
     type: filters.type,
-    status: statusFilter || undefined,
+    status: serverStatusFilter || undefined,
     group_name: groupNameFilter || undefined,
     pinned: pinnedParam,
     visibility: visibilityFilter as 'visible' | 'all' | 'hidden',
@@ -327,7 +332,7 @@ function AccountsTableContent() {
           keyword: params.keyword,
           platform: params.platform,
           type: params.type,
-          status: params.status,
+          status: serverStatusFilter,
           group_name: params.group_name,
           pinned: params.pinned,
           visibility: params.visibility,
@@ -583,31 +588,22 @@ function AccountsTableContent() {
         continue
       }
       counts.all += 1
+      // Counts use the same stored status the chip filters on, so a chip can
+      // never claim a different set than the list it opens. The endpoint
+      // matches one exact status, so "Abnormal" is exactly `error` and other
+      // states (for example `rate_limited`) are filtered from the status
+      // filter instead of being folded into a chip.
+      const status = (row.status || '').toLowerCase()
       const account = row.kind === 'native' ? row.account : null
-      const credential = row.kind === 'cpa' ? row.credential : null
-      const status = resolveAccountStatus(
-        row.kind === 'native'
-          ? { kind: 'native', status: row.status }
-          : {
-              kind: 'cpa',
-              status: credential?.status ?? row.status,
-              disabled: credential?.disabled,
-              unavailable: credential?.unavailable,
-              statusMessage: credential?.status_message,
-            },
-        {
-          errorMessage: account?.error_message,
-          rateLimitResetAt: account?.rate_limit_reset_at,
-          tempUnschedulableReason: account?.temp_unschedulable_reason,
-          tempUnschedulableUntil: account?.temp_unschedulable_until,
-          quotaPaused: (account as { quota_paused?: boolean } | null)
-            ?.quota_paused,
-        }
-      )
-      const group = accountStatusGroup(status.code)
-      if (group === 'normal') counts.normal += 1
-      else if (group === 'disabled') counts.disabled += 1
-      else counts.abnormal += 1
+      if ((account as { quota_paused?: boolean } | null)?.quota_paused) {
+        counts.abnormal += 1
+      } else if (status === 'disabled') {
+        counts.disabled += 1
+      } else if (status === 'error') {
+        counts.abnormal += 1
+      } else if (status === 'active') {
+        counts.normal += 1
+      }
     }
     return counts
   }, [unifiedRows])
@@ -615,12 +611,29 @@ function AccountsTableContent() {
   // The active chip is derived from the current filters instead of stored, so
   // URL navigation and a chip click can never disagree. "All" is the absence
   // of a status filter while showing visible rows (hidden rows stay excluded).
+  // Rate limiting is a derived condition (an active local account inside its
+  // cooldown window), and the credentials endpoint only matches exact stored
+  // statuses. The status filter therefore narrows the current page instead of
+  // widening the backend query.
+  const displayedRows = useMemo(
+    () =>
+      rateLimitedOnly
+        ? unifiedRows.filter(
+            (row) =>
+              row.kind === 'native' &&
+              row.status === 'active' &&
+              isNativeRateLimited(row.account)
+          )
+        : unifiedRows,
+    [rateLimitedOnly, unifiedRows]
+  )
+
   const activeStat: AccountStatKey =
     visibilityFilter === 'hidden'
       ? 'hidden'
       : statusFilter === 'disabled'
         ? 'disabled'
-        : statusFilter === 'error' || statusFilter === 'rate_limited'
+        : statusFilter === 'error'
           ? 'abnormal'
           : 'all'
 
@@ -1176,7 +1189,7 @@ function AccountsTableContent() {
 
   // Pagination correction only after the unified query settled.
   const { table } = useDataTable({
-    data: unifiedRows,
+    data: displayedRows,
     columns,
     ...state,
     pagination: { pageIndex, pageSize },
@@ -1716,6 +1729,7 @@ function AccountsTableContent() {
                                 { value: 'active', label: t('Active') },
                                 { value: 'disabled', label: t('Disabled') },
                                 { value: 'error', label: t('Error') },
+                                { value: 'rate_limited', label: t('Rate limited') },
                               ]}
                               singleSelect
                             />
