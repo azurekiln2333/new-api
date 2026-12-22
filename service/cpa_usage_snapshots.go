@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -12,10 +11,6 @@ import (
 // CPA usage snapshots are the display source of truth. The in-memory list and
 // usage caches only avoid upstream requests; a browser response always reflects
 // what the database holds so a restart or another node sees the same numbers.
-
-// cpaUsageMemoryTTL bounds the optional per-credential memory cache. The
-// database row, not this TTL, decides what a client is shown.
-const cpaUsageMemoryTTL = 5 * time.Minute
 
 // attachUsageSnapshots reads one bulk snapshot query and overlays it onto the
 // matching credentials of this source. Credentials of other sources keep
