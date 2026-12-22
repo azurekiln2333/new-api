@@ -37,7 +37,7 @@ var channelEgressCoverageMatrix = []channelEgressCoverageRow{
 	{"upstream update check", "service.lookupCodexModelClientVersion", "unified entry", "bound node", "TestChannelEgressUpdateCheckLeavesFromBoundNode", ""},
 	{"Codex usage", "controller/codex_usage.go DoChannelManagementRequest", "unified entry", "bound node or refused", "TestCodexWhamUsageRefusesBoundChannelWithoutEgressPath", ""},
 	{"credential refresh", "service.RefreshCodexOAuthTokenForChannel", "unified entry", "bound node", "TestChannelEgressCredentialRefreshLeavesFromBoundNode", ""},
-	{"ratio sync", "controller/ratio_sync.go DoChannelManagementRequest", "unified entry", "bound node", "TestChannelEgressSendsEveryPurposeThroughBoundNode", ""},
+	{"ratio sync", "controller/ratio_sync.go DoChannelManagementRequest", "unified entry", "bound node or refused", "TestPricingSyncRefusesBoundChannelWithoutEgressPath", ""},
 	{"site check-in", "service.channelCheckinSiteAdapter.request", "unified entry", "bound node", "TestChannelEgressCheckinLeavesFromBoundNode", ""},
 	{"task plugin fetch", "service.PluginFetcher", "unified entry", "bound node", "TestChannelEgressPluginFetchLeavesFromBoundNode", ""},
 	{"Midjourney request", "service.DoMidjourneyHttpRequest", "unified entry", "bound node", "TestChannelEgressMidjourneyRequestLeavesFromBoundNode", ""},
