@@ -280,6 +280,11 @@ type fingerprintTerminal struct {
 	// The stored run is closed as configuration_changed so the pair is released
 	// for an immediate retry instead of keeping a running row until its lease.
 	GateClosed bool
+	// BankVersion, BankSHA256 and DetectorSHA256 name the reference bank this run
+	// was scored against, so a stored result keeps its own library identity.
+	BankVersion    string
+	BankSHA256     string
+	DetectorSHA256 string
 }
 
 func (job *FingerprintJob) setTerminal(state, message string, analysis *lmfp.Analysis) {
@@ -319,6 +324,7 @@ func (job *FingerprintJob) frozenTerminalLocked() fingerprintTerminal {
 		Error:      job.Error,
 		Analysis:   cloneFingerprintAnalysis(job.Analysis),
 		GateClosed: job.gateClosed,
+		BankVersion: job.DetectorVer, BankSHA256: job.BankSHA256, DetectorSHA256: job.DetectorSHA256,
 	}
 }
 

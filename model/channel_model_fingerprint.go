@@ -69,6 +69,13 @@ type ChannelModelFingerprint struct {
 	TopProbability         *float64 `json:"top_probability,omitempty" gorm:"type:decimal(9,8)"`
 	TopMatchPercent        *float64 `json:"top_match_percent" gorm:"type:decimal(7,4)"`
 	IsRoutedMismatch       bool     `json:"is_routed_mismatch" gorm:"not null"`
+	// BankVersion, BankSHA256 and DetectorSHA256 name the reference bank a result
+	// was scored against. They are additive nullable columns: rows written before
+	// they existed keep an empty value and render as unknown, never as an older
+	// or newer bank.
+	BankVersion    string `json:"bank_version" gorm:"type:varchar(64);not null;default:''"`
+	BankSHA256     string `json:"bank_sha256" gorm:"type:char(64);not null;default:''"`
+	DetectorSHA256 string `json:"detector_sha256" gorm:"type:char(64);not null;default:''"`
 	SampledAt              int64    `json:"sampled_at" gorm:"type:bigint;not null;index:ix_channel_fingerprint_fresh,priority:2"`
 	Status                 string   `json:"status" gorm:"type:varchar(20);not null;index:ix_channel_fingerprint_fresh,priority:3"`
 	ErrorCode              string   `json:"error_code" gorm:"type:varchar(32);not null;default:''"`
@@ -235,6 +242,7 @@ func BeginChannelModelFingerprintRun(ctx context.Context, channelID int, modelNa
 				"effective_upstream_model": snapshot.EffectiveUpstreamModel, "requested_probability": nil,
 				"requested_match_percent": nil, "top_matched_model": "", "top_probability": nil,
 				"top_match_percent": nil, "is_routed_mismatch": snapshot.IsRoutedMismatch,
+				"bank_version": "", "bank_sha256": "", "detector_sha256": "",
 				"sampled_at": now, "status": snapshot.Status, "error_code": "", "updated_at": now,
 			}),
 		}).Create(snapshot).Error
@@ -320,6 +328,7 @@ func CompleteChannelModelFingerprintRun(ctx context.Context, pairKey, runID, con
 			"requested_probability": result.RequestedProbability, "requested_match_percent": result.RequestedMatchPercent,
 			"top_matched_model": result.TopMatchedModel, "top_probability": result.TopProbability, "top_match_percent": result.TopMatchPercent,
 			"is_routed_mismatch": result.IsRoutedMismatch,
+			"bank_version": result.BankVersion, "bank_sha256": result.BankSHA256, "detector_sha256": result.DetectorSHA256,
 			"status":             result.Status, "error_code": result.ErrorCode, "updated_at": result.UpdatedAt,
 		})
 		if write.Error != nil {
