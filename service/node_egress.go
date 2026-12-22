@@ -55,10 +55,6 @@ const (
 	// receiver can decode.
 	NodeEgressDigestVersion = 2
 
-	// nodeEgressPolicyDigestVersionV2 names the scoped digest version in code
-	// that predates the exported constant.
-	nodeEgressPolicyDigestVersionV2 = NodeEgressDigestVersion
-
 	// nodeEgressClockSkewSeconds is how far ahead of this node a peer heartbeat
 	// may be and still count as live. Cluster machines drift; a strict
 	// now >= LastSeenAt turns a one-second lead into an outage.
@@ -110,6 +106,17 @@ var errNodeEgressSyncing = errors.New(nodeEgressReasonSyncing)
 // errNodeEgressRejected marks a receiver answer that will never succeed by
 // retrying the same request.
 var errNodeEgressRejected = errors.New(nodeEgressReasonRejected)
+
+// nodeEgressFailure carries the concrete cause while staying recognisable as
+// node egress unavailability, so callers can both name the reason and test it
+// with errors.Is.
+type nodeEgressFailure struct {
+	reason string
+}
+
+func (failure *nodeEgressFailure) Error() string { return failure.reason }
+
+func (failure *nodeEgressFailure) Unwrap() error { return ErrNodeEgressUnavailable }
 
 var ErrNodeEgressUnavailable = errors.New("node egress is unavailable")
 var nodeEgressReceiverReady atomic.Bool
@@ -516,17 +523,18 @@ func lookupNodeEgressInstanceCached(nodeName string, now int64) *model.SystemIns
 	return instance
 }
 
-// lookupNodeEgressInstance reads the latest heartbeat row for one node name. A
-// node that no longer has a live row is treated as offline.
-func lookupNodeEgressInstance(nodeName string, now int64) *model.SystemInstance {
+// lookupNodeEgressInstanceFresh reads the registry row and reports whether the
+// read itself succeeded, so a caller can fall back to the snapshot instead of
+// treating a failed read as an offline node.
+func lookupNodeEgressInstanceFresh(nodeName string) (*model.SystemInstance, error) {
 	instance, err := readNodeEgressInstance(nodeName)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	if !nodeEgressHeartbeatLive(instance, now) {
-		return nil
+	if instance == nil {
+		return nil, ErrNodeEgressUnavailable
 	}
-	return instance
+	return instance, nil
 }
 
 func readNodeEgressInstance(nodeName string) (*model.SystemInstance, error) {
@@ -553,8 +561,8 @@ func nodeEgressHeartbeatLive(instance *model.SystemInstance, now int64) bool {
 	return now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
 }
 
-// nodeEgressLiveInstance is lookupNodeEgressInstance for the forwarding path: a
-// cached row still has to be live when it is used.
+// nodeEgressLiveInstance is the forwarding-path heartbeat reader: a cached row
+// still has to be live when it is used.
 func nodeEgressLiveInstance(nodeName string, now int64) *model.SystemInstance {
 	instance := nodeEgressInstanceLookup(nodeName, now)
 	if !nodeEgressHeartbeatLive(instance, now) {
@@ -883,7 +891,7 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 	}
 	checkedAt := common.GetTimestamp()
 	result.CheckedAt = &checkedAt
-	if instance.LastSeenAt <= 0 || checkedAt < instance.LastSeenAt || checkedAt-instance.LastSeenAt > model.SystemInstanceStaleAfterSeconds {
+	if !nodeEgressHeartbeatLive(instance, checkedAt) {
 		result.Reason = "stale"
 		return result
 	}
@@ -913,15 +921,8 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 		result.Reason = "stale"
 		return result
 	}
-	if !nodeEgressInstanceApplied(targetInstance, publication.runtime.Revision, publication.channelRevision) {
-		// The target's configuration is still propagating; that says nothing
-		// about reachability, so report syncing instead of a failed probe.
-		result.Reason = "syncing"
-		return result
-	}
 	sourceInstance := nodeEgressInstanceLookup(common.GetNodeIdentity().Name, checkedAt)
-	if sourceInstance == nil || sourceInstance.StartedAt != common.StartTime ||
-		!nodeEgressLocalApplied(publication.runtime.Revision) || !nodeEgressLocalChannelsApplied(publication.channelRevision) {
+	if sourceInstance == nil || sourceInstance.StartedAt != common.StartTime || !nodeEgressLocalApplied(publication.runtime.Revision) {
 		result.Reason = "syncing"
 		return result
 	}
@@ -994,10 +995,6 @@ func recordNodeEgressProbe(instance *model.SystemInstance, info *SystemInstanceE
 		}
 	}
 	nodeEgressProbes.observations[nodeEgressProbeIdentity(instance, info)] = observation
-}
-
-func probeNodeEgress(ctx context.Context, client *http.Client, request nodeEgressProbeRequest) (bool, error) {
-	return probeNodeEgressWithMode(ctx, client, request, false)
 }
 
 func probeNodeEgressWithMode(ctx context.Context, client *http.Client, request nodeEgressProbeRequest, domainMode bool) (bool, error) {
@@ -1134,9 +1131,8 @@ func nodeEgressIsChannelTest(ctx context.Context) bool {
 
 type nodeEgressBeforeWriteError struct{}
 
-func (*nodeEgressBeforeWriteError) Error() string {
-	return "node egress connect failed before dispatch"
-}
+func (*nodeEgressBeforeWriteError) Error() string { return nodeEgressReasonUnreachable }
+
 func (*nodeEgressBeforeWriteError) Unwrap() error { return ErrNodeEgressUnavailable }
 
 func nodeEgressError() *types.NewAPIError {
@@ -1154,7 +1150,7 @@ func nodeEgressErrorf(reason string, channelID int, nodeName string) *types.NewA
 	if nodeName != "" {
 		message += " on node " + nodeName
 	}
-	return types.NewErrorWithStatusCode(errors.New(message), types.ErrorCode("node_egress_unavailable"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	return types.NewErrorWithStatusCode(&nodeEgressFailure{reason: message}, types.ErrorCode("node_egress_unavailable"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 }
 
 // nodeEgressWrapError maps an internal failure to its concrete reason while
@@ -1168,11 +1164,14 @@ func nodeEgressWrapError(err error, channelID int, nodeName string) error {
 		return apiErr
 	}
 	reason := nodeEgressReasonRejected
+	var beforeWrite *nodeEgressBeforeWriteError
 	switch {
 	case errors.Is(err, errNodeEgressSyncing):
 		reason = nodeEgressReasonSyncing
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), os.IsTimeout(err):
 		reason = nodeEgressReasonTimeout
+	case errors.As(err, &beforeWrite):
+		reason = nodeEgressReasonUnreachable
 	}
 	logger.LogWarn(context.Background(), common.LogText("node egress forward failed: reason=%s channel=%d node=%s", reason, channelID, nodeName))
 	return nodeEgressErrorf(reason, channelID, nodeName)
@@ -1180,7 +1179,8 @@ func nodeEgressWrapError(err error, channelID int, nodeName string) error {
 
 // nodeEgressSenderError turns a sender-side transport failure into the relay
 // reason the caller reports. A syncing answer stays distinct because the retry
-// loop owns it; a timeout is named as such and everything else is a rejection.
+// loop owns it, and a failure before the request was written keeps its marker so
+// the caller may still try another candidate.
 func nodeEgressSenderError(err error, control nodeEgressRelayRequest) error {
 	if err == nil {
 		return nil
@@ -1192,16 +1192,21 @@ func nodeEgressSenderError(err error, control nodeEgressRelayRequest) error {
 	if errors.As(err, &apiErr) {
 		return apiErr
 	}
-	switch {
-	case errors.Is(err, context.DeadlineExceeded), os.IsTimeout(err):
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
 		logger.LogWarn(context.Background(), common.LogText("node egress forward failed: reason=%s channel=%d node=%s", nodeEgressReasonTimeout, control.ChannelID, control.Target))
 		return nodeEgressErrorf(nodeEgressReasonTimeout, control.ChannelID, control.Target)
-	case errors.Is(err, context.Canceled):
-		return err
-	default:
-		logger.LogWarn(context.Background(), common.LogText("node egress forward failed: reason=%s channel=%d node=%s", nodeEgressReasonRejected, control.ChannelID, control.Target))
-		return errNodeEgressRejected
 	}
+	var beforeWrite *nodeEgressBeforeWriteError
+	if errors.As(err, &beforeWrite) {
+		// The request never reached the peer's body, so the caller may switch to
+		// another candidate; keep the marker intact until it decides.
+		return err
+	}
+	logger.LogWarn(context.Background(), common.LogText("node egress forward failed: reason=%s channel=%d node=%s", nodeEgressReasonRejected, control.ChannelID, control.Target))
+	return errNodeEgressRejected
 }
 
 // nodeEgressSendWithRetry retries only a configuration-syncing answer, within
@@ -1232,29 +1237,32 @@ func nodeEgressSendWithRetry(ctx context.Context, req *http.Request, control nod
 	}
 }
 
-// nodeEgressActiveInstance returns the snapshot heartbeat of one node when it is
-// live. The snapshot copy is a fallback for forwarding when a heartbeat read
-// fails; freshness always uses the shared skew tolerance.
+// nodeEgressActiveInstance returns a node's heartbeat for the forwarding path.
+// A failed registry read falls back to the snapshot copy, which still has to be
+// fresh; otherwise one transient database error reads as an offline peer.
 func nodeEgressActiveInstance(snapshot *model.EgressRuntimeSnapshot, name string, now int64) *model.SystemInstance {
-	if live := nodeEgressInstanceLookup(name, now); nodeEgressHeartbeatLive(live, now) {
-		return live
+	instance, err := lookupNodeEgressInstanceFresh(name)
+	if err == nil && nodeEgressHeartbeatLive(instance, now) {
+		return instance
 	}
 	return nodeEgressInstance(snapshot, name, now)
 }
 
 // nodeEgressPeerDigestVersion reports which forwarding digest a peer decodes: 0
-// when the heartbeat predates the scoped digest, otherwise the advertised
-// version. An unreadable heartbeat is treated as the legacy contract, which
-// fails closed instead of sending a shape the peer cannot verify.
+// when the heartbeat predates the scoped digest, otherwise the highest version
+// both sides understand. An unreadable heartbeat is treated as the legacy
+// contract, which fails closed instead of sending a shape the peer cannot
+// verify, while a peer that is ahead of this node negotiates down instead of
+// falling back to the oldest protocol.
 func nodeEgressPeerDigestVersion(instance *model.SystemInstance) int {
 	if instance == nil {
 		return 0
 	}
 	var info SystemInstanceInfo
-	if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.EgressDigestVersion < 0 || info.EgressDigestVersion > NodeEgressDigestVersion {
+	if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.EgressDigestVersion < 0 {
 		return 0
 	}
-	return info.EgressDigestVersion
+	return min(info.EgressDigestVersion, NodeEgressDigestVersion)
 }
 
 // writeNodeEgressRelayStatus answers before the business body is read. The
@@ -1335,6 +1343,7 @@ type nodeEgressDecision struct {
 	revision        int64
 	channelRevision int64
 	digest          string
+	legacyDigest    string
 	allowed         map[string]*model.SystemInstance
 }
 
@@ -1374,8 +1383,10 @@ func nodeEgressLegacyDecisionDigest(snapshot *model.EgressRuntimeSnapshot, decis
 // what allows a forwarding request to survive an unrelated channel write.
 //
 // Only configurable state that changes the outcome is hashed: identity, kind,
-// source key, enabled state, membership and the channel's own forwarding rows.
-// Labels, descriptions and row timestamps are display data and stay out.
+// source key, enabled state, membership, the channel's own status and its own
+// forwarding rows. Labels, descriptions and row timestamps are display data and
+// stay out. The status is part of it so a receiver whose row still says
+// "disabled" reports the channel as propagating instead of refusing it.
 func nodeEgressDecisionDigest(snapshot *model.EgressRuntimeSnapshot, decision *nodeEgressDecision) (string, error) {
 	if snapshot == nil || decision == nil || decision.channel == nil {
 		return "", ErrNodeEgressUnavailable
@@ -1389,6 +1400,7 @@ func nodeEgressDecisionDigest(snapshot *model.EgressRuntimeSnapshot, decision *n
 		Mode           string
 		ChannelID      int
 		ChannelType    int
+		ChannelStatus  int
 		BaseURL        *string
 		Setting        *string
 		OtherSettings  string
@@ -1396,7 +1408,7 @@ func nodeEgressDecisionDigest(snapshot *model.EgressRuntimeSnapshot, decision *n
 		Endpoints      []nodeEgressDigestEndpoint
 		Groups         []nodeEgressDigestGroup
 		Members        []nodeEgressDigestMember
-	}{NodeEgressDigestVersion, decision.settings.EgressNodeMode, decision.channel.Id, decision.channel.Type, decision.channel.BaseURL, decision.channel.Setting,
+	}{NodeEgressDigestVersion, decision.settings.EgressNodeMode, decision.channel.Id, decision.channel.Type, decision.channel.Status, decision.channel.BaseURL, decision.channel.Setting,
 		decision.channel.OtherSettings, decision.channel.HeaderOverride, referenced.endpoints, referenced.groups, referenced.members})
 	if err != nil {
 		return "", ErrNodeEgressUnavailable
@@ -1484,13 +1496,29 @@ func nodeEgressReferencedPolicy(snapshot *model.EgressRuntimeSnapshot, settings 
 	return result, nil
 }
 
+// nodeEgressSnapshotDigest recomputes the scoped digest for one channel exactly
+// as the receiver's own snapshot describes it. It answers "do both ends read the
+// same configuration", never "may this target serve the request", and it does
+// not require the reference rows to resolve, so a receiver whose own rows are
+// still catching up reports that instead of a permanent refusal.
+func nodeEgressSnapshotDigest(snapshot *model.EgressRuntimeSnapshot, channel *model.Channel) (string, error) {
+	if snapshot == nil || channel == nil || channel.Setting == nil {
+		return "", ErrNodeEgressUnavailable
+	}
+	var settings dto.ChannelSettings
+	if common.UnmarshalJsonStr(*channel.Setting, &settings) != nil || settings.NormalizeEgressNodePolicy() != nil {
+		return "", ErrNodeEgressUnavailable
+	}
+	return nodeEgressDecisionDigest(snapshot, &nodeEgressDecision{channel: channel, settings: settings})
+}
+
 // nodeEgressPolicyVerdict decides whether a receiver may forward one request.
 // The digest is recomputed from the receiver's own snapshot, so no global
 // revision equality is needed: an unrelated write leaves this channel's digest
-// unchanged, while a change to the channel or the endpoints it references makes
-// it differ and the receiver reports that it is still syncing. The target's own
-// enablement is checked here too, against the receiver's snapshot; a digest
-// never proves that a target may serve a request.
+// unchanged. A mismatch means this node's rows have not caught up, and the
+// answer is syncing. Only once both ends read the same configuration does the
+// receiver judge its own rules: channel enabled, policy resolvable, target in
+// the allow list its snapshot derives.
 func nodeEgressPolicyVerdict(snapshot *model.EgressRuntimeSnapshot, control *nodeEgressRelayRequest, channelStatus int) nodeEgressPolicyCheck {
 	if snapshot == nil || control == nil || control.ChannelID <= 0 {
 		return nodeEgressPolicyCheck{state: nodeEgressPolicyReject, reason: nodeEgressReasonRejected}
@@ -1505,7 +1533,16 @@ func nodeEgressPolicyVerdict(snapshot *model.EgressRuntimeSnapshot, control *nod
 	}
 	channel := nodeEgressSnapshotChannel(snapshot, control.ChannelID)
 	if channel == nil {
-		return nodeEgressPolicyCheck{state: nodeEgressPolicyReject, reason: nodeEgressReasonRejected}
+		// This node has not read the channel row yet: that is propagation, not
+		// a permanent refusal of a channel that may be perfectly valid.
+		return nodeEgressPolicyCheck{state: nodeEgressPolicySyncing, reason: nodeEgressReasonSyncing}
+	}
+	receiverDigest, err := nodeEgressSnapshotDigest(snapshot, channel)
+	if err != nil {
+		return nodeEgressPolicyCheck{state: nodeEgressPolicySyncing, reason: nodeEgressReasonSyncing}
+	}
+	if !hmac.Equal([]byte(receiverDigest), []byte(control.PolicyDigest)) {
+		return nodeEgressPolicyCheck{state: nodeEgressPolicySyncing, reason: nodeEgressReasonSyncing}
 	}
 	if channelStatus != common.ChannelStatusEnabled && !control.ChannelTest {
 		return nodeEgressPolicyCheck{state: nodeEgressPolicyReject, reason: nodeEgressReasonDisabledChannel}
@@ -1525,13 +1562,6 @@ func nodeEgressPolicyVerdict(snapshot *model.EgressRuntimeSnapshot, control *nod
 	// which is what closes the exclude-mode gap.
 	if decision.allowed[control.Target] == nil {
 		return nodeEgressPolicyCheck{state: nodeEgressPolicyReject, reason: nodeEgressReasonDisabledTarget}
-	}
-	receiverDigest, err := nodeEgressDecisionDigest(snapshot, decision)
-	if err != nil {
-		return nodeEgressPolicyCheck{state: nodeEgressPolicyReject, reason: nodeEgressReasonRejected}
-	}
-	if !hmac.Equal([]byte(receiverDigest), []byte(control.PolicyDigest)) {
-		return nodeEgressPolicyCheck{state: nodeEgressPolicySyncing, reason: nodeEgressReasonSyncing}
 	}
 	return nodeEgressPolicyCheck{state: nodeEgressPolicyAccept, decision: decision}
 }
@@ -1633,6 +1663,11 @@ func resolveNodeEgressPolicyFor(snapshot *model.EgressRuntimeSnapshot, channel *
 		return nil, ErrNodeEgressUnavailable
 	}
 	decision.digest = digest
+	legacy, err := nodeEgressLegacyDecisionDigest(snapshot, decision)
+	if err != nil {
+		return nil, ErrNodeEgressUnavailable
+	}
+	decision.legacyDigest = legacy
 	return decision, nil
 }
 
@@ -1683,18 +1718,6 @@ func nodeEgressInstanceApplied(instance *model.SystemInstance, egressRevision, c
 		hasChannels && channels.AppliedAt > 0 && channels.Revision == channelRevision && channels.Error == "" && len(channels.Errors) == 0
 }
 
-func nodeEgressApplied(instance *model.SystemInstance, revision int64) bool {
-	if instance == nil {
-		return false
-	}
-	var info SystemInstanceInfo
-	if common.UnmarshalJsonStr(instance.Info, &info) != nil {
-		return false
-	}
-	state, exists := info.Sync[model.SyncTopicEgress]
-	return exists && state.AppliedAt > 0 && state.Revision == revision && state.Error == "" && len(state.Errors) == 0
-}
-
 // WithNodeEgressTransport composes only the attempt's shallow client copy.
 // Legacy/direct requests return the original transport with zero extra I/O.
 func WithNodeEgressTransport(ctx context.Context, channelID int, settings dto.ChannelSettings, next http.RoundTripper) (http.RoundTripper, error) {
@@ -1707,14 +1730,52 @@ func WithNodeEgressTransport(ctx context.Context, channelID int, settings dto.Ch
 	if ctx.Value(nodeEgressHopKey{}) != nil || common.IsSiteReview(ctx) {
 		return nil, nodeEgressErrorf(nodeEgressReasonRejected, channelID, "")
 	}
+	// The administrator test mark travels on the attempt context, so a channel
+	// test of a disabled channel resolves here exactly as it does downstream.
+	channelTest := nodeEgressIsChannelTest(ctx)
+	now := common.GetTimestamp()
 	snapshot := nodeEgressRuntimeSnapshot()
 	if !nodeEgressSnapshotIsCurrent(snapshot) {
 		return nil, nodeEgressErrorf(nodeEgressReasonSyncing, channelID, "")
 	}
-	if _, err := resolveNodeEgressPolicy(snapshot, channelID, settings, common.GetTimestamp()); err != nil {
-		return nil, nodeEgressErrorf(nodeEgressReasonRejected, channelID, "")
+	if _, err := resolveNodeEgressPolicyForSnapshot(snapshot, channelID, settings, now, channelTest); err != nil {
+		return nil, nodeEgressErrorf(nodeEgressPolicyFailureReason(snapshot, channelID, settings, now, channelTest), channelID, "")
 	}
 	return &nodeEgressTransport{next: next, channelID: channelID, settings: settings}, nil
+}
+
+// nodeEgressPolicyFailureReason names why a policy could not be resolved for one
+// attempt. A row this node has not read yet is propagation; a read row that is
+// disabled, has no usable credentials, or names only unusable targets is a
+// concrete failure with its own cause.
+func nodeEgressPolicyFailureReason(snapshot *model.EgressRuntimeSnapshot, channelID int, settings dto.ChannelSettings, now int64, allowDisabled bool) string {
+	if snapshot == nil {
+		return nodeEgressReasonSyncing
+	}
+	channel := nodeEgressSnapshotChannel(snapshot, channelID)
+	if channel == nil {
+		return nodeEgressReasonSyncing
+	}
+	var current dto.ChannelSettings
+	if channel.Setting == nil || common.UnmarshalJsonStr(*channel.Setting, &current) != nil ||
+		current.EgressNodeMode != settings.EgressNodeMode || !slices.Equal(current.EgressNodeRefs, settings.EgressNodeRefs) {
+		return nodeEgressReasonSyncing
+	}
+	if channel.Status != common.ChannelStatusEnabled && !allowDisabled {
+		return nodeEgressReasonDisabledChannel
+	}
+	if nodeEgressLiveInstance(common.GetNodeIdentity().Name, now) == nil {
+		return nodeEgressReasonLocal
+	}
+	domainSecret := NodeRelayDomainSecret()
+	domainSecretReady := len(domainSecret) >= 32
+	clear(domainSecret)
+	if (len(nodeEgressSigningKey()) == 0 && !domainSecretReady) || !common.RedisEnabled || common.RDB == nil {
+		return nodeEgressReasonNotConfigured
+	}
+	// Everything else that can fail here is a selected endpoint that is
+	// disabled, not a cluster node, or has no live heartbeat.
+	return nodeEgressReasonOffline
 }
 
 type nodeEgressTransport struct {
@@ -1741,12 +1802,10 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	channelTest := nodeEgressIsChannelTest(req.Context())
 	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, transport.channelID, transport.settings, now, channelTest)
 	if err != nil {
-		// A channel that this node has not applied yet reports syncing, so the
-		// caller retries; a genuinely absent or disabled policy is rejected.
-		if nodeEgressLocalApplied(snapshot.Revision) {
-			return nil, nodeEgressErrorf(nodeEgressReasonDisabledChannel, transport.channelID, "")
-		}
-		return nil, nodeEgressErrorf(nodeEgressReasonSyncing, transport.channelID, "")
+		// A channel this node has not applied yet reports syncing so the caller
+		// retries; a genuinely absent, disabled or unreachable policy names the
+		// real cause instead of one catch-all sentence.
+		return nil, nodeEgressErrorf(nodeEgressPolicyFailureReason(snapshot, transport.channelID, transport.settings, now, channelTest), transport.channelID, "")
 	}
 	sourceName := common.GetNodeIdentity().Name
 	source := nodeEgressLiveInstance(sourceName, now)
@@ -1862,9 +1921,10 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		if target.digestVersion == NodeEgressDigestVersion {
 			control.PolicyDigestVersion, control.PolicyDigest = NodeEgressDigestVersion, decision.digest
 		} else {
-			// A receiver that predates the scoped digest re-encodes the control
-			// and compares it byte for byte, so it only accepts the legacy shape.
-			control.PolicyDigestVersion, control.PolicyDigest = 0, ""
+			// An old receiver re-encodes the control and compares the digest it
+			// recomputes itself, so the legacy shape needs the legacy digest, not
+			// an empty field that can never match.
+			control.PolicyDigestVersion, control.PolicyDigest = 0, decision.legacyDigest
 		}
 		control.Timestamp, control.Nonce = common.GetTimestamp(), rand.Text()
 		control.MAC = control.signatureWithMode(target.domainMode)
@@ -2088,10 +2148,6 @@ type nodeEgressWireBody struct {
 	io.Closer
 }
 
-func sendNodeEgress(original *http.Request, control nodeEgressRelayRequest, settings dto.ChannelSettings) (*http.Response, error) {
-	return sendNodeEgressWithMode(original, control, settings, false)
-}
-
 func sendNodeEgressWithMode(original *http.Request, control nodeEgressRelayRequest, settings dto.ChannelSettings, domainMode bool) (*http.Response, error) {
 	encoded, err := common.Marshal(control)
 	if err != nil || len(encoded) > nodeEgressControlLimit {
@@ -2176,10 +2232,6 @@ func sendNodeEgressWithMode(original *http.Request, control nodeEgressRelayReque
 	response.ProtoMajor, response.ProtoMinor = 1, 1
 	response.Close, response.Uncompressed, response.Trailer, response.TransferEncoding = true, false, nil, nil
 	return response, nil
-}
-
-func nodeEgressInternalRequest(r *http.Request) bool {
-	return nodeEgressInternalRequestForOrigin(r, "")
 }
 
 func nodeEgressInternalRequestForOrigin(r *http.Request, expectedOrigin string) bool {
@@ -2282,16 +2334,20 @@ func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, e
 		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
 		return
 	}
-	// The local side's own applied state is checked only for the legacy
-	// contract; scoped-digest traffic proves consistency through its digest.
+	// Scoped-digest traffic proves the sender's configuration matches this
+	// snapshot, so only legacy traffic needs the exact applied revisions.
+	if control.PolicyDigestVersion == 0 && (!nodeEgressLocalApplied(control.Revision) || !nodeEgressLocalChannelsApplied(control.ChannelRevision)) {
+		writeNodeEgressRelayStatus(w, nodeEgressStatusSyncing)
+		return
+	}
 	channel := nodeEgressSnapshotChannel(snapshot, control.ChannelID)
 	if channel == nil || channel.Setting == nil {
-		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
+		writeNodeEgressRelayStatus(w, nodeEgressStatusSyncing)
 		return
 	}
 	var settings dto.ChannelSettings
 	if common.UnmarshalJsonStr(*channel.Setting, &settings) != nil {
-		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
+		writeNodeEgressRelayStatus(w, nodeEgressStatusSyncing)
 		return
 	}
 	verdict := nodeEgressPolicyVerdict(snapshot, &control, channel.Status)
@@ -2312,9 +2368,9 @@ func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, e
 			writeNodeEgressRelayStatus(w, nodeEgressStatusSyncing)
 			return
 		}
-		legacy, err := resolveNodeEgressPolicyFor(snapshot, channel, settings, now, false)
+		legacy, err := resolveNodeEgressPolicyFor(snapshot, channel, settings, now, control.ChannelTest)
 		if err != nil {
-			writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
+			writeNodeEgressRelayStatus(w, nodeEgressStatusSyncing)
 			return
 		}
 		// The legacy digest covers every row plus both global revisions, so it

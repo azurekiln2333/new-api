@@ -577,8 +577,8 @@ func TestNodeEgressHotfixEndToEndVersions(t *testing.T) {
 		model.BumpSyncTopic(model.SyncTopicChannels)
 		require.NoError(t, PublishNodeEgressRuntimeSnapshot(t.Context()))
 		markEgressTopicsApplied(t)
-		peer := lookupNodeEgressInstance("node-b", common.GetTimestamp())
-		require.NotNil(t, peer)
+		peer, err := lookupNodeEgressInstanceFresh("node-b")
+		require.NoError(t, err)
 		require.Equal(t, NodeEgressDigestVersion, nodeEgressPeerDigestVersion(peer))
 		resp, err := roundTrip(t.Context(), ch.Id, settings)
 		require.NoError(t, err, "unrelated channel revision %d must not fail forwarding", rev)
@@ -588,9 +588,15 @@ func TestNodeEgressHotfixEndToEndVersions(t *testing.T) {
 	}
 	assert.EqualValues(t, 5, upstreamHits.Load())
 
-	// Another channel with no such policy must be refused, not routed anywhere.
-	_, err = roundTrip(t.Context(), ch.Id+1, dto.ChannelSettings{EgressNodeMode: dto.EgressNodeModeInclude, EgressNodeRefs: []string{"member:2"}})
+	// A channel that is absent from this node's snapshot has not propagated yet,
+	// so the transport reports syncing before any request is written and nothing
+	// reaches an upstream.
+	_, err = WithNodeEgressTransport(t.Context(), ch.Id+1, dto.ChannelSettings{EgressNodeMode: dto.EgressNodeModeInclude, EgressNodeRefs: []string{"member:2"}}, firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+		return nil, io.EOF
+	}))
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), nodeEgressReasonSyncing)
+	assert.EqualValues(t, 5, upstreamHits.Load())
 
 	// New receiver, old sender: a frozen old-shaped control with the old digest
 	// must be accepted, and the same control with mismatched revisions must be
@@ -624,6 +630,24 @@ func TestNodeEgressHotfixEndToEndVersions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, legacyEncoded, canonical, "old sender bytes must round-trip through the new receiver")
 	assert.Equal(t, nodeEgressPolicyLegacy, nodeEgressPolicyVerdict(runtime, &decoded, common.ChannelStatusEnabled).state)
+	assert.Equal(t, egressHotfixLegacyDigest(t, runtime, ch.Id, revisions[model.SyncTopicChannels]), decoded.PolicyDigest)
+
+	nodeEgressSnapshotPublication.Store(&nodeEgressPublication{runtime: runtime, channelRevision: revisions[model.SyncTopicChannels]})
+	// A legacy sender only forwards once it has applied the exact revisions it
+	// advertises, and the receiver checks that claim against the heartbeat.
+	require.NoError(t, model.DB.Model(&model.SystemInstance{}).Where("node_name = ?", "node-a").Update("info", string(egressHotfixPeerInfo(t, 0))).Error)
+	nodeSync.mu.Lock()
+	oldStates := nodeSync.states
+	nodeSync.states = map[string]NodeSyncTopicState{
+		model.SyncTopicEgress:   {Revision: runtime.Revision, AppliedAt: common.GetTimestamp()},
+		model.SyncTopicChannels: {Revision: revisions[model.SyncTopicChannels], AppliedAt: common.GetTimestamp()},
+	}
+	nodeSync.mu.Unlock()
+	t.Cleanup(func() {
+		nodeSync.mu.Lock()
+		nodeSync.states = oldStates
+		nodeSync.mu.Unlock()
+	})
 
 	hitsBeforeLegacy := upstreamHits.Load()
 	accepted := postNodeEgressControl(t, legacyEncoded, legacyBody, runtime.NodeDomains["node-b"], runtime.Revision, revisions[model.SyncTopicChannels])
@@ -631,13 +655,15 @@ func TestNodeEgressHotfixEndToEndVersions(t *testing.T) {
 	assert.Equal(t, "ok", accepted.Body.String())
 	assert.EqualValues(t, hitsBeforeLegacy+1, upstreamHits.Load())
 
+	// An old sender that is one revision behind this node is answered as
+	// syncing before its body is read, and the upstream is never reached.
 	stale := legacy
-	stale.ChannelRevision = revisions[model.SyncTopicChannels] + 1
+	stale.ChannelRevision = revisions[model.SyncTopicChannels] - 1
 	stale.Nonce = strings.Repeat("b", 32)
 	stale.MAC = egressHotfixLegacySignature(stale, true)
 	staleEncoded, err := common.Marshal(stale)
 	require.NoError(t, err)
-	syncing := postNodeEgressControl(t, staleEncoded, legacyBody, runtime.NodeDomains["node-b"], runtime.Revision, revisions[model.SyncTopicChannels]+1)
+	syncing := postNodeEgressControl(t, staleEncoded, legacyBody, runtime.NodeDomains["node-b"], runtime.Revision, revisions[model.SyncTopicChannels])
 	assert.Equal(t, http.StatusServiceUnavailable, syncing.Code)
 	assert.Equal(t, nodeEgressStatusSyncing, syncing.Header().Get(nodeEgressStatusHeader))
 	assert.EqualValues(t, hitsBeforeLegacy+1, upstreamHits.Load(), "a syncing answer must not reach the upstream")
