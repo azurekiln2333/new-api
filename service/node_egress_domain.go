@@ -360,7 +360,7 @@ func NodeDomainRelayHandler() http.Handler {
 
 func nodeDomainRelayHandlerForIdentity(overrideNode string, overrideStart int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != NodeEgressInternalPath || (r.URL.RawPath != "" && r.URL.RawPath != NodeEgressInternalPath) {
+		if r.URL.Path != NodeEgressInternalPath && r.URL.Path != NodeEgressArtifactInternalPath {
 			http.NotFound(w, r)
 			return
 		}
@@ -430,13 +430,9 @@ func nodeDomainRelayHandlerForIdentity(overrideNode string, overrideStart int64)
 					http.Error(rw, "node egress unavailable", http.StatusServiceUnavailable)
 					return
 				}
-				if req.URL.Path != NodeEgressInternalPath || (req.URL.RawPath != "" && req.URL.RawPath != NodeEgressInternalPath) {
+				if !nodeEgressInternalRoute(rw, req, localOrigin, true, localNodeName, localStartTime) {
 					http.NotFound(rw, req)
-					return
 				}
-				_ = http.NewResponseController(rw).SetReadDeadline(time.Now().Add(30 * time.Second))
-				defer http.NewResponseController(rw).SetReadDeadline(time.Time{})
-				handleNodeEgressRelayWithIdentity(rw, req, localOrigin, true, localNodeName, localStartTime)
 			}),
 		}
 		defer func() {

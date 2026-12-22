@@ -87,48 +87,7 @@ func nodeEgressRelayTargets(decision *nodeEgressDecision, sourceName string, now
 // advertises. A relay request stays on the old format; other purposes are only
 // sent to a target that can decode the purpose field.
 func nodeEgressRelayTargetsForPurpose(decision *nodeEgressDecision, sourceName string, now int64, purpose ChannelEgressPurpose) []nodeEgressRelayTarget {
-	domainSecret := NodeRelayDomainSecret()
-	domainSecretReady := len(domainSecret) >= 32
-	clear(domainSecret)
-	signingReady := len(nodeEgressSigningKey()) != 0
-	var targets []nodeEgressRelayTarget
-	for name, instance := range decision.allowed {
-		if name == sourceName {
-			continue
-		}
-		// A receiver that cannot read the scoped digest still needs both applied
-		// revisions; a current one validates the channel digest itself.
-		live := nodeEgressLiveInstance(name, now)
-		if live == nil || live.StartedAt != instance.StartedAt {
-			continue
-		}
-		if nodeEgressPeerDigestVersion(live) == 0 && !nodeEgressInstanceApplied(instance, decision.revision, decision.channelRevision) {
-			continue
-		}
-		if domain := NodeRelayDomain(name); domain != "" && domainSecretReady {
-			domainInfo := &SystemInstanceEgressInfo{RelayURL: domain, Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
-			if NodeEgressProbeState(instance, domainInfo, now).Eligible {
-				if channelEgressTargetSupports(instance, purpose) {
-					targets = append(targets, nodeEgressRelayTarget{instance: instance, origin: domain, domainMode: true})
-				}
-				continue
-			}
-		}
-		if !signingReady {
-			continue
-		}
-		var info SystemInstanceInfo
-		if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.Egress == nil || !info.Egress.Ready || info.Egress.ProtocolVersion != NodeEgressProtocolVersion {
-			continue
-		}
-		if !channelEgressTargetSupports(instance, purpose) {
-			continue
-		}
-		origin, err := NodeRelayOrigin(info.Egress.RelayURL)
-		if err == nil && origin == info.Egress.RelayURL && NodeEgressProbeState(instance, info.Egress, now).Eligible {
-			targets = append(targets, nodeEgressRelayTarget{instance: instance, origin: info.Egress.RelayURL, domainMode: false})
-		}
-	}
+	targets, _ := nodeEgressRelayTargetsForPurposeWithSupport(decision, sourceName, now, purpose)
 	return targets
 }
 

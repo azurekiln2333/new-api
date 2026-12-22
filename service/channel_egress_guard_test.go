@@ -39,16 +39,21 @@ var nodeEgressUngovernedClients = map[string]string{
 
 	// The egress machinery itself: these build the transport that carries a
 	// channel request to its bound node, they are not channel requests.
-	"service/node_egress.go|RoundTrip|GetHttpClientWithProxySettings(":                      "egress transport: local-candidate direct dial through the channel proxy",
-	"service/node_egress.go|newNodeEgressClient|&http.Client{":                              "egress transport: mTLS client to a bound egress node",
-	"service/node_egress.go|withNodeEgressRequestTransport|GetHttpClientWithProxySettings(": "egress transport: direct channel keeps its proxy client",
-	"service/node_egress_channel.go|ChannelEgressClient|&http.Client{":                      "egress entry point: wraps the resolved transport",
-	"service/node_egress_channel.go|ChannelEgressClient|GetHttpClientWithProxySettings(":    "egress entry point: an unbound channel keeps its proxy client",
-	"service/node_egress_channel.go|ChannelEgressTransport|GetHttpClientWithProxySettings(": "egress entry point: unbound channel keeps its proxy client",
-	"service/node_egress_channel_ws.go|dialNodeEgressBridge|websocket.Dialer":               "egress WebSocket: dials the bound node, not a channel upstream",
-	"service/node_egress_channel_ws.go|dialNodeEgressUpstreamWebSocket|websocket.Dialer":    "egress WebSocket: the bound node dials the upstream once, at its hop",
-	"service/node_egress_domain.go|newNodeDomainClient|&http.Client{":                       "egress domain tunnel: client to a bound node",
-	"service/node_egress_domain.go|newNodeDomainClient|websocket.Dialer":                    "egress domain tunnel: WebSocket client to a bound node",
+	"service/node_egress.go|RoundTrip|GetHttpClientWithProxySettings(":                                    "egress transport: local-candidate direct dial through the channel proxy",
+	"service/node_egress.go|newNodeEgressClient|&http.Client{":                                            "egress transport: mTLS client to a bound egress node",
+	"service/node_egress.go|withNodeEgressRequestTransport|GetHttpClientWithProxySettings(":               "egress transport: direct channel keeps its proxy client",
+	"service/node_egress.go|nodeEgressFailingClient|&http.Client{":                                        "egress transport: fails closed when the bound channel cannot build an upstream client",
+	"service/node_egress_channel_artifact.go|ChannelEgressArtifactClient|&http.Client{":                   "egress entry point: task-owned artifact client on a bound channel",
+	"service/node_egress_channel_artifact.go|ChannelEgressArtifactClient|GetHttpClientWithProxySettings(": "egress entry point: an unbound channel keeps its proxy client for artifacts",
+	"service/node_egress_channel_testseam.go|SetNodeEgressWSDialForTest|websocket.Dialer":                 "test seam: replaces the bridge dial, never a channel request",
+	"service/node_egress_channel_testseam.go|SetNodeEgressUpstreamWSDialForTest|websocket.Dialer":         "test seam: replaces the bound node's upstream WebSocket dial, never a channel request",
+	"service/node_egress_channel.go|ChannelEgressClient|&http.Client{":                                    "egress entry point: wraps the resolved transport",
+	"service/node_egress_channel.go|ChannelEgressClient|GetHttpClientWithProxySettings(":                  "egress entry point: an unbound channel keeps its proxy client",
+	"service/node_egress_channel.go|ChannelEgressTransport|GetHttpClientWithProxySettings(":               "egress entry point: unbound channel keeps its proxy client",
+	"service/node_egress_channel_ws.go|dialNodeEgressBridge|websocket.Dialer":                             "egress WebSocket: dials the bound node, not a channel upstream",
+	"service/node_egress_channel_ws.go|dialNodeEgressUpstreamWebSocket|websocket.Dialer":                  "egress WebSocket: the bound node dials the upstream once, at its hop",
+	"service/node_egress_domain.go|newNodeDomainClient|&http.Client{":                                     "egress domain tunnel: client to a bound node",
+	"service/node_egress_domain.go|newNodeDomainClient|websocket.Dialer":                                  "egress domain tunnel: WebSocket client to a bound node",
 
 	// Relay main path: the client is created here and wrapped with the channel
 	// egress transport below, so the call site itself is the wrapper.

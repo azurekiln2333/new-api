@@ -325,11 +325,14 @@ func ChannelEgressAllowedDestination(decision *nodeEgressDecision, purpose Chann
 	if nodeEgressUnsafePath(target) {
 		return false
 	}
-	hostname := strings.ToLower(target.Hostname())
-	if slices.Contains(channelEgressChannelHosts(decision), hostname) {
+	hostKey := hostPortKey(target)
+	if slices.Contains(channelEgressChannelHosts(decision), hostKey) {
 		return true
 	}
-	return slices.Contains(channelEgressOfficialHosts(decision.channel.Type, purpose), hostname)
+	if purpose == ChannelEgressRelayRequest && channelEgressAllowsAWSBedrock(decision, target) {
+		return true
+	}
+	return slices.Contains(channelEgressOfficialHosts(decision.channel.Type, purpose), hostKey)
 }
 
 // nodeEgressUnsafePath rejects traversal and escaping forms so a permitted host
@@ -366,7 +369,8 @@ func channelEgressAllowedMethods(purpose ChannelEgressPurpose) []string {
 	return []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions}
 }
 
-// channelEgressChannelHosts is every host the channel itself declares.
+// nodeEgressChannelHosts is every host the channel itself declares, keyed by
+// host:port so a port other than the base URL's is never accepted.
 func channelEgressChannelHosts(decision *nodeEgressDecision) []string {
 	hosts := make([]string, 0, len(decision.settings.BaseURLs)+2)
 	add := func(raw string) {
@@ -374,7 +378,7 @@ func channelEgressChannelHosts(decision *nodeEgressDecision) []string {
 		if err != nil || parsed.Hostname() == "" {
 			return
 		}
-		host := strings.ToLower(parsed.Hostname())
+		host := hostPortKey(parsed)
 		if !slices.Contains(hosts, host) {
 			hosts = append(hosts, host)
 		}
@@ -389,28 +393,73 @@ func channelEgressChannelHosts(decision *nodeEgressDecision) []string {
 	return hosts
 }
 
+// hostPortKey is the allowlist comparison key: the lower-cased host with its
+// effective port, so https://api.openai.com:8443 never matches the default.
+func hostPortKey(parsed *url.URL) string {
+	port := parsed.Port()
+	if port == "" {
+		if parsed.Scheme == "http" {
+			port = "80"
+		} else {
+			port = "443"
+		}
+	}
+	return strings.ToLower(parsed.Hostname()) + ":" + port
+}
+
 // channelEgressOfficialHosts is the fixed allowlist of a provider's own
-// auxiliary endpoints. It never includes a host the sending node chose.
+// auxiliary endpoints, as host:port keys. It never includes a host the sending
+// node chose.
 func channelEgressOfficialHosts(channelType int, purpose ChannelEgressPurpose) []string {
+	hosts := func(values ...string) []string {
+		keys := make([]string, 0, len(values))
+		for _, value := range values {
+			keys = append(keys, value+":443")
+		}
+		return keys
+	}
 	switch purpose {
 	case ChannelEgressCredential:
 		switch channelType {
 		case constant.ChannelTypeVertexAi:
-			return []string{"oauth2.googleapis.com", "www.googleapis.com"}
+			return hosts("oauth2.googleapis.com", "www.googleapis.com")
 		case constant.ChannelTypeBaidu:
-			return []string{"aip.baidubce.com"}
+			return hosts("aip.baidubce.com")
 		case constant.ChannelTypeCodex:
-			return []string{"auth.openai.com"}
+			return hosts("auth.openai.com")
 		}
 	case ChannelEgressUsage:
-		switch channelType {
-		case constant.ChannelTypeCodex:
-			return []string{"chatgpt.com", "chat.openai.com"}
+		if channelType == constant.ChannelTypeCodex {
+			return hosts("chatgpt.com", "chat.openai.com")
 		}
 	case ChannelEgressUpdateCheck:
 		if channelType == constant.ChannelTypeCodex {
-			return []string{"api.github.com"}
+			return hosts("api.github.com")
 		}
 	}
 	return nil
+}
+
+// channelEgressAllowsAWSBedrock reports whether target is the Bedrock runtime
+// host of the exact region named by the channel's own credential. The region is
+// never taken from the request, so this is not a wildcard.
+func channelEgressAllowsAWSBedrock(decision *nodeEgressDecision, target *url.URL) bool {
+	if decision == nil || decision.channel == nil || decision.channel.Type != constant.ChannelTypeAws || decision.channel.Key == "" {
+		return false
+	}
+	if target.Port() != "" {
+		return false
+	}
+	parts := strings.Split(decision.channel.Key, "|")
+	region := ""
+	switch len(parts) {
+	case 2:
+		region = strings.TrimSpace(parts[1])
+	case 3:
+		region = strings.TrimSpace(parts[2])
+	}
+	if region == "" || strings.ContainsAny(region, "./\\:") {
+		return false
+	}
+	return strings.EqualFold(target.Hostname(), "bedrock-runtime."+region+".amazonaws.com")
 }

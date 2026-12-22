@@ -822,7 +822,7 @@ func refreshNodeEgressProbeTargetsWithLimits(ctx context.Context, targets []node
 func NodeEgressHTTPHandler(next http.Handler) http.Handler {
 	domainHandler := NodeDomainRelayHandler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == NodeEgressInternalPath {
+		if r.URL.Path == NodeEgressInternalPath || r.URL.Path == NodeEgressArtifactInternalPath {
 			domainHandler.ServeHTTP(w, r)
 			return
 		}
@@ -832,18 +832,36 @@ func NodeEgressHTTPHandler(next http.Handler) http.Handler {
 
 func NodeEgressRelayHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != NodeEgressInternalPath {
+		if !nodeEgressInternalRoute(w, r, "", false, common.GetNodeIdentity().Name, common.StartTime) {
 			http.NotFound(w, r)
-			return
 		}
+	})
+}
+
+// nodeEgressInternalRoute serves one internal forwarding path. It returns false
+// when the request is not an internal forwarding request at all.
+func nodeEgressInternalRoute(w http.ResponseWriter, r *http.Request, expectedOrigin string, domainMode bool, localNodeName string, localStartTime int64) bool {
+	switch r.URL.Path {
+	case NodeEgressInternalPath:
 		if r.URL.RawPath != "" && r.URL.RawPath != NodeEgressInternalPath {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
-			return
+			return true
 		}
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
 		defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-		HandleNodeEgressRelay(w, r)
-	})
+		handleNodeEgressRelayWithIdentity(w, r, expectedOrigin, domainMode, localNodeName, localStartTime)
+		return true
+	case NodeEgressArtifactInternalPath:
+		if r.URL.RawPath != "" && r.URL.RawPath != NodeEgressArtifactInternalPath {
+			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
+			return true
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
+		defer http.NewResponseController(w).SetReadDeadline(time.Time{})
+		HandleNodeEgressArtifactRelay(w, r, expectedOrigin, domainMode, localNodeName, localStartTime)
+		return true
+	}
+	return false
 }
 
 type nodeEgressProbeKey struct {
@@ -2668,7 +2686,7 @@ func channelEgressPurposeNeedsWire(purpose ChannelEgressPurpose, channelType int
 // SDKs, absolute-path overrides, proxy-side DNS and internal upstreams are not
 // inferred from the signed URL; unsupported paths fail before either dial.
 func nodeEgressUpstreamURL(decision *nodeEgressDecision, method, raw, host string) (*url.URL, error) {
-	if decision == nil || !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions}, method) || decision.settings.Proxy != "" || len(raw) > 8192 || strings.ContainsAny(raw, "\\#") || strings.ContainsFunc(raw, unicode.IsControl) ||
+	if decision == nil || !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions}, method) || len(raw) > 8192 || strings.ContainsAny(raw, "\\#") || strings.ContainsFunc(raw, unicode.IsControl) ||
 		(decision.channel.Type != constant.ChannelTypeOpenAI && decision.channel.Type != constant.ChannelTypeAnthropic) {
 		return nil, ErrNodeEgressUnavailable
 	}
@@ -2737,7 +2755,36 @@ func nodeEgressUpstreamURL(decision *nodeEgressDecision, method, raw, host strin
 	return nil, ErrNodeEgressUnavailable
 }
 
+// nodeEgressFailingClient is the client a bound channel gets when its own
+// snapshot cannot build a usable upstream client. It fails instead of dialing.
+func nodeEgressFailingClient() *http.Client {
+	return &http.Client{Transport: failingRoundTripper{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+type failingRoundTripper struct{}
+
+func (failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, ErrNodeEgressUnavailable
+}
+
 func newNodeEgressUpstreamClient(settings dto.ChannelSettings, target *url.URL) *http.Client {
+	// The channel proxy is part of the receiver's own channel snapshot, so using
+	// it here cannot widen what the sender chose. It is the same proxy client the
+	// channel would use without a bound node; the direct case keeps the dial-time
+	// address pin below.
+	if strings.TrimSpace(settings.Proxy) != "" {
+		proxyURL, _, proxyErr := common.ParseProxyURLRuntime(strings.TrimSpace(settings.Proxy))
+		if proxyErr != nil || proxyURL == nil {
+			return nodeEgressFailingClient()
+		}
+		policy := NormalizeHTTPTransportPolicy(settings)
+		policy.UpstreamFirstByteTimeoutSeconds = EffectiveUpstreamFirstByteTimeoutSeconds(settings)
+		client, err := newHTTPClientFromPolicy(policy, proxyURL, nil)
+		if err != nil {
+			return nodeEgressFailingClient()
+		}
+		return client
+	}
 	transport := &http.Transport{Proxy: nil, DisableCompression: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: time.Duration(max(0, min(common.RelayResponseHeaderTimeout, maxTimeoutSeconds))) * time.Second,
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: target.Hostname()},
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
