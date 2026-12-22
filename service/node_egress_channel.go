@@ -135,55 +135,6 @@ func channelEgressTargetSupports(instance *model.SystemInstance, purpose Channel
 	return ChannelEgressSupportedBy(instance, purpose)
 }
 
-// runChannelEgress performs one channel outbound request with the channel's
-// egress policy. The client is built only after the receiver is known to
-// advertise the purpose, so a node running an older protocol never receives a
-// control containing a new purpose field.
-func runChannelEgress(ctx context.Context, request ChannelEgressRequest, do func(*http.Client) (*http.Response, error)) (*http.Response, error) {
-	if request.Purpose == "" || !request.Purpose.valid() {
-		return nil, channelEgressReasonError(channelEgressReasonInvalidPurpose)
-	}
-	if err := request.Settings.NormalizeEgressNodePolicy(); err != nil {
-		return nil, channelEgressReasonError(channelEgressReasonInvalidPolicy)
-	}
-	if request.bound() {
-		if request.ChannelID <= 0 {
-			return nil, channelEgressReasonError(channelEgressReasonDraftChannel)
-		}
-		if request.Purpose != ChannelEgressRelayRequest {
-			decision, _, local, err := nodeEgressChannelDecision(request)
-			if err != nil {
-				return nil, err
-			}
-			if !local {
-				snapshot := nodeEgressRuntimeSnapshot()
-				if !nodeEgressSnapshotIsCurrent(snapshot) {
-					return nil, channelEgressReasonError(channelEgressReasonSyncing)
-				}
-				targets := nodeEgressRelayTargets(decision, common.GetNodeIdentity().Name, common.GetTimestamp())
-				if len(targets) == 0 {
-					return nil, channelEgressReasonError(channelEgressReasonNodeOffline)
-				}
-				supported := false
-				for _, target := range targets {
-					if channelEgressTargetSupports(target.instance, request.Purpose) {
-						supported = true
-						break
-					}
-				}
-				if !supported {
-					return nil, channelEgressTooOldError()
-				}
-			}
-		}
-	}
-	client, err := ChannelEgressClient(ctx, request)
-	if err != nil {
-		return nil, err
-	}
-	return do(client)
-}
-
 // ChannelEgressTransport wraps next with the channel's egress policy. A direct
 // channel returns next unchanged, or the channel's proxy client when next is nil.
 func ChannelEgressTransport(ctx context.Context, request ChannelEgressRequest, next http.RoundTripper) (http.RoundTripper, error) {

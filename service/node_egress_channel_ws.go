@@ -121,8 +121,11 @@ func nodeEgressRelayTargetsForPurpose(decision *nodeEgressDecision, sourceName s
 		if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.Egress == nil || !info.Egress.Ready || info.Egress.ProtocolVersion != NodeEgressProtocolVersion {
 			continue
 		}
+		if !channelEgressTargetSupports(instance, purpose) {
+			continue
+		}
 		origin, err := NodeRelayOrigin(info.Egress.RelayURL)
-		if err == nil && origin == info.Egress.RelayURL && NodeEgressProbeState(instance, info.Egress, now).Eligible && channelEgressTargetSupports(instance, purpose) {
+		if err == nil && origin == info.Egress.RelayURL && NodeEgressProbeState(instance, info.Egress, now).Eligible {
 			targets = append(targets, nodeEgressRelayTarget{instance: instance, origin: info.Egress.RelayURL, domainMode: false})
 		}
 	}
@@ -345,7 +348,8 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 		var decision *nodeEgressDecision
 		// The scoped digest is computed from the receiver's own rows, so an
 		// unrelated write on either side cannot break a live WebSocket bridge.
-		// Version 0 preserves the old exact-revision contract for an old sender.
+		// Version 0 is a sender that predates the field: it still sends the scoped
+		// digest and keeps the old exact-revision contract.
 		sourceApplied := nodeEgressInstanceApplied(source, control.Revision, control.ChannelRevision)
 		targetApplied := nodeEgressInstanceApplied(target, control.Revision, control.ChannelRevision)
 		if !nodeEgressLocalApplied(control.Revision) || !nodeEgressLocalChannelsApplied(control.ChannelRevision) ||
@@ -354,15 +358,7 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 			return
 		}
 		decision, err = resolveNodeEgressPolicyForSnapshot(snapshot, control.ChannelID, settings, now, false)
-		if err != nil {
-			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		decisionDigest := decision.digest
-		if control.PolicyDigestVersion == 0 {
-			decisionDigest, err = nodeEgressLegacyDecisionDigest(snapshot, decision)
-		}
-		if err != nil || decisionDigest != control.PolicyDigest {
+		if err != nil || decision.digest != control.PolicyDigest {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return
 		}
