@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
+	"github.com/QuantumNous/new-api/common"
 	lmfpd "github.com/Ikaleio/lm-detector/sdk/go"
 )
 
@@ -49,12 +51,130 @@ var vendoredBank embed.FS
 // bank.
 var ErrDataNotConfigured = errors.New("fingerprint reference data is not available")
 
+// Data schemas supported by the pinned SDK. A published bundle declaring any
+// other schema is refused before a byte is downloaded.
+const (
+	dataSchema     = "lmfpd-data-v1"
+	detectorSchema = "shared-detector-v2"
+)
+
+// detectorPartName accepts only a flat file name inside the bundle's chunks
+// directory; a part name can never escape it.
+var detectorPartName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
+// BundleModel is one reference model published in bundle.json.
+type BundleModel struct {
+	ID            string  `json:"id"`
+	DisplayName   string  `json:"display_name"`
+	Family        string  `json:"family"`
+	FamilyName    string  `json:"family_name"`
+	ResponseCount float64 `json:"response_count"`
+}
+
+// BundleFile describes the detector payload: its zstd-compressed parts in
+// fetch order, the compressed size, and the SHA-256 of the decompressed
+// detector. The published byte figure covers the compressed parts only, so
+// only the digest identifies the decompressed detector.
+type BundleFile struct {
+	Parts  []string `json:"parts"`
+	Bytes  int64    `json:"bytes"`
+	SHA256 string   `json:"sha256"`
+}
+
+// Bundle is the published bundle.json.
+type Bundle struct {
+	Schema         string                `json:"schema"`
+	DetectorSchema string                `json:"detector_schema"`
+	BuiltAt        string                `json:"built_at"`
+	Models         []BundleModel         `json:"models"`
+	Files          map[string]BundleFile `json:"files"`
+}
+
+// ParseBundle validates the published bundle layout and returns its identity.
+func ParseBundle(raw []byte) (*Bundle, error) {
+	var bundle Bundle
+	if err := common.Unmarshal(raw, &bundle); err != nil {
+		return nil, fmt.Errorf("bundle.json is not valid JSON: %w", err)
+	}
+	if bundle.Schema != dataSchema || bundle.DetectorSchema != detectorSchema {
+		return nil, fmt.Errorf("unsupported data schema %q/%q", bundle.Schema, bundle.DetectorSchema)
+	}
+	if strings.TrimSpace(bundle.BuiltAt) == "" {
+		return nil, errors.New("bundle.json has no build time")
+	}
+	file, ok := bundle.Files[detectorFile]
+	if !ok {
+		return nil, fmt.Errorf("bundle.json does not list %s", detectorFile)
+	}
+	if len(file.Parts) == 0 || len(file.Parts) > 64 {
+		return nil, fmt.Errorf("bundle.json lists %d detector parts", len(file.Parts))
+	}
+	for _, part := range file.Parts {
+		if !validDetectorPartName(part) {
+			return nil, fmt.Errorf("bundle.json lists an invalid detector part name %q", part)
+		}
+	}
+	if file.Bytes <= 0 {
+		return nil, errors.New("bundle.json has no detector size")
+	}
+	if !isSHA256Hex(file.SHA256) {
+		return nil, errors.New("bundle.json has no valid detector checksum")
+	}
+	return &bundle, nil
+}
+
+// Detector returns the detector file description of a parsed bundle.
+func (b *Bundle) Detector() BundleFile {
+	return b.Files[detectorFile]
+}
+
+func validDetectorPartName(name string) bool {
+	return detectorPartName.MatchString(name) && !strings.Contains(name, "..") && !strings.HasPrefix(name, ".")
+}
+
+func isSHA256Hex(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, c := range value {
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// LoadBank verifies one published bundle and detector pair and returns a ready
+// detector. Both files are re-materialized through the same content-addressed
+// cache as the embedded bank, so the SDK only ever reads verified bytes.
+func LoadBank(ctx context.Context, bundleJSON, detector []byte) (*Detector, error) {
+	if _, err := ParseBundle(bundleJSON); err != nil {
+		return nil, err
+	}
+	if len(detector) == 0 {
+		return nil, errors.New("the detector payload is empty")
+	}
+	detectorSum := sha256Hex(detector)
+	dir, err := materialize(bundleJSON, detector, detectorSum)
+	if err != nil {
+		return nil, err
+	}
+	return open(ctx, dir, sha256Hex(bundleJSON), detectorSum, "official")
+}
+
 // Detector is a loaded reference bank plus the verified identity of the files
 // that produced it.
 type Detector struct {
 	detector       *lmfpd.Detector
 	bankSHA256     string
 	detectorSHA256 string
+	source         string
+	// builtAt and modelIDs come from the verified bundle.json, so a displayed
+	// identity never depends on re-parsing published data later.
+	builtAt  string
+	modelIDs []string
 }
 
 // Options selects the reference data. The zero value uses the vendored bank.
@@ -93,7 +213,7 @@ func Load(ctx context.Context, options Options) (*Detector, error) {
 	if detectorSum != detectorPin {
 		return nil, fmt.Errorf("fingerprint detector checksum %s does not match the pinned %s", detectorSum, detectorPin)
 	}
-	return open(ctx, dir, bankSum, detectorSum)
+	return open(ctx, dir, bankSum, detectorSum, "directory")
 }
 
 // loadVendored verifies the embedded bank and reads it through the SDK. The SDK
@@ -121,7 +241,7 @@ func loadVendored(ctx context.Context) (*Detector, error) {
 	if err != nil {
 		return nil, err
 	}
-	return open(ctx, dir, bankSum, detectorSum)
+	return open(ctx, dir, bankSum, detectorSum, "builtin")
 }
 
 var materializeMu sync.Mutex
@@ -201,18 +321,33 @@ func writeAtomic(path string, content []byte) error {
 	return nil
 }
 
-func open(ctx context.Context, dir, bankSum, detectorSum string) (*Detector, error) {
+func open(ctx context.Context, dir, bankSum, detectorSum, source string) (*Detector, error) {
 	loaded, err := lmfpd.Load(ctx, lmfpd.LoadOptions{Sources: []string{dir}})
 	if err != nil {
 		return nil, err
 	}
-	return &Detector{detector: loaded, bankSHA256: bankSum, detectorSHA256: detectorSum}, nil
+	detector := &Detector{detector: loaded, bankSHA256: bankSum, detectorSHA256: detectorSum, source: source}
+	// The bundle identity is best effort: a bank without the published file
+	// section still scores, it just reports no model list.
+	if bankJSON, err := os.ReadFile(filepath.Join(dir, bankFile)); err == nil {
+		if bundle, err := ParseBundle(bankJSON); err == nil {
+			detector.builtAt = bundle.BuiltAt
+			detector.modelIDs = make([]string, len(bundle.Models))
+			for i, model := range bundle.Models {
+				detector.modelIDs[i] = model.ID
+			}
+		}
+	}
+	return detector, nil
 }
 
 // Version reports the reference bank build the detector was trained against.
 func (d *Detector) Version() string {
 	if d == nil || d.detector == nil {
 		return ""
+	}
+	if d.builtAt != "" {
+		return d.builtAt
 	}
 	return d.detector.BuiltAt()
 }
@@ -224,6 +359,29 @@ func (d *Detector) Checksums() (bank, detector string) {
 		return "", ""
 	}
 	return d.bankSHA256, d.detectorSHA256
+}
+
+// Source reports which reference the detector was loaded from.
+// "builtin" is the bank embedded in the binary, "official" a verified published
+// bundle, and "directory" the operator's FINGERPRINT_DATA_DIR files.
+func (d *Detector) Source() string {
+	if d == nil {
+		return ""
+	}
+	return d.source
+}
+
+// ModelIDs lists the reference models in bundle order.
+func (d *Detector) ModelIDs() []string {
+	if d == nil {
+		return nil
+	}
+	return append([]string(nil), d.modelIDs...)
+}
+
+// ModelCount reports how many reference models the detector ranks against.
+func (d *Detector) ModelCount() int {
+	return len(d.ModelIDs())
 }
 
 // Challenge is one prompt asking the model for a run of random integers.

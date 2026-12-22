@@ -68,8 +68,8 @@ func TestBundleInfoParsesPublishedLayout(t *testing.T) {
 	assert.Equal(t, "2026-11-19T05:26:09.347356+00:00", info.BuiltAt)
 	assert.Len(t, info.Models, 75)
 	assert.Equal(t, "claude-haiku-4.5", info.Models[0].ID)
-	assert.NotEmpty(t, info.Detector.SHA256)
-	assert.NotEmpty(t, info.Detector.Parts)
+	assert.NotEmpty(t, info.Detector().SHA256)
+	assert.NotEmpty(t, info.Detector().Parts)
 }
 
 func TestParseBundleRejectsUnsupportedSchema(t *testing.T) {
