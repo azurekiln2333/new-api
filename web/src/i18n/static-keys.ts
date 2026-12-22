@@ -145,6 +145,14 @@ export const STATIC_I18N_KEYS = [
   'Channel type does not match the status endpoint',
   'SGLang channel base URL cannot be empty',
   'No enabled channel key',
+  // Manual channel-test key-failure reasons are looked up by server code.
+  'The channel has no keys',
+  'These keys do not allow model "{{model}}"',
+  'Disabled by an administrator',
+  'Bound to another user',
+  'Budget exhausted',
+  'Budget status read failed',
+  'Invalid model mapping',
   'Invalid channel header override',
   'Invalid channel proxy',
   // Fixed allocation/budget errors and labels passed to t() dynamically.
