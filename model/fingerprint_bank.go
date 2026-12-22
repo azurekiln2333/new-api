@@ -241,7 +241,7 @@ func fingerprintBankDetector(ctx context.Context, bank *FingerprintBank) ([]byte
 // apply the fingerprint sync topic before its options topic has reloaded.
 func ActiveFingerprintBankSelection(ctx context.Context) (int64, error) {
 	var option Option
-	err := DB.WithContext(ctx).Where("key = ?", FingerprintBankActiveOptionKey).Take(&option).Error
+	err := DB.WithContext(ctx).Where(&Option{Key: FingerprintBankActiveOptionKey}).Take(&option).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return 0, nil
 	}

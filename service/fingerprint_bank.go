@@ -109,24 +109,29 @@ func fingerprintBankDirectoryOverride() bool {
 }
 
 // loadFingerprintBankDetector resolves the reference bank in priority order:
-// the operator directory, the active stored bank, then the built-in bank. Any
-// failure falls back to the built-in bank and records the reason.
+// the operator directory, the active stored bank, then the built-in bank. A
+// selection that cannot be resolved falls back to the built-in bank and records
+// the reason, but a failed selection read keeps the detector already loaded: a
+// transient database error must not change what scoring compares against.
 func loadFingerprintBankDetector(ctx context.Context) (*lmfp.Detector, FingerprintBankStatus) {
 	selection, selectErr := fingerprintBankSelection(ctx)
 	fingerprintBankState.mu.Lock()
 	defer fingerprintBankState.mu.Unlock()
 	if selectErr != nil {
-		fingerprintBankState.detector = nil
-		fingerprintBankState.loadedSelection = ""
-		fingerprintBankState.status = builtinFingerprintBankStatus()
 		fingerprintBankState.lastError = selectErr.Error()
+		if fingerprintBankState.loadedSelection == "" {
+			// Nothing has ever loaded, so the built-in bank is the only option.
+			fingerprintBankState.detector = nil
+			fingerprintBankState.status = builtinFingerprintBankStatus()
+		}
 		status := fingerprintBankState.status
 		status.LastError = fingerprintBankState.lastError
-		return nil, status
+		return fingerprintBankState.detector, status
 	}
 	if fingerprintBankState.detector != nil && fingerprintBankState.loadedSelection == selection {
+		fingerprintBankState.lastError = ""
 		status := fingerprintBankState.status
-		status.LastError = fingerprintBankState.lastError
+		status.LastError = ""
 		return fingerprintBankState.detector, status
 	}
 	if selection == "" {
