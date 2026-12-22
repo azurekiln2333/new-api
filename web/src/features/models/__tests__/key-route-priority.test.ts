@@ -96,6 +96,13 @@ function renderedOrder(
 }
 
 /** Asserts the plan puts the Key in exactly the requested slot. */
+/** Asserts the plan puts the Key in exactly the requested slot. */
+function byEntry(changes: KeyRoutePriorityChange[]): Record<string, number> {
+  return Object.fromEntries(
+    changes.map((change) => [change.entryId, change.priority])
+  )
+}
+
 function expectLands(
   items: ModelKeyRouteItem[],
   movingId: string,
@@ -142,10 +149,9 @@ describe('planKeyRoutePriorityChanges', () => {
 
   test('a full-zero interior drop splits the tier instead of staying at zero', () => {
     const items = [key('1', 0), key('2', 0), key('3', 0)]
-    expect(planKeyRoutePriorityChanges(items, '1', '2', 'after')).toEqual([
-      { entryId: '2', priority: 2 },
-      { entryId: '1', priority: 1 },
-    ])
+    expect(
+      byEntry(planKeyRoutePriorityChanges(items, '1', '2', 'after'))
+    ).toEqual({ '1': 1, '2': 2 })
     expectLands(items, '1', '2', 'after')
     expectLands(items, '3', '2', 'before')
   })
@@ -154,35 +160,25 @@ describe('planKeyRoutePriorityChanges', () => {
     // Keys 1..4 share tier 0; moving 2 after 3 keeps [1,3] above it, 2 in the
     // middle and [4] below it. The tier above stays untouched.
     const items = [key('1', 0), key('2', 0), key('3', 0), key('4', 0)]
-    expect(planKeyRoutePriorityChanges(items, '2', '3', 'after')).toEqual([
-      { entryId: '1', priority: 2 },
-      { entryId: '3', priority: 2 },
-      { entryId: '2', priority: 1 },
-    ])
+    expect(
+      byEntry(planKeyRoutePriorityChanges(items, '2', '3', 'after'))
+    ).toEqual({ '1': 2, '2': 1, '3': 2 })
     expectLands(items, '2', '3', 'after')
     const tiered = [key('1', 10), key('2', 0), key('3', 0), key('4', 0)]
-    expect(planKeyRoutePriorityChanges(tiered, '2', '3', 'after')).toEqual([
-      { entryId: '3', priority: 2 },
-      { entryId: '2', priority: 1 },
-    ])
+    expect(
+      byEntry(planKeyRoutePriorityChanges(tiered, '2', '3', 'after'))
+    ).toEqual({ '2': 1, '3': 2 })
     expectLands(tiered, '2', '3', 'after')
     expectLands(tiered, '4', '2', 'before')
-    expect(
-      planKeyRoutePriorityChanges(tiered, '2', '3', 'after').find(
-        (change) => change.entryId === '1'
-      )
-    ).toBeUndefined()
   })
 
   test('an interior drop shifts the tiers above before splitting the target tier', () => {
     // The tier above (2) is too close to leave room for the split, so it moves
     // up by the smallest amount that opens the gap, then tier 0 splits.
     const items = [key('1', 2), key('2', 0), key('3', 0), key('4', 0)]
-    expect(planKeyRoutePriorityChanges(items, '2', '3', 'after')).toEqual([
-      { entryId: '1', priority: 3 },
-      { entryId: '3', priority: 2 },
-      { entryId: '2', priority: 1 },
-    ])
+    expect(
+      byEntry(planKeyRoutePriorityChanges(items, '2', '3', 'after'))
+    ).toEqual({ '1': 3, '2': 1, '3': 2 })
     expectLands(items, '2', '3', 'after')
   })
 
@@ -196,12 +192,7 @@ describe('planKeyRoutePriorityChanges', () => {
     ]
     const changes = planKeyRoutePriorityChanges(items, '2', '3', 'after')
     expect(changes.every((change) => change.priority <= top)).toBe(true)
-    expect(changes).toEqual([
-      { entryId: '1', priority: 4 },
-      { entryId: '2', priority: 3 },
-      { entryId: '4', priority: 1 },
-      { entryId: '3', priority: 2 },
-    ])
+    expect(byEntry(changes)).toEqual({ '1': 4, '2': 2, '3': 3, '4': 1 })
     expectLands(items, '2', '3', 'after')
   })
 
@@ -225,8 +216,11 @@ describe('planKeyRoutePriorityChanges', () => {
           )
           expectLands(items, movingId, targetId, position)
           const order = savedOrder(items, movingId, targetId, position)
-          const index = order.indexOf(movingId)
-          if (index === 0 || index === order.length - 1) continue
+          // A drop that keeps the Key exactly where it was writes nothing.
+          if (order.every((id, index) => id === items[index]?.entry_id)) {
+            expect(changes).toEqual([])
+            continue
+          }
           const moved = applied(items, changes)
           expect(
             moved.find((item) => item.entry_id === movingId)
