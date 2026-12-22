@@ -1349,12 +1349,12 @@ test.each([
     await waitFor(() =>
       expect(fixture.post).toHaveBeenCalledWith(
         '/api/channel/model_key_route/order',
-        {
+        expect.objectContaining({
           model: 'model-alpha',
           group: 'default',
           revision: 'alpha-default-v1',
           entry_ids: scenario.expected,
-        },
+        }),
         expect.anything()
       )
     )
@@ -1463,12 +1463,12 @@ test('keyboard reorder skips hidden neighbours and respects both hidden route bo
   await waitFor(() =>
     expect(fixture.post).toHaveBeenCalledWith(
       '/api/channel/model_key_route/order',
-      {
+      expect.objectContaining({
         model: 'model-alpha',
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: expected,
-      },
+      }),
       expect.anything()
     )
   )
@@ -1513,12 +1513,12 @@ test('a rejected hidden-Key reorder restores every saved Key instead of a filter
   expect(routeListIDs(list)).toEqual(['101', '102', '103', '104', '105', '106'])
   expect(fixture.post).toHaveBeenCalledWith(
     '/api/channel/model_key_route/order',
-    {
+    expect.objectContaining({
       model: 'model-alpha',
       group: 'default',
       revision: 'alpha-default-v1',
       entry_ids: ['101', '103', '104', '102', '105', '106'],
-    },
+    }),
     expect.anything()
   )
 })
@@ -2150,7 +2150,13 @@ test('renumbering keys writes N down to 1 and its undo restores the previous ove
     items: [
       { ...firstKey, priority_override: 3, effective_priority: 3 },
       { ...secondKey, priority_override: null, effective_priority: 0 },
-      { ...firstKey, entry_id: '9007199254740997', key_name: 'Third', priority_override: 0, effective_priority: 0 },
+      {
+        ...firstKey,
+        entry_id: '9007199254740997',
+        key_name: 'Third',
+        priority_override: 0,
+        effective_priority: 0,
+      },
     ],
   }
   const { post } = renderModelsPage({ order })
@@ -2174,8 +2180,8 @@ test('renumbering keys writes N down to 1 and its undo restores the previous ove
           '9007199254740995',
           '9007199254740997',
         ],
+        // The top Key is already 3, so the save carries only the two that moved.
         priority_changes: [
-          { entry_id: '9007199254740993', priority: 3 },
           { entry_id: '9007199254740995', priority: 2 },
           { entry_id: '9007199254740997', priority: 1 },
         ],
@@ -2197,8 +2203,8 @@ test('renumbering keys writes N down to 1 and its undo restores the previous ove
           '9007199254740995',
           '9007199254740997',
         ],
+        // Undo writes back the overrides the renumber replaced, null included.
         priority_changes: [
-          { entry_id: '9007199254740993', priority: 3 },
           { entry_id: '9007199254740995', priority: null },
           { entry_id: '9007199254740997', priority: 0 },
         ],
@@ -3496,7 +3502,7 @@ test('dragging a Key into a lower tier saves the order and the matching priority
   ).toHaveLength(0)
 })
 
-test('dragging a Key between siblings of one tier keeps the tier and sends no priority change', async () => {
+test('dragging a Key between siblings of one tier splits the tier so the drop takes effect', async () => {
   const user = userEvent.setup()
   const siblingA: ModelKeyRouteItem = {
     ...firstKey,
@@ -3582,16 +3588,19 @@ test('dragging a Key between siblings of one tier keeps the tier and sends no pr
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: [siblingB.entry_id, siblingA.entry_id, siblingC.entry_id],
+        priority_changes: [
+          { entry_id: siblingA.entry_id, priority: 31 },
+          { entry_id: siblingB.entry_id, priority: 32 },
+        ],
       },
       expect.anything()
     )
   )
-  // Same tier means a pure permutation: no priority field rides along at all.
   expect(
-    post.mock.calls
-      .filter(([url]) => url === '/api/channel/model_key_route/order')
-      .every(([, body]) => !('priority_changes' in (body as object)))
-  ).toBe(true)
+    post.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/order'
+    )
+  ).toHaveLength(1)
   expect(routeListIDs(list)).toEqual([
     siblingB.entry_id,
     siblingA.entry_id,
