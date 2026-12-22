@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 const (
@@ -649,6 +650,22 @@ func (adapter *channelCheckinSiteAdapter) get(ctx context.Context, target Channe
 	return response, nil
 }
 
+// channelCheckinTargetEgress loads the checked-in channel's settings so the
+// site request uses the channel proxy and, on a channel bound to an egress
+// node, leaves from that node. A channel that cannot be read fails closed
+// instead of checking in from this process.
+func channelCheckinTargetEgress(ctx context.Context, channelID int) (dto.ChannelSettings, error) {
+	if channelID <= 0 {
+		return dto.ChannelSettings{}, ErrChannelCheckinSiteRequest
+	}
+	channel, err := model.CacheGetChannel(channelID)
+	if err != nil || channel == nil {
+		return dto.ChannelSettings{}, ErrChannelCheckinSiteRequest
+	}
+	_ = ctx
+	return channel.GetSetting(), nil
+}
+
 func (adapter *channelCheckinSiteAdapter) request(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinCredentials, method, endpoint string) (channelCheckinHTTPResult, error) {
 	if err := ctx.Err(); err != nil {
 		return channelCheckinHTTPResult{}, err
@@ -689,7 +706,18 @@ func (adapter *channelCheckinSiteAdapter) request(ctx context.Context, target Ch
 	}
 	client := adapter.client
 	if client == nil {
-		client = GetSSRFProtectedHTTPClient()
+		settings, settingsErr := channelCheckinTargetEgress(ctx, target.ChannelID)
+		if settingsErr != nil {
+			return channelCheckinHTTPResult{}, ErrChannelCheckinSiteRequest
+		}
+		egressClient, egressErr := ChannelEgressClient(ctx, ChannelEgressRequest{
+			ChannelID: target.ChannelID, Settings: settings, Purpose: ChannelEgressCheckin,
+		})
+		if egressErr != nil {
+			// A bound channel refuses rather than checking in from this process.
+			return channelCheckinHTTPResult{}, ErrChannelCheckinSiteRequest
+		}
+		client = egressClient
 	}
 	if client == nil {
 		return channelCheckinHTTPResult{}, ErrChannelCheckinSiteRequest

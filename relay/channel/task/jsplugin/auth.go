@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	vertexcore "github.com/QuantumNous/new-api/relay/channel/vertex"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 type cachedAuth struct {
@@ -19,7 +20,17 @@ type cachedAuth struct {
 var pluginAuthCache sync.Map
 var acquireAccessToken = vertexcore.AcquireAccessToken
 
+// acquireChannelAccessToken exchanges a plugin channel's service-account JWT
+// through the channel's egress policy and channel proxy.
+var acquireChannelAccessToken = func(credentials vertexcore.Credentials, channelID int, settings dto.ChannelSettings) (string, error) {
+	return vertexcore.AcquireChannelAccessToken(credentials, channelID, settings)
+}
+
 func resolveAuth(meta pluginruntime.AuthMeta, apiKey, proxy string) (map[string]any, error) {
+	return resolveAuthForChannel(meta, apiKey, proxy, 0, false)
+}
+
+func resolveAuthForChannel(meta pluginruntime.AuthMeta, apiKey, proxy string, channelID int, bound bool) (map[string]any, error) {
 	typeName := strings.TrimSpace(meta.Type)
 	if typeName == "" || typeName == "none" || typeName == "api_key" {
 		return map[string]any{"authHeader": apiKey}, nil
@@ -35,7 +46,13 @@ func resolveAuth(meta pluginruntime.AuthMeta, apiKey, proxy string) (map[string]
 	if err := common.Unmarshal([]byte(apiKey), &credentials); err != nil {
 		return nil, fmt.Errorf("decode oauth2_jwt credentials: %w", err)
 	}
-	token, err := acquireAccessToken(credentials, proxy)
+	var token string
+	var err error
+	if bound {
+		token, err = acquireChannelAccessToken(credentials, channelID, dto.ChannelSettings{Proxy: proxy, EgressNodeMode: dto.EgressNodeModeInclude})
+	} else {
+		token, err = acquireAccessToken(credentials, proxy)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -96,7 +96,18 @@ func configuredNodeEgress() *SystemInstanceEgressInfo {
 		return nil
 	}
 	return &SystemInstanceEgressInfo{RelayURL: origin, Ready: nodeEgressReceiverReady.Load() && len(nodeEgressSigningKey()) != 0 && common.RedisEnabled && common.RDB != nil,
-		ProtocolVersion: NodeEgressProtocolVersion}
+		ProtocolVersion: NodeEgressProtocolVersion, Purposes: nodeEgressAdvertisedPurposes()}
+}
+
+// nodeEgressAdvertisedPurposes lists the channel purposes this build can serve
+// as a bound egress node. A sender refuses a purpose a target does not list, so
+// a node running an older protocol is never sent a control with a new field.
+func nodeEgressAdvertisedPurposes() []string {
+	purposes := make([]string, 0, len(channelEgressPurposes))
+	for _, purpose := range channelEgressPurposes {
+		purposes = append(purposes, string(purpose))
+	}
+	return purposes
 }
 
 type nodeEgressReadyListener struct {
@@ -984,6 +995,13 @@ type nodeEgressDecision struct {
 // resolveNodeEgressPolicy reads one immutable publication; it never uses SQL,
 // GetSetting (which repairs invalid rows), or request-controlled node identity.
 func resolveNodeEgressPolicy(snapshot *model.EgressRuntimeSnapshot, channelID int, settings dto.ChannelSettings, now int64) (*nodeEgressDecision, error) {
+	return resolveNodeEgressPolicyWithPurpose(snapshot, channelID, settings, ChannelEgressRelayRequest, now)
+}
+
+// resolveNodeEgressPolicyWithPurpose is the single policy resolver. The relay
+// entry keeps its exact enabled-channel contract; explicit diagnostics and
+// WebSocket dials may carry a saved but disabled channel.
+func resolveNodeEgressPolicyWithPurpose(snapshot *model.EgressRuntimeSnapshot, channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, now int64) (*nodeEgressDecision, error) {
 	if !nodeEgressSnapshotFresh(snapshot, now) || channelID <= 0 || settings.NormalizeEgressNodePolicy() != nil || settings.EgressNodeMode == "" || settings.EgressNodeMode == dto.EgressNodeModeDirect {
 		return nil, ErrNodeEgressUnavailable
 	}
@@ -996,8 +1014,9 @@ func resolveNodeEgressPolicy(snapshot *model.EgressRuntimeSnapshot, channelID in
 			channel = &snapshot.Channels[i]
 		}
 	}
+	requireEnabled := purpose != ChannelEgressDiagnostic
 	var current dto.ChannelSettings
-	if channel == nil || channel.Status != common.ChannelStatusEnabled || channel.Setting == nil || common.UnmarshalJsonStr(*channel.Setting, &current) != nil || current.NormalizeEgressNodePolicy() != nil ||
+	if channel == nil || (requireEnabled && channel.Status != common.ChannelStatusEnabled) || channel.Setting == nil || common.UnmarshalJsonStr(*channel.Setting, &current) != nil || current.NormalizeEgressNodePolicy() != nil ||
 		current.EgressNodeMode != settings.EgressNodeMode || !slices.Equal(current.EgressNodeRefs, settings.EgressNodeRefs) {
 		return nil, ErrNodeEgressUnavailable
 	}
@@ -1129,29 +1148,78 @@ func nodeEgressApplied(instance *model.SystemInstance, revision int64) bool {
 // WithNodeEgressTransport composes only the attempt's shallow client copy.
 // Legacy/direct requests return the original transport with zero extra I/O.
 func WithNodeEgressTransport(ctx context.Context, channelID int, settings dto.ChannelSettings, next http.RoundTripper) (http.RoundTripper, error) {
+	return withNodeEgressPurposeTransport(ctx, channelID, settings, ChannelEgressRelayRequest, next)
+}
+
+// withNodeEgressPurposeTransport is the one egress entry point: every channel
+// outbound request, not only a relay call, resolves its client here.
+func withNodeEgressPurposeTransport(ctx context.Context, channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, next http.RoundTripper) (http.RoundTripper, error) {
 	if err := settings.NormalizeEgressNodePolicy(); err != nil {
-		return nil, nodeEgressError()
+		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
 	}
 	if settings.EgressNodeMode == "" || settings.EgressNodeMode == dto.EgressNodeModeDirect {
-		return next, nil
+		if next != nil {
+			return next, nil
+		}
+		client, err := GetHttpClientWithProxySettings(settings.Proxy, settings)
+		if err != nil {
+			return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+		}
+		return client.Transport, nil
 	}
-	if ctx.Value(nodeEgressHopKey{}) != nil || common.IsSiteReview(ctx) {
-		return nil, nodeEgressError()
+	if ctx != nil && (ctx.Value(nodeEgressHopKey{}) != nil || common.IsSiteReview(ctx)) {
+		return nil, nodeEgressReasonError(nodeEgressReasonRefused)
 	}
 	snapshot := nodeEgressRuntimeSnapshot()
 	if !nodeEgressSnapshotIsCurrent(snapshot) {
-		return nil, nodeEgressError()
+		return nil, nodeEgressReasonError(nodeEgressReasonSyncing)
 	}
-	if _, err := resolveNodeEgressPolicy(snapshot, channelID, settings, common.GetTimestamp()); err != nil {
-		return nil, nodeEgressError()
+	if _, err := resolveNodeEgressPolicyWithPurpose(snapshot, channelID, settings, policyPurpose(ctx, purpose), common.GetTimestamp()); err != nil {
+		return nil, nodeEgressReasonError(nodeEgressReasonOf(err))
 	}
-	return &nodeEgressTransport{next: next, channelID: channelID, settings: settings}, nil
+	return &nodeEgressTransport{next: next, channelID: channelID, settings: settings, purpose: purpose, channelTest: IsChannelEgressChannelTest(ctx)}, nil
+}
+
+// policyPurpose is the purpose the policy resolver enforces. An explicit
+// administrator channel test of a saved but disabled channel is the one case
+// that relaxes the enabled requirement; the wire purpose stays "relay".
+func policyPurpose(ctx context.Context, purpose ChannelEgressPurpose) ChannelEgressPurpose {
+	if purpose == ChannelEgressRelayRequest && IsChannelEgressChannelTest(ctx) {
+		return ChannelEgressDiagnostic
+	}
+	return purpose
+}
+
+// nodeEgressChannelTestKey marks a context whose channel request is an explicit
+// administrator channel test. It is only set by the channel test entry point
+// and only widens the enabled-channel check; the wire purpose is unchanged.
+type nodeEgressChannelTestKey struct{}
+
+// IsChannelEgressChannelTest reports whether ctx carries the channel test
+// marker of a relay attempt.
+func IsChannelEgressChannelTest(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(nodeEgressChannelTestKey{}) != nil
+}
+
+// WithChannelEgressChannelTest marks ctx as an explicit administrator channel
+// test. Only the channel test entry point may set it.
+func WithChannelEgressChannelTest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, nodeEgressChannelTestKey{}, true)
+}
+
+func (transport *nodeEgressTransport) resolverPurpose() ChannelEgressPurpose {
+	if transport.channelTest || transport.purpose == ChannelEgressDiagnostic {
+		return ChannelEgressDiagnostic
+	}
+	return transport.purpose
 }
 
 type nodeEgressTransport struct {
-	next      http.RoundTripper
-	channelID int
-	settings  dto.ChannelSettings
+	next        http.RoundTripper
+	channelID   int
+	settings    dto.ChannelSettings
+	purpose     ChannelEgressPurpose
+	channelTest bool
 }
 
 func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -1169,9 +1237,9 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	if !nodeEgressSnapshotIsCurrent(snapshot) {
 		return nil, nodeEgressError()
 	}
-	decision, err := resolveNodeEgressPolicy(snapshot, transport.channelID, transport.settings, now)
+	decision, err := resolveNodeEgressPolicyWithPurpose(snapshot, transport.channelID, transport.settings, transport.resolverPurpose(), now)
 	if err != nil {
-		return nil, nodeEgressError()
+		return nil, nodeEgressReasonError(nodeEgressReasonOf(err))
 	}
 	sourceName := common.GetNodeIdentity().Name
 	source := nodeEgressInstance(snapshot, sourceName, now)
@@ -1187,7 +1255,11 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	if decision.allowed[sourceName] != nil {
 		next := transport.next
 		if next == nil {
-			next = http.DefaultTransport
+			client, clientErr := GetHttpClientWithProxySettings(transport.settings.Proxy, transport.settings)
+			if clientErr != nil {
+				return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+			}
+			next = client.Transport
 		}
 		closeBody = false // The original transport owns an asynchronously written body.
 		return next.RoundTrip(req)
@@ -1198,8 +1270,8 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	if (len(nodeEgressSigningKey()) == 0 && !domainSecretReady) || !common.RedisEnabled || common.RDB == nil {
 		return nil, nodeEgressError()
 	}
-	if _, err = nodeEgressUpstreamURL(decision, req.Method, req.URL.String(), req.Host); err != nil {
-		return nil, nodeEgressError()
+	if _, err = nodeEgressSenderDestination(decision, transport.purpose, req.Method, req.URL.String(), req.Host); err != nil {
+		return nil, nodeEgressReasonError(nodeEgressReasonRefused)
 	}
 	type egressCandidate struct {
 		instance   *model.SystemInstance
@@ -1231,7 +1303,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		}
 	}
 	if len(candidates) == 0 {
-		return nil, nodeEgressError()
+		return nil, nodeEgressReasonError(nodeEgressReasonNodeOffline)
 	}
 	headers, err := nodeEgressBusinessHeaders(req.Header)
 	if err != nil || req.Header.Get("Content-Encoding") != "" {
@@ -1255,7 +1327,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	}
 	control := nodeEgressRelayRequest{Version: NodeEgressProtocolVersion, Action: "relay", Source: sourceName, SourceStartedAt: source.StartedAt,
 		Hop: 1, ChannelID: transport.channelID, Revision: decision.revision, ChannelRevision: decision.channelRevision, PolicyDigest: decision.digest,
-		Method: req.Method, URL: req.URL.String(), Host: req.Host, Headers: headers, BodySize: size, BodyHash: hex.EncodeToString(bodyHash.Sum(nil))}
+		Method: req.Method, URL: req.URL.String(), Host: req.Host, Purpose: string(transport.purpose), Headers: headers, BodySize: size, BodyHash: hex.EncodeToString(bodyHash.Sum(nil))}
 	for attempt := range min(2, len(candidates)) {
 		index, err := rand.Int(rand.Reader, big.NewInt(int64(len(candidates))))
 		if err != nil {
@@ -1304,6 +1376,7 @@ type nodeEgressRelayRequest struct {
 	Method          string             `json:"method"`
 	URL             string             `json:"url"`
 	Host            string             `json:"host"`
+	Purpose         string             `json:"purpose,omitempty"`
 	Headers         []nodeEgressHeader `json:"headers"`
 	BodySize        int64              `json:"body_size"`
 	BodyHash        string             `json:"body_hash"`
@@ -1662,7 +1735,7 @@ func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, e
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	upstreamURL, err := nodeEgressUpstreamURL(decision, control.Method, control.URL, control.Host)
+	upstreamURL, err := nodeEgressReceiverURL(decision, control.Purpose, control.Method, control.URL, control.Host)
 	if err != nil {
 		http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 		return
@@ -1771,6 +1844,33 @@ func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, e
 			panic(http.ErrAbortHandler)
 		}
 	}
+}
+
+// nodeEgressSenderDestination validates the destination of a channel request
+// before it is sent to a bound node. A blank purpose keeps the original relay
+// path check, so an unupgraded sender is handled exactly as before.
+func nodeEgressSenderDestination(decision *nodeEgressDecision, purpose ChannelEgressPurpose, method, raw, host string) (*url.URL, error) {
+	if purpose == "" || purpose == ChannelEgressRelayRequest {
+		return nodeEgressUpstreamURL(decision, method, raw, host)
+	}
+	if !ChannelEgressAllowedDestination(decision, purpose, method, raw, host) {
+		return nil, ErrNodeEgressUnavailable
+	}
+	return url.Parse(raw)
+}
+
+// nodeEgressReceiverURL validates the destination a bound node received. The
+// purpose is authenticated because it is part of the signed control; an unknown
+// purpose is refused instead of guessed, so the new entry points cannot widen
+// the relay path rules of an older node.
+func nodeEgressReceiverURL(decision *nodeEgressDecision, purpose, method, raw, host string) (*url.URL, error) {
+	if purpose == "" {
+		return nodeEgressUpstreamURL(decision, method, raw, host)
+	}
+	if !ChannelEgressAllowedDestination(decision, ChannelEgressPurpose(purpose), method, raw, host) {
+		return nil, ErrNodeEgressUnavailable
+	}
+	return url.Parse(raw)
 }
 
 // P1 verifies only provider paths whose URL rules have been reviewed here.

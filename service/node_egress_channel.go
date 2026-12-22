@@ -1,0 +1,414 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+)
+
+// ChannelEgressPurpose names what a channel's outbound request is for. The
+// receiving node revalidates the destination against a fixed per-purpose
+// allowlist built from its own snapshot, so a sending node can never turn a
+// bound egress node into an open proxy or reach a host the channel itself could
+// not reach.
+type ChannelEgressPurpose string
+
+const (
+	// ChannelEgressRelayRequest is a client relay request to the channel upstream.
+	ChannelEgressRelayRequest ChannelEgressPurpose = "relay"
+	// ChannelEgressModelDiscovery lists the models of the channel upstream.
+	ChannelEgressModelDiscovery ChannelEgressPurpose = "models"
+	// ChannelEgressBalance reads the channel upstream balance.
+	ChannelEgressBalance ChannelEgressPurpose = "balance"
+	// ChannelEgressUsage reads the channel's own upstream usage or quota.
+	ChannelEgressUsage ChannelEgressPurpose = "usage"
+	// ChannelEgressCredential exchanges, refreshes or revokes a channel credential.
+	ChannelEgressCredential ChannelEgressPurpose = "credential"
+	// ChannelEgressDiagnostic is an explicit administrator channel test.
+	ChannelEgressDiagnostic ChannelEgressPurpose = "diagnostic"
+	// ChannelEgressCheckin is a channel-bound site check-in.
+	ChannelEgressCheckin ChannelEgressPurpose = "checkin"
+	// ChannelEgressMedia uploads or reads a file of the channel upstream.
+	ChannelEgressMedia ChannelEgressPurpose = "media"
+	// ChannelEgressWebSocket is a channel-bound upstream WebSocket.
+	ChannelEgressWebSocket ChannelEgressPurpose = "websocket"
+	// ChannelEgressUpdateCheck asks an upstream's release or update endpoint.
+	ChannelEgressUpdateCheck ChannelEgressPurpose = "update_check"
+)
+
+var channelEgressPurposes = []ChannelEgressPurpose{ChannelEgressRelayRequest, ChannelEgressModelDiscovery, ChannelEgressBalance, ChannelEgressUsage,
+	ChannelEgressCredential, ChannelEgressDiagnostic, ChannelEgressCheckin, ChannelEgressMedia, ChannelEgressWebSocket, ChannelEgressUpdateCheck}
+
+func (purpose ChannelEgressPurpose) valid() bool {
+	return slices.Contains(channelEgressPurposes, purpose)
+}
+
+// ChannelEgressRequest describes one outbound request made on behalf of a
+// channel. Settings must be the channel's current settings: they carry both the
+// channel proxy and the egress node policy.
+type ChannelEgressRequest struct {
+	ChannelID int
+	Settings  dto.ChannelSettings
+	Purpose   ChannelEgressPurpose
+	// AllowDisabled lets an explicit administrator diagnostic use a disabled
+	// channel; every other purpose requires the enabled channel a receiver sees.
+	AllowDisabled bool
+}
+
+func (request ChannelEgressRequest) bound() bool {
+	return request.Settings.EgressNodeMode != "" && request.Settings.EgressNodeMode != dto.EgressNodeModeDirect
+}
+
+// ChannelEgressClient returns the client a channel's outbound request must use.
+// A channel with no egress node policy gets the ordinary proxy-aware client, so
+// its behavior and cost are unchanged and the channel proxy still applies. A
+// policy that cannot be honored returns an error naming the reason and never
+// falls back to a direct connection.
+func ChannelEgressClient(ctx context.Context, request ChannelEgressRequest) (*http.Client, error) {
+	transport, err := ChannelEgressTransport(ctx, request, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+}
+
+// ChannelEgressSupportedBy reports whether a bound node that is itself listed as
+// an egress candidate advertises support for the purpose. A node that does not
+// advertise the capability runs an older protocol version, so a purpose newer
+// than plain relay cannot be sent to it: the older node re-encodes the signed
+// control and rejects it as an unknown field.
+func ChannelEgressSupportedBy(instance *model.SystemInstance, purpose ChannelEgressPurpose) bool {
+	if purpose == "" || purpose == ChannelEgressRelayRequest {
+		return true
+	}
+	if instance == nil {
+		return false
+	}
+	var info SystemInstanceInfo
+	if common.UnmarshalJsonStr(instance.Info, &info) != nil {
+		return false
+	}
+	return ChannelEgressPurposeAdvertised(info.Egress, purpose)
+}
+
+// ChannelEgressPurposeAdvertised reports whether one node's advertised egress
+// info lists the purpose. A blank list means the node predates purpose
+// negotiation and supports plain relay only.
+func ChannelEgressPurposeAdvertised(info *SystemInstanceEgressInfo, purpose ChannelEgressPurpose) bool {
+	if info == nil {
+		return false
+	}
+	if purpose == "" || purpose == ChannelEgressRelayRequest {
+		return info.ProtocolVersion == NodeEgressProtocolVersion
+	}
+	return info.ProtocolVersion == NodeEgressProtocolVersion && slices.Contains(info.Purposes, string(purpose))
+}
+
+// runChannelEgress performs one channel outbound request with the channel's
+// egress policy. The client is built only after the receiver is known to
+// advertise the purpose, so a node running an older protocol never receives a
+// control containing a new purpose field.
+func runChannelEgress(ctx context.Context, request ChannelEgressRequest, do func(*http.Client) (*http.Response, error)) (*http.Response, error) {
+	if request.Purpose == "" || !request.Purpose.valid() {
+		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPurpose)
+	}
+	if err := request.Settings.NormalizeEgressNodePolicy(); err != nil {
+		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+	}
+	if request.bound() {
+		if request.ChannelID <= 0 {
+			return nil, nodeEgressReasonError(nodeEgressReasonDraftChannel)
+		}
+		if request.Purpose != ChannelEgressRelayRequest {
+			decision, _, local, err := nodeEgressChannelDecision(request)
+			if err != nil {
+				return nil, err
+			}
+			if !local {
+				snapshot := nodeEgressRuntimeSnapshot()
+				if !nodeEgressSnapshotIsCurrent(snapshot) {
+					return nil, nodeEgressReasonError(nodeEgressReasonSyncing)
+				}
+				targets := nodeEgressRelayTargets(decision, common.GetNodeIdentity().Name, common.GetTimestamp())
+				if len(targets) == 0 {
+					return nil, nodeEgressReasonError(nodeEgressReasonNodeOffline)
+				}
+				supported := false
+				for _, target := range targets {
+					if ChannelEgressSupportedBy(target.instance, request.Purpose) {
+						supported = true
+						break
+					}
+				}
+				if !supported {
+					return nil, nodeEgressReasonError(nodeEgressReasonTargetTooOld)
+				}
+			}
+		}
+	}
+	client, err := ChannelEgressClient(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return do(client)
+}
+
+// ChannelEgressTransport wraps next with the channel's egress policy. A direct
+// channel returns next unchanged, or the channel's proxy client when next is nil.
+func ChannelEgressTransport(ctx context.Context, request ChannelEgressRequest, next http.RoundTripper) (http.RoundTripper, error) {
+	if err := request.Settings.NormalizeEgressNodePolicy(); err != nil {
+		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPolicy)
+	}
+	if request.Purpose == "" || !request.Purpose.valid() {
+		return nil, nodeEgressReasonError(nodeEgressReasonInvalidPurpose)
+	}
+	if !request.bound() {
+		if next != nil {
+			return next, nil
+		}
+		client, err := GetHttpClientWithProxySettings(request.Settings.Proxy, request.Settings)
+		if err != nil {
+			return nil, err
+		}
+		return client.Transport, nil
+	}
+	if request.ChannelID <= 0 {
+		// An unsaved channel has no row a receiver could revalidate, so the
+		// policy is refused instead of silently leaving the process directly.
+		return nil, nodeEgressReasonError(nodeEgressReasonDraftChannel)
+	}
+	return withNodeEgressPurposeTransport(ctx, request.ChannelID, request.Settings, request.Purpose, next)
+}
+
+// Failure reasons a bound channel reports instead of dialing directly.
+const (
+	nodeEgressReasonInvalidPolicy  = "invalid_policy"
+	nodeEgressReasonInvalidPurpose = "invalid_purpose"
+	nodeEgressReasonDraftChannel   = "channel_not_saved"
+	nodeEgressReasonNoNode         = "no_egress_node"
+	nodeEgressReasonUnknownNode    = "node_not_found"
+	nodeEgressReasonNodeDisabled   = "node_disabled"
+	nodeEgressReasonNodeOffline    = "node_offline"
+	nodeEgressReasonSyncing        = "config_syncing"
+	nodeEgressReasonUnreachable    = "node_unreachable"
+	nodeEgressReasonRefused        = "node_refused"
+	nodeEgressReasonTargetTooOld   = "node_egress_target_too_old"
+)
+
+// nodeEgressReasonError keeps the stable node_egress_unavailable code and states
+// the specific reason, so an operator sees why a bound channel could not leave
+// through its node.
+func nodeEgressReasonError(reason string) error {
+	apiErr := nodeEgressError()
+	apiErr.Err = errors.New("node egress unavailable: " + reason)
+	return apiErr
+}
+
+// nodeEgressReasonOf reports the specific reason a policy resolution failed.
+func nodeEgressReasonOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := err.Error()
+	for _, reason := range []string{nodeEgressReasonUnknownNode, nodeEgressReasonNodeDisabled, nodeEgressReasonNoNode, nodeEgressReasonDraftChannel} {
+		if strings.Contains(message, reason) {
+			return reason
+		}
+	}
+	if errors.Is(err, model.ErrEgressForbidden) || errors.Is(err, ErrNodeEgressUnavailable) {
+		return nodeEgressReasonSyncing
+	}
+	return nodeEgressReasonUnreachable
+}
+
+// resolveNodeEgressRefs expands a channel's endpoint and group references into
+// the enabled cluster-node endpoint names, without touching runtime health.
+func resolveNodeEgressRefs(snapshot *model.EgressRuntimeSnapshot, settings dto.ChannelSettings) ([]string, error) {
+	if snapshot == nil {
+		return nil, ErrNodeEgressUnavailable
+	}
+	endpoints := make(map[int]model.EgressEndpoint, len(snapshot.Endpoints))
+	for _, endpoint := range snapshot.Endpoints {
+		endpoints[endpoint.Id] = endpoint
+	}
+	groups := make(map[int]model.EgressGroup, len(snapshot.Groups))
+	for _, group := range snapshot.Groups {
+		groups[group.Id] = group
+	}
+	selected := make(map[int]bool, len(settings.EgressNodeRefs))
+	for _, ref := range settings.EgressNodeRefs {
+		kind, rawID, _ := strings.Cut(ref, ":")
+		id, err := strconv.Atoi(rawID)
+		if err != nil {
+			return nil, errors.New(nodeEgressReasonUnknownNode)
+		}
+		if kind == "member" {
+			selected[id] = true
+			continue
+		}
+		group, exists := groups[id]
+		if !exists {
+			return nil, errors.New(nodeEgressReasonUnknownNode)
+		}
+		if !group.Enabled {
+			return nil, errors.New(nodeEgressReasonNodeDisabled)
+		}
+		members := 0
+		for _, member := range snapshot.Members {
+			if member.GroupId == id {
+				selected[member.EndpointId] = true
+				members++
+			}
+		}
+		if members == 0 {
+			return nil, errors.New(nodeEgressReasonUnknownNode)
+		}
+	}
+	names := make([]string, 0, len(selected))
+	for id := range selected {
+		endpoint, exists := endpoints[id]
+		if !exists || endpoint.Kind != model.EgressEndpointKindClusterNode {
+			return nil, errors.New(nodeEgressReasonUnknownNode)
+		}
+		if !endpoint.Enabled {
+			return nil, errors.New(nodeEgressReasonNodeDisabled)
+		}
+		if settings.EgressNodeMode == dto.EgressNodeModeInclude {
+			names = append(names, endpoint.SourceKey)
+		}
+	}
+	if settings.EgressNodeMode == dto.EgressNodeModeExclude {
+		for _, endpoint := range snapshot.Endpoints {
+			if endpoint.Kind != model.EgressEndpointKindClusterNode || !endpoint.Enabled || selected[endpoint.Id] {
+				continue
+			}
+			names = append(names, endpoint.SourceKey)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// ChannelEgressAllowedDestination reports whether one purpose may reach raw from
+// the receiving node. The channel type and its upstream hosts come from the
+// receiver's own snapshot, never from the sender, so a request cannot widen it.
+func ChannelEgressAllowedDestination(decision *nodeEgressDecision, purpose ChannelEgressPurpose, method, raw, host string) bool {
+	if decision == nil || decision.channel == nil || purpose == "" || !purpose.valid() {
+		return false
+	}
+	if purpose == ChannelEgressRelayRequest && (decision.channel.Type == constant.ChannelTypeOpenAI || decision.channel.Type == constant.ChannelTypeAnthropic) {
+		// The client relay keeps its reviewed per-path provider rules.
+		_, err := nodeEgressUpstreamURL(decision, method, raw, host)
+		return err == nil
+	}
+	target, err := url.Parse(raw)
+	if err != nil || target.Scheme != "https" || target.User != nil || target.Opaque != "" || target.Fragment != "" || target.Hostname() == "" || len(raw) > 8192 {
+		return false
+	}
+	if host != "" && !strings.EqualFold(host, target.Host) {
+		return false
+	}
+	if !slices.Contains(channelEgressAllowedMethods(purpose), method) {
+		return false
+	}
+	if nodeEgressUnsafePath(target) {
+		return false
+	}
+	hostname := strings.ToLower(target.Hostname())
+	if slices.Contains(channelEgressChannelHosts(decision), hostname) {
+		return true
+	}
+	return slices.Contains(channelEgressOfficialHosts(decision.channel.Type, purpose), hostname)
+}
+
+// nodeEgressUnsafePath rejects traversal and escaping forms so a permitted host
+// cannot be combined with a path the channel never configured.
+func nodeEgressUnsafePath(target *url.URL) bool {
+	path := target.Path
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "//") || strings.ContainsRune(path, '\\') {
+		return true
+	}
+	for segment := range strings.SplitSeq(path, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	escaped := strings.ToLower(target.EscapedPath())
+	for _, forbidden := range []string{"%2f", "%5c", "%2e", "%25"} {
+		if strings.Contains(escaped, forbidden) {
+			return true
+		}
+	}
+	return false
+}
+
+func channelEgressAllowedMethods(purpose ChannelEgressPurpose) []string {
+	switch purpose {
+	case ChannelEgressModelDiscovery, ChannelEgressBalance, ChannelEgressUsage, ChannelEgressCheckin:
+		return []string{http.MethodGet, http.MethodPost}
+	case ChannelEgressCredential:
+		return []string{http.MethodPost}
+	}
+	return []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions}
+}
+
+// channelEgressChannelHosts is every host the channel itself declares.
+func channelEgressChannelHosts(decision *nodeEgressDecision) []string {
+	hosts := make([]string, 0, len(decision.settings.BaseURLs)+2)
+	add := func(raw string) {
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Hostname() == "" {
+			return
+		}
+		host := strings.ToLower(parsed.Hostname())
+		if !slices.Contains(hosts, host) {
+			hosts = append(hosts, host)
+		}
+	}
+	for _, baseURL := range decision.settings.BaseURLs {
+		add(baseURL)
+	}
+	if decision.channel.BaseURL != nil {
+		add(*decision.channel.BaseURL)
+	}
+	add(constant.GetChannelBaseURL(decision.channel.Type))
+	return hosts
+}
+
+// channelEgressOfficialHosts is the fixed allowlist of a provider's own
+// auxiliary endpoints. It never includes a host the sending node chose.
+func channelEgressOfficialHosts(channelType int, purpose ChannelEgressPurpose) []string {
+	switch purpose {
+	case ChannelEgressCredential:
+		switch channelType {
+		case constant.ChannelTypeVertexAi:
+			return []string{"oauth2.googleapis.com", "www.googleapis.com"}
+		case constant.ChannelTypeBaidu:
+			return []string{"aip.baidubce.com"}
+		case constant.ChannelTypeCodex:
+			return []string{"auth.openai.com"}
+		}
+	case ChannelEgressUsage:
+		switch channelType {
+		case constant.ChannelTypeCodex:
+			return []string{"chatgpt.com", "chat.openai.com"}
+		}
+	case ChannelEgressUpdateCheck:
+		if channelType == constant.ChannelTypeCodex {
+			return []string{"api.github.com"}
+		}
+	}
+	return nil
+}

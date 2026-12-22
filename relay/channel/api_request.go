@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -604,11 +605,13 @@ type WebSocketPreparer interface {
 // request context, and reports a rejected handshake as a *types.NewAPIError
 // carrying the upstream status code (types.NewError preserves it).
 func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*websocket.Conn, error) {
+	boundEgress := false
 	if info != nil && info.ChannelMeta != nil {
 		settings := info.ChannelMeta.ChannelSetting
-		if settings.NormalizeEgressNodePolicy() != nil || settings.EgressNodeMode != "" && settings.EgressNodeMode != dto.EgressNodeModeDirect {
+		if settings.NormalizeEgressNodePolicy() != nil {
 			return nil, types.NewErrorWithStatusCode(service.ErrNodeEgressUnavailable, types.ErrorCode("node_egress_unavailable"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
+		boundEgress = settings.EgressNodeMode != "" && settings.EgressNodeMode != dto.EgressNodeModeDirect
 	}
 	if err := validateAttemptUpstreamProtocol(c, info, true); err != nil {
 		return nil, err
@@ -655,6 +658,14 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		fullRequestURL = targetURL.String()
 	}
 	dialer := *websocket.DefaultDialer
+	if boundEgress {
+		// A channel bound to an egress node dials from that node; the node
+		// opens the upstream WebSocket and relays both directions.
+		if apiErr := service.PrepareAttemptChannelBudget(c, info); apiErr != nil {
+			return nil, apiErr
+		}
+		return dialChannelEgressWebSocket(c.Request.Context(), info, fullRequestURL, targetHeader)
+	}
 	if info.ChannelSetting.Proxy != "" {
 		proxyURL, _, proxyErr := common2.ParseProxyURLRuntime(info.ChannelSetting.Proxy)
 		if proxyErr != nil {
@@ -682,6 +693,29 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, types.NewErrorWithStatusCode(fmt.Errorf("dial failed to %s: %w", common.SanitizeURLForLog(fullRequestURL), err), types.ErrorCodeDoRequestFailed, statusCode, options...)
 	}
 	return targetConn, nil
+}
+
+// dialChannelEgressWebSocket dials the channel's upstream over WebSocket through
+// its bound egress node. The node opens the upstream connection and relays both
+// directions; the local node never dials the provider directly.
+func dialChannelEgressWebSocket(ctx context.Context, info *common.RelayInfo, requestURL string, header http.Header) (*websocket.Conn, error) {
+	settings := info.ChannelSetting
+	if proxy := settings.Proxy; proxy != "" {
+		if _, _, proxyErr := common2.ParseProxyURLRuntime(proxy); proxyErr != nil {
+			return nil, proxyErr
+		}
+	}
+	conn, err := service.DialChannelEgressWebSocket(service.ChannelEgressRequest{
+		ChannelID: info.ChannelId, Settings: settings, Purpose: service.ChannelEgressWebSocket,
+	}, requestURL, header)
+	if err != nil {
+		var apiErr *types.NewAPIError
+		if errors.As(err, &apiErr) {
+			return nil, apiErr
+		}
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCode("node_egress_unavailable"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	}
+	return conn, nil
 }
 
 // toWebSocketURL maps an http(s) endpoint to ws(s). Realtime adaptors already
@@ -730,9 +764,14 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// All HTTP/form/task callers have finished upstream signing here. Bind to
 	// this attempt, never an ingress context's earlier selected channel.
 	if info.ChannelMeta != nil {
-		relayClient.Transport, err = service.WithNodeEgressTransport(req.Context(), info.ChannelMeta.ChannelId, info.ChannelMeta.ChannelSetting, relayClient.Transport)
-		if err != nil {
-			return nil, err
+		if info.ChannelMeta != nil {
+			relayClient.Transport, err = service.ChannelEgressTransport(req.Context(), service.ChannelEgressRequest{
+				ChannelID: info.ChannelMeta.ChannelId, Settings: info.ChannelMeta.ChannelSetting, Purpose: service.ChannelEgressRelayRequest,
+				AllowDisabled: info.IsChannelTest,
+			}, relayClient.Transport)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if common2.DebugEnabled && req != nil && req.URL != nil {

@@ -66,8 +66,8 @@ func FetchCodexChannelModels(ctx context.Context, channel *model.Channel, option
 		return nil, err
 	}
 	// GitHub is not the channel upstream. Look up the version before holding
-	// an inner slot, using only the configured proxy, never channel overrides.
-	version, err := lookupCodexModelClientVersion(ctx, current.GetSetting().Proxy)
+	// an inner slot, through the channel's egress policy and channel proxy.
+	version, err := lookupCodexModelClientVersion(ctx, current.Id, current.GetSetting())
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Codex client version: %w", err)
 	}

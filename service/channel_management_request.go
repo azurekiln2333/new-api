@@ -27,6 +27,13 @@ type ChannelManagementCall struct {
 	Reload           func() (*http.Request, dto.ChannelSettings, error)
 	Allocation       model.ChannelAllocation
 	ReloadAllocation func() (model.ChannelAllocation, error)
+	// Purpose names what the request is for. The zero value is a client relay
+	// request; management, balance, usage and diagnostic callers set theirs so
+	// the receiving node applies the matching host allowlist.
+	Purpose ChannelEgressPurpose
+	// AllowDisabled permits an explicit administrator diagnostic of a saved but
+	// disabled channel. Every other purpose requires the enabled channel.
+	AllowDisabled bool
 }
 
 // DoChannelManagementRequest acquires at most one active lease and returns it
@@ -102,6 +109,8 @@ func DoChannelManagementRequest(call ChannelManagementCall) (*http.Response, err
 				}
 			}
 			limitChanged := managementConcurrencyLimit(settings) != managementConcurrencyLimit(current)
+			// A reloaded channel may carry another proxy or egress policy, so the
+			// client below always uses the settings the reload returned.
 			settings = current
 			if !limitChanged || call.ChannelID == 0 {
 				break
@@ -123,10 +132,19 @@ func DoChannelManagementRequest(call ChannelManagementCall) (*http.Response, err
 	if req.URL == nil || req.URL.Host == "" || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
 		return nil, errors.New("invalid upstream address")
 	}
-	client, err := GetHttpClientWithProxySettings(settings.Proxy, settings)
+	client, err := ChannelEgressClient(ctx, ChannelEgressRequest{
+		ChannelID: call.ChannelID, Settings: settings, Purpose: call.Purpose, AllowDisabled: call.AllowDisabled,
+	})
 	if err != nil {
-		// A proxy URL can contain credentials. Do not return its parse error.
-		return nil, errors.New("Invalid channel proxy")
+		// The channel's egress policy refused the request: report its reason
+		// instead of dialing the channel directly.
+		if lease != nil && lease.Err() != nil {
+			return nil, lease.Err()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
 	}
 	outbound := req.Clone(ctx)
 	if host := outbound.Header.Get("Host"); host != "" {

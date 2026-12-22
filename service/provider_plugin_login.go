@@ -484,7 +484,7 @@ func (f *pluginLoginFlow) call(ctx context.Context, input any) (PluginLoginStepV
 	codeChallenge := sha256.Sum256([]byte(f.payload.CodeVerifier))
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pluginCredentialHookTimeout)
 	defer cancel()
-	hookCtx = PluginCredentialHookContext(hookCtx, f.plugin, f.channel.GetBaseURL(), f.channel.GetSetting().Proxy)
+	hookCtx = PluginCredentialHookContext(hookCtx, f.plugin, f.channel.Id, f.channel.GetBaseURL(), f.channel.GetSetting().Proxy)
 	step, err := f.plugin.CallLogin(hookCtx, f.channel.GetBaseURL(), jsplugin.LoginContext{
 		State:         f.token,
 		Nonce:         f.payload.Nonce,

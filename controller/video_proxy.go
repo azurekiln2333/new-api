@@ -226,18 +226,14 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 
-	client := service.GetSSRFProtectedHTTPClient()
-	if proxy != "" {
-		client, err = service.GetHttpClientWithProxySettings(proxy, setting)
-		if err != nil {
-			return &taskMediaProxyError{
-				status: http.StatusInternalServerError, code: "artifact_internal_error",
-				message: "Failed to create artifact proxy client", err: err,
-			}
+	client, err := service.ChannelEgressClient(c.Request.Context(), service.ChannelEgressRequest{
+		ChannelID: channel.Id, Settings: setting, Purpose: service.ChannelEgressMedia,
+	})
+	if err != nil {
+		return &taskMediaProxyError{
+			status: http.StatusServiceUnavailable, code: "artifact_channel_egress_unavailable",
+			message: "The channel's egress is unavailable", err: err,
 		}
-	}
-	if client == nil {
-		client = http.DefaultClient
 	}
 
 	req, err := http.NewRequestWithContext(c.Request.Context(), method, parsedURL.String(), bytes.NewReader(descriptor.Body))
@@ -431,7 +427,7 @@ func (b *taskMediaCancelBody) Close() error {
 
 func doTaskMediaRequest(client *http.Client, request *http.Request, responseHeaderTimeout time.Duration) (*http.Response, error) {
 	if client == nil {
-		client = http.DefaultClient
+		return nil, errors.New("artifact request client is required")
 	}
 	requestContext, cancel := context.WithCancel(request.Context())
 	request = request.Clone(requestContext)

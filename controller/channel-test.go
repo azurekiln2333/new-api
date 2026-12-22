@@ -675,6 +675,9 @@ func runChannelTestRequest(c *gin.Context, w *httptest.ResponseRecorder, channel
 
 	info.IsChannelTest = true
 	info.DisablePing = true
+	// An explicit administrator test may use a saved but disabled channel; the
+	// marker widens only that check and is never read from client input.
+	c.Request = c.Request.WithContext(service.WithChannelEgressChannelTest(c.Request.Context()))
 	info.InitChannelMeta(c)
 	relay.InitChannelDiagnostic(c)
 

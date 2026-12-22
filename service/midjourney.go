@@ -387,7 +387,12 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 		return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "marshal_request_body_failed", http.StatusInternalServerError), nullBytes, err
 	}
 	requestContext := c.Request.Context()
-	client := GetHttpClient()
+	leaseSettings, _ := common.GetContextKeyType[kitdto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+	channelID := c.GetInt("channel_id")
+	client, clientErr := ChannelEgressClient(requestContext, ChannelEgressRequest{ChannelID: channelID, Settings: leaseSettings, Purpose: ChannelEgressRelayRequest})
+	if clientErr != nil {
+		return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, clientErr.Error(), http.StatusServiceUnavailable), nullBytes, clientErr
+	}
 	var lease *ChannelCapacityLease
 	if submission {
 		var capacityErr *types.NewAPIError
@@ -398,9 +403,9 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 		defer lease.Release()
 		requestContext = lease.Context()
 		settings, _ := common.GetContextKeyType[kitdto.ChannelSettings](c, constant.ContextKeyChannelSetting)
-		client, err = GetRelayHttpClientWithProxySettings(settings.Proxy, settings)
-		if err != nil {
-			return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "create_request_failed", http.StatusInternalServerError), nullBytes, err
+		client, clientErr = ChannelEgressClient(requestContext, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressRelayRequest})
+		if clientErr != nil {
+			return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, clientErr.Error(), http.StatusServiceUnavailable), nullBytes, clientErr
 		}
 	}
 	ctx, cancel := context.WithTimeout(requestContext, timeout)

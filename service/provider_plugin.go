@@ -58,12 +58,12 @@ func PluginOfChannel(channel *model.Channel) (*jsplugin.LoadedPlugin, bool) {
 // base URL host and the plugin's allowedHosts only, through the channel proxy,
 // with a redirect returned to the plugin as it is. setting decides TLS
 // verification; credential hooks pass none, so they always verify TLS.
-func PluginFetcher(plugin *jsplugin.LoadedPlugin, baseURL, proxy string, setting dto.ChannelSettings) jsplugin.Fetcher {
+func PluginFetcher(plugin *jsplugin.LoadedPlugin, channelID int, baseURL, proxy string, setting dto.ChannelSettings) jsplugin.Fetcher {
 	return func(ctx context.Context, request jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
 		if err := jsplugin.ValidateRequestURL(request.URL, baseURL, plugin.Meta.AllowedHosts); err != nil {
 			return jsplugin.FetchResponse{}, err
 		}
-		client, err := GetHttpClientWithProxySettings(proxy, setting)
+		client, err := ChannelEgressClient(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: setting, Purpose: ChannelEgressRelayRequest})
 		if err != nil {
 			return jsplugin.FetchResponse{}, err
 		}
@@ -140,8 +140,8 @@ func sendPluginFetch(ctx context.Context, plugin *jsplugin.LoadedPlugin, client 
 // PluginCredentialHookContext is the context of a login, refresh or revoke
 // call on a channel: utils.fetch may POST, through the channel proxy, and
 // always verifies TLS whatever the channel's TLS setting is.
-func PluginCredentialHookContext(ctx context.Context, plugin *jsplugin.LoadedPlugin, baseURL, proxy string) context.Context {
-	return jsplugin.WithFetcher(ctx, PluginFetcher(plugin, baseURL, proxy, dto.ChannelSettings{}))
+func PluginCredentialHookContext(ctx context.Context, plugin *jsplugin.LoadedPlugin, channelID int, baseURL, proxy string) context.Context {
+	return jsplugin.WithFetcher(ctx, PluginFetcher(plugin, channelID, baseURL, proxy, dto.ChannelSettings{}))
 }
 
 // PluginCredentialRefresher refreshes plugin credentials with one plugin call
@@ -217,7 +217,7 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
 		defer cancel()
-		ctx = PluginCredentialHookContext(ctx, plugin, channel.GetBaseURL(), channel.GetSetting().Proxy)
+		ctx = PluginCredentialHookContext(ctx, plugin, channelID, channel.GetBaseURL(), channel.GetSetting().Proxy)
 		result, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{BaseURL: channel.GetBaseURL(), Credential: usedCredential.Data, Config: plugin.ChannelConfigFor(channel.GetOtherSettings().PluginConfig)})
 		if err != nil {
 			return err
@@ -334,7 +334,7 @@ func PluginKeyToken(ctx context.Context, plugin *jsplugin.LoadedPlugin, channelI
 		// The call is shared, so no single caller's cancellation ends it.
 		hookCtx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
 		defer cancel()
-		hookCtx = PluginCredentialHookContext(hookCtx, plugin, baseURL, proxy)
+		hookCtx = PluginCredentialHookContext(hookCtx, plugin, channelID, baseURL, proxy)
 		exchanged, upstreamErr, err := plugin.CallExchangeKey(hookCtx, jsplugin.CredentialContext{BaseURL: baseURL, APIKey: line, Config: config})
 		if err != nil {
 			common.SysLog(common.LogText("plugin key exchange failed: plugin=%s channel_id=%d category=%s", plugin.Meta.Key, channelID, pluginErrorCategory(err)))
@@ -558,7 +558,7 @@ func revokePluginCredentialData(pluginKey, baseURL, proxy string, channelID int,
 	gopool.Go(func() {
 		for _, credential := range credentials {
 			ctx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
-			err := plugin.CallRevoke(PluginCredentialHookContext(ctx, plugin, baseURL, proxy), jsplugin.CredentialContext{BaseURL: baseURL, Credential: credential, Config: config})
+			err := plugin.CallRevoke(PluginCredentialHookContext(ctx, plugin, channelID, baseURL, proxy), jsplugin.CredentialContext{BaseURL: baseURL, Credential: credential, Config: config})
 			cancel()
 			if err != nil {
 				common.SysLog(common.LogText("plugin credential revoke failed: plugin=%s channel_id=%d category=%s", pluginKey, channelID, pluginErrorCategory(err)))

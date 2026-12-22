@@ -310,7 +310,7 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 			callCtx.DisabledReason, _ = current.GetOtherInfo()["status_reason"].(string)
 		}
 	}
-	result, err := plugin.CallScheduled(PluginCredentialHookContext(ctx, plugin, hookCtx.BaseURL, proxy), callCtx)
+	result, err := plugin.CallScheduled(PluginCredentialHookContext(ctx, plugin, current.Id, hookCtx.BaseURL, proxy), callCtx)
 	if err != nil {
 		return 0, 0, false, err
 	}

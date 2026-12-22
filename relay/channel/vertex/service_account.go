@@ -1,15 +1,18 @@
 package vertex
 
 import (
+	"context"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -46,6 +49,10 @@ var (
 	fetchAccessToken = requestAccessToken
 )
 
+// channelEgressFetchAccessToken is the channel-bound token exchange, replaced
+// in tests alongside fetchAccessToken.
+var channelEgressFetchAccessToken = requestAccessTokenForChannel
+
 func getAccessToken(a *Adaptor, info *relaycommon.RelayInfo) (string, error) {
 	cacheKey := fmt.Sprintf("%d", info.ChannelId)
 	if info.ChannelIsMultiKey {
@@ -57,13 +64,12 @@ func getAccessToken(a *Adaptor, info *relaycommon.RelayInfo) (string, error) {
 	if token, ok := loadAccessToken(cacheKey, identity); ok {
 		return token, nil
 	}
-	proxy := info.ChannelSetting.Proxy
 	value, err, _ := accessTokenFlights.Do(cacheKey+"\x00"+identity, func() (any, error) {
 		// A flight that finished just before this one may have stored a token.
 		if token, ok := loadAccessToken(cacheKey, identity); ok {
 			return token, nil
 		}
-		token, lifetime, err := fetchAccessToken(creds, proxy)
+		token, lifetime, err := channelEgressFetchAccessToken(creds, info.ChannelId, info.ChannelSetting)
 		if err != nil {
 			return "", err
 		}
@@ -140,14 +146,42 @@ func AcquireAccessToken(creds Credentials, proxy string) (string, error) {
 	return token, err
 }
 
+// AcquireChannelAccessToken exchanges the service-account JWT through the
+// channel's egress policy and channel proxy, for channels whose egress is
+// bound to a node. A direct channel uses the ordinary proxy client.
+func AcquireChannelAccessToken(creds Credentials, channelID int, settings dto.ChannelSettings) (string, error) {
+	token, _, err := requestAccessTokenForChannel(creds, channelID, settings)
+	return token, err
+}
+
 // requestAccessToken signs a JWT for the service account and exchanges it for
 // an access token. It returns the token and how long Google says it lasts.
 func requestAccessToken(creds Credentials, proxy string) (string, time.Duration, error) {
+	return requestAccessTokenWithClient(creds, func() (*http.Client, error) {
+		return service.GetHttpClientWithProxy(proxy)
+	})
+}
+
+// requestAccessTokenForChannel signs a JWT and exchanges it through the
+// channel's egress policy and channel proxy, so a bound channel obtains its
+// Google access token from its bound node.
+func requestAccessTokenForChannel(creds Credentials, channelID int, settings dto.ChannelSettings) (string, time.Duration, error) {
+	return requestAccessTokenWithClient(creds, func() (*http.Client, error) {
+		if settings.EgressNodeMode == "" || settings.EgressNodeMode == dto.EgressNodeModeDirect {
+			return service.GetHttpClientWithProxy(settings.Proxy)
+		}
+		return service.ChannelEgressClient(context.Background(), service.ChannelEgressRequest{
+			ChannelID: channelID, Settings: settings, Purpose: service.ChannelEgressCredential,
+		})
+	})
+}
+
+func requestAccessTokenWithClient(creds Credentials, clientFor func() (*http.Client, error)) (string, time.Duration, error) {
 	signedJWT, err := createSignedJWT(creds.ClientEmail, creds.PrivateKey)
 	if err != nil {
 		return "", 0, fmt.Errorf("failed to create signed JWT: %w", err)
 	}
-	token, lifetime, err := exchangeJwtForAccessToken(signedJWT, proxy)
+	token, lifetime, err := exchangeJwtForAccessTokenWithClient(signedJWT, clientFor)
 	if err != nil {
 		return "", 0, fmt.Errorf("failed to exchange JWT for access token: %w", err)
 	}
@@ -160,12 +194,18 @@ func requestAccessToken(creds Credentials, proxy string) (string, time.Duration,
 // Without an expires_in field the token is assumed to last one hour, Google's
 // documented lifetime.
 func exchangeJwtForAccessToken(signedJWT string, proxy string) (string, time.Duration, error) {
+	return exchangeJwtForAccessTokenWithClient(signedJWT, func() (*http.Client, error) {
+		return service.GetHttpClientWithProxy(proxy)
+	})
+}
+
+func exchangeJwtForAccessTokenWithClient(signedJWT string, clientFor func() (*http.Client, error)) (string, time.Duration, error) {
 	authURL := "https://www.googleapis.com/oauth2/v4/token"
 	data := url.Values{}
 	data.Set("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
 	data.Set("assertion", signedJWT)
 
-	client, err := service.GetHttpClientWithProxy(proxy)
+	client, err := clientFor()
 	if err != nil {
 		return "", 0, fmt.Errorf("new proxy http client failed: %w", err)
 	}

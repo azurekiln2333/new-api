@@ -42,14 +42,17 @@ func RelayMidjourneyImage(c *gin.Context) {
 	if channel, err := model.CacheGetChannel(midjourneyTask.ChannelId); err == nil {
 		channelSetting := channel.GetSetting()
 		proxy = channelSetting.Proxy
-		if proxy != "" {
-			if httpClient, err = service.GetHttpClientWithProxySettings(proxy, channelSetting); err != nil {
-				c.JSON(400, gin.H{
-					"error": "proxy_url_invalid",
-				})
-				return
-			}
+		egressClient, egressErr := service.ChannelEgressClient(c.Request.Context(), service.ChannelEgressRequest{
+			ChannelID: channel.Id, Settings: channelSetting, Purpose: service.ChannelEgressMedia,
+		})
+		if egressErr != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"error": "node_egress_unavailable",
+				"reason": egressErr.Error(),
+			})
+			return
 		}
+		httpClient = egressClient
 	}
 	if httpClient == nil {
 		httpClient = service.GetSSRFProtectedHTTPClient()
