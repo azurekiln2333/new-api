@@ -275,7 +275,7 @@ func TestChannelEgressBoundNodeOfflineFailsWithoutDirectDial(t *testing.T) {
 	require.NoError(t, err)
 	_, err = transport.RoundTrip(request)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), channelEgressReasonNodeOffline)
+	assert.Contains(t, nodeEgressReasonOf(err), channelEgressReasonNodeOffline)
 	assert.Zero(t, localHits.Load(), "a bound node outage must never fall back to the local instance")
 	assert.Zero(t, fixture.upstreamHits.Load())
 
@@ -332,15 +332,16 @@ func TestChannelEgressRefusesOlderTargetNode(t *testing.T) {
 		credential bool
 	}{
 		{name: "nil egress", info: nil, relay: false, discovery: false, websocket: false, credential: false},
+		{name: "ready without protocol", info: &SystemInstanceEgressInfo{Ready: true, Purposes: nodeEgressAdvertisedPurposes()}, relay: false, discovery: false, websocket: false, credential: false},
 		{name: "ready without purposes", info: &SystemInstanceEgressInfo{Ready: true, ProtocolVersion: NodeEgressProtocolVersion}, relay: true, discovery: false, websocket: false, credential: false},
 		{name: "older protocol", info: &SystemInstanceEgressInfo{Ready: true, ProtocolVersion: NodeEgressProtocolVersion - 1, Purposes: nodeEgressAdvertisedPurposes()}, relay: false, discovery: false, websocket: false, credential: false},
 		{name: "current protocol", info: &SystemInstanceEgressInfo{Ready: true, ProtocolVersion: NodeEgressProtocolVersion, Purposes: nodeEgressAdvertisedPurposes()}, relay: true, discovery: true, websocket: true, credential: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.relay, ChannelEgressPurposeAdvertised(tc.info, ChannelEgressRelayRequest))
-			assert.Equal(t, tc.discovery, ChannelEgressPurposeAdvertised(tc.info, ChannelEgressModelDiscovery))
-			assert.Equal(t, tc.websocket, ChannelEgressPurposeAdvertised(tc.info, ChannelEgressWebSocket))
-			assert.Equal(t, tc.credential, ChannelEgressPurposeAdvertised(tc.info, ChannelEgressCredential))
+			assert.Equal(t, tc.relay, channelEgressPurposeAdvertised(tc.info, ChannelEgressRelayRequest))
+			assert.Equal(t, tc.discovery, channelEgressPurposeAdvertised(tc.info, ChannelEgressModelDiscovery))
+			assert.Equal(t, tc.websocket, channelEgressPurposeAdvertised(tc.info, ChannelEgressWebSocket))
+			assert.Equal(t, tc.credential, channelEgressPurposeAdvertised(tc.info, ChannelEgressCredential))
 		})
 	}
 }

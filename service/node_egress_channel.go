@@ -96,7 +96,8 @@ func ChannelEgressClient(ctx context.Context, request ChannelEgressRequest) (*ht
 // an egress candidate advertises support for the purpose. A node that does not
 // advertise the capability runs an older protocol version, so a purpose newer
 // than plain relay cannot be sent to it: the older node re-encodes the signed
-// control and rejects it as an unknown field.
+// control and rejects it as an unknown field. A relay request carries no
+// purpose on the wire, so plain relay stays compatible with an old target.
 func ChannelEgressSupportedBy(instance *model.SystemInstance, purpose ChannelEgressPurpose) bool {
 	if purpose == "" || purpose == ChannelEgressRelayRequest {
 		return true
@@ -108,20 +109,30 @@ func ChannelEgressSupportedBy(instance *model.SystemInstance, purpose ChannelEgr
 	if common.UnmarshalJsonStr(instance.Info, &info) != nil {
 		return false
 	}
-	return ChannelEgressPurposeAdvertised(info.Egress, purpose)
+	return channelEgressPurposeAdvertised(info.Egress, purpose)
 }
 
-// ChannelEgressPurposeAdvertised reports whether one node's advertised egress
+// channelEgressPurposeAdvertised reports whether one node's advertised egress
 // info lists the purpose. A blank list means the node predates purpose
 // negotiation and supports plain relay only.
-func ChannelEgressPurposeAdvertised(info *SystemInstanceEgressInfo, purpose ChannelEgressPurpose) bool {
-	if info == nil {
+func channelEgressPurposeAdvertised(info *SystemInstanceEgressInfo, purpose ChannelEgressPurpose) bool {
+	if info == nil || info.ProtocolVersion != NodeEgressProtocolVersion {
 		return false
 	}
 	if purpose == "" || purpose == ChannelEgressRelayRequest {
-		return info.ProtocolVersion == NodeEgressProtocolVersion
+		return true
 	}
-	return info.ProtocolVersion == NodeEgressProtocolVersion && slices.Contains(info.Purposes, string(purpose))
+	return slices.Contains(info.Purposes, string(purpose))
+}
+
+// channelEgressTargetSupports reports whether a candidate may receive one
+// purpose. Relay keeps the old wire format for every target; other purposes
+// are only sent to a target that explicitly advertises them.
+func channelEgressTargetSupports(instance *model.SystemInstance, purpose ChannelEgressPurpose) bool {
+	if purpose == ChannelEgressRelayRequest {
+		return true
+	}
+	return ChannelEgressSupportedBy(instance, purpose)
 }
 
 // runChannelEgress performs one channel outbound request with the channel's
@@ -155,13 +166,13 @@ func runChannelEgress(ctx context.Context, request ChannelEgressRequest, do func
 				}
 				supported := false
 				for _, target := range targets {
-					if ChannelEgressSupportedBy(target.instance, request.Purpose) {
+					if channelEgressTargetSupports(target.instance, request.Purpose) {
 						supported = true
 						break
 					}
 				}
 				if !supported {
-					return nil, channelEgressReasonError(channelEgressReasonTargetTooOld)
+					return nil, channelEgressTooOldError()
 				}
 			}
 		}
@@ -215,6 +226,17 @@ const (
 	channelEgressReasonTargetTooOld   = "node_egress_target_too_old"
 )
 
+// channelEgressReasonTargetTooOldNote is the operator-facing cause: a purpose
+// newer than plain relay needs a target that advertises it, and a node running
+// an older build cannot.
+const channelEgressReasonTargetTooOldNote = "target instance version is too old"
+
+// channelEgressTooOldError names the target version as the cause, so an operator
+// sees that a non-relay purpose needs a newer target instead of a generic failure.
+func channelEgressTooOldError() error {
+	return nodeEgressErrorf(channelEgressReasonTargetTooOldNote, 0, "")
+}
+
 // channelEgressReasonError keeps the stable node_egress_unavailable code and states
 // the specific reason, so an operator sees why a bound channel could not leave
 // through its node.
@@ -237,6 +259,8 @@ func nodeEgressReasonOf(err error) string {
 		}
 	}
 	switch {
+	case strings.Contains(message, channelEgressReasonTargetTooOldNote):
+		return channelEgressReasonTargetTooOld
 	case strings.Contains(message, nodeEgressReasonDisabledChannel):
 		return channelEgressReasonNodeDisabled
 	case strings.Contains(message, nodeEgressReasonOffline), strings.Contains(message, nodeEgressReasonMissingRelayURL):

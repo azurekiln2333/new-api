@@ -35,25 +35,29 @@ const (
 // the channel, the purpose, the exact upstream URL and the headers the relay
 // asked for; the receiver validates every field against its own snapshot.
 type nodeEgressWSRequest struct {
-	Version         int                `json:"version"`
-	Action          string             `json:"action"`
-	Purpose         string             `json:"purpose"`
-	Source          string             `json:"source"`
-	SourceStartedAt int64              `json:"source_started_at"`
-	Target          string             `json:"target"`
-	StartedAt       int64              `json:"started_at"`
-	Origin          string             `json:"origin"`
-	Timestamp       int64              `json:"timestamp"`
-	Nonce           string             `json:"nonce"`
-	Hop             int                `json:"hop"`
-	ChannelID       int                `json:"channel_id"`
-	Revision        int64              `json:"revision"`
-	ChannelRevision int64              `json:"channel_revision"`
-	PolicyDigest    string             `json:"policy_digest"`
-	URL             string             `json:"url"`
-	Host            string             `json:"host"`
-	Headers         []nodeEgressHeader `json:"headers"`
-	MAC             string             `json:"mac"`
+	Version         int    `json:"version"`
+	Action          string `json:"action"`
+	Purpose         string `json:"purpose"`
+	Source          string `json:"source"`
+	SourceStartedAt int64  `json:"source_started_at"`
+	Target          string `json:"target"`
+	StartedAt       int64  `json:"started_at"`
+	Origin          string `json:"origin"`
+	Timestamp       int64  `json:"timestamp"`
+	Nonce           string `json:"nonce"`
+	Hop             int    `json:"hop"`
+	ChannelID       int    `json:"channel_id"`
+	Revision        int64  `json:"revision"`
+	ChannelRevision int64  `json:"channel_revision"`
+	PolicyDigest    string `json:"policy_digest"`
+	// PolicyDigestVersion selects the scoped digest. Zero is the legacy digest,
+	// which an older receiver re-encodes and compares byte for byte, so the
+	// field is omitted for it.
+	PolicyDigestVersion int                `json:"policy_digest_version,omitempty"`
+	URL                 string             `json:"url"`
+	Host                string             `json:"host"`
+	Headers             []nodeEgressHeader `json:"headers"`
+	MAC                 string             `json:"mac"`
 }
 
 func (request nodeEgressWSRequest) signatureWithMode(domainMode bool) string {
@@ -76,19 +80,37 @@ type nodeEgressRelayTarget struct {
 // source itself, whose published application state matches this snapshot and
 // whose last probe succeeded.
 func nodeEgressRelayTargets(decision *nodeEgressDecision, sourceName string, now int64) []nodeEgressRelayTarget {
+	return nodeEgressRelayTargetsForPurpose(decision, sourceName, now, ChannelEgressRelayRequest)
+}
+
+// nodeEgressRelayTargetsForPurpose filters candidates by what each target
+// advertises. A relay request stays on the old format; other purposes are only
+// sent to a target that can decode the purpose field.
+func nodeEgressRelayTargetsForPurpose(decision *nodeEgressDecision, sourceName string, now int64, purpose ChannelEgressPurpose) []nodeEgressRelayTarget {
 	domainSecret := NodeRelayDomainSecret()
 	domainSecretReady := len(domainSecret) >= 32
 	clear(domainSecret)
 	signingReady := len(nodeEgressSigningKey()) != 0
 	var targets []nodeEgressRelayTarget
 	for name, instance := range decision.allowed {
-		if name == sourceName || !nodeEgressInstanceApplied(instance, decision.revision, decision.channelRevision) {
+		if name == sourceName {
+			continue
+		}
+		// A receiver that cannot read the scoped digest still needs both applied
+		// revisions; a current one validates the channel digest itself.
+		live := nodeEgressLiveInstance(name, now)
+		if live == nil || live.StartedAt != instance.StartedAt {
+			continue
+		}
+		if nodeEgressPeerDigestVersion(live) == 0 && !nodeEgressInstanceApplied(instance, decision.revision, decision.channelRevision) {
 			continue
 		}
 		if domain := NodeRelayDomain(name); domain != "" && domainSecretReady {
 			domainInfo := &SystemInstanceEgressInfo{RelayURL: domain, Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
 			if NodeEgressProbeState(instance, domainInfo, now).Eligible {
-				targets = append(targets, nodeEgressRelayTarget{instance: instance, origin: domain, domainMode: true})
+				if channelEgressTargetSupports(instance, purpose) {
+					targets = append(targets, nodeEgressRelayTarget{instance: instance, origin: domain, domainMode: true})
+				}
 				continue
 			}
 		}
@@ -100,7 +122,7 @@ func nodeEgressRelayTargets(decision *nodeEgressDecision, sourceName string, now
 			continue
 		}
 		origin, err := NodeRelayOrigin(info.Egress.RelayURL)
-		if err == nil && origin == info.Egress.RelayURL && NodeEgressProbeState(instance, info.Egress, now).Eligible {
+		if err == nil && origin == info.Egress.RelayURL && NodeEgressProbeState(instance, info.Egress, now).Eligible && channelEgressTargetSupports(instance, purpose) {
 			targets = append(targets, nodeEgressRelayTarget{instance: instance, origin: info.Egress.RelayURL, domainMode: false})
 		}
 	}
@@ -120,16 +142,16 @@ func DialChannelEgressWebSocket(request ChannelEgressRequest, targetURL string, 
 		return dialNodeEgressUpstreamWebSocket(decision, targetURL, header, request.Settings)
 	}
 	now := common.GetTimestamp()
-	targets := nodeEgressRelayTargets(decision, common.GetNodeIdentity().Name, now)
-	if len(targets) == 0 {
-		return nil, channelEgressReasonError(channelEgressReasonNodeOffline)
-	}
 	if !ChannelEgressAllowedDestination(decision, request.Purpose, http.MethodGet, targetURL, "") {
 		return nil, channelEgressReasonError(channelEgressReasonRefused)
 	}
 	entries, err := nodeEgressBusinessHeaders(header)
 	if err != nil {
 		return nil, channelEgressReasonError(channelEgressReasonRefused)
+	}
+	targets := nodeEgressRelayTargetsForPurpose(decision, common.GetNodeIdentity().Name, now, request.Purpose)
+	if len(targets) == 0 {
+		return nil, channelEgressTooOldError()
 	}
 	var lastErr error
 	for range min(2, len(targets)) {
@@ -144,7 +166,7 @@ func DialChannelEgressWebSocket(request ChannelEgressRequest, targetURL string, 
 			Source: common.GetNodeIdentity().Name, SourceStartedAt: common.StartTime, Target: target.instance.NodeName,
 			StartedAt: target.instance.StartedAt, Origin: target.origin, Timestamp: now, Nonce: rand.Text(), Hop: 1,
 			ChannelID: request.ChannelID, Revision: decision.revision, ChannelRevision: decision.channelRevision,
-			PolicyDigest: decision.digest, URL: targetURL, Headers: entries}
+			PolicyDigestVersion: NodeEgressDigestVersion, PolicyDigest: decision.digest, URL: targetURL, Headers: entries}
 		control.MAC = control.signatureWithMode(target.domainMode)
 		connection, dialErr := dialNodeEgressBridge(target, control)
 		if dialErr == nil {
@@ -298,6 +320,7 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 			control.Purpose != string(ChannelEgressWebSocket) || control.Target != localName || control.Source == "" || control.Source == control.Target ||
 			len(control.Source) > 128 || control.StartedAt != localStart || control.SourceStartedAt <= 0 || len(control.Nonce) < 20 || len(control.Nonce) > 64 ||
 			control.Timestamp < now-60 || control.Timestamp > now+60 || control.Origin != origin || len(control.MAC) != sha256.Size*2 ||
+			control.PolicyDigestVersion != 0 && control.PolicyDigestVersion != NodeEgressDigestVersion ||
 			!hmac.Equal([]byte(control.MAC), []byte(control.signatureWithMode(domainMode))) {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return
@@ -309,8 +332,7 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 		}
 		source := nodeEgressInstance(snapshot, control.Source, now)
 		target := nodeEgressInstance(snapshot, control.Target, now)
-		if source == nil || target == nil || source.StartedAt != control.SourceStartedAt || target.StartedAt != localStart ||
-			!nodeEgressInstanceApplied(source, control.Revision, control.ChannelRevision) || !nodeEgressLocalApplied(control.Revision) || !nodeEgressLocalChannelsApplied(control.ChannelRevision) {
+		if source == nil || target == nil || source.StartedAt != control.SourceStartedAt || target.StartedAt != localStart {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -320,10 +342,31 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 				_ = common.UnmarshalJsonStr(*channel.Setting, &settings)
 			}
 		}
-		decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, control.ChannelID, settings, now, false)
-		if err != nil || decision.revision != control.Revision || decision.channelRevision != control.ChannelRevision ||
-			decision.digest != control.PolicyDigest || decision.allowed[control.Target] == nil ||
-			!ChannelEgressAllowedDestination(decision, ChannelEgressWebSocket, http.MethodGet, control.URL, control.Host) {
+		var decision *nodeEgressDecision
+		// The scoped digest is computed from the receiver's own rows, so an
+		// unrelated write on either side cannot break a live WebSocket bridge.
+		// Version 0 preserves the old exact-revision contract for an old sender.
+		sourceApplied := nodeEgressInstanceApplied(source, control.Revision, control.ChannelRevision)
+		targetApplied := nodeEgressInstanceApplied(target, control.Revision, control.ChannelRevision)
+		if !nodeEgressLocalApplied(control.Revision) || !nodeEgressLocalChannelsApplied(control.ChannelRevision) ||
+			control.PolicyDigestVersion == 0 && (!sourceApplied || !targetApplied) {
+			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		decision, err = resolveNodeEgressPolicyForSnapshot(snapshot, control.ChannelID, settings, now, false)
+		if err != nil {
+			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		decisionDigest := decision.digest
+		if control.PolicyDigestVersion == 0 {
+			decisionDigest, err = nodeEgressLegacyDecisionDigest(snapshot, decision)
+		}
+		if err != nil || decisionDigest != control.PolicyDigest {
+			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if decision.allowed[control.Target] == nil || !ChannelEgressAllowedDestination(decision, ChannelEgressWebSocket, http.MethodGet, control.URL, control.Host) {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return
 		}

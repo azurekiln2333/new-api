@@ -1881,6 +1881,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		digestVersion int
 	}
 	var candidates []egressCandidate
+	purposeUnsupported := false
 	for name, instance := range decision.allowed {
 		if name == sourceName {
 			continue
@@ -1889,6 +1890,12 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		// heartbeat row, not from the snapshot's older heartbeat copy.
 		live := nodeEgressLiveInstance(name, now)
 		if live == nil || live.StartedAt != instance.StartedAt {
+			continue
+		}
+		// A purpose the target does not advertise is never put on the wire: an
+		// older receiver re-encodes the control and rejects the extra field.
+		if !channelEgressTargetSupports(live, transport.purpose) {
+			purposeUnsupported = true
 			continue
 		}
 		digestVersion := nodeEgressPeerDigestVersion(live)
@@ -1918,6 +1925,11 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		}
 	}
 	if len(candidates) == 0 {
+		// A live target that cannot carry this purpose is a version gap, not an
+		// outage, and it is reported as such instead of falling back locally.
+		if transport.purpose != ChannelEgressRelayRequest && purposeUnsupported {
+			return nil, channelEgressTooOldError()
+		}
 		return nil, nodeEgressErrorf(nodeEgressReasonOffline, transport.channelID, "")
 	}
 	headers, err := nodeEgressBusinessHeaders(req.Header)
@@ -1940,10 +1952,17 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 			return nil, nodeEgressErrorf(nodeEgressReasonRejected, transport.channelID, "")
 		}
 	}
+	// Plain relay must keep the old wire format so an older target can still
+	// serve it. Non-relay purposes are only sent after candidate filtering has
+	// confirmed the target advertises them.
+	purposeOnWire := transport.purpose
+	if purposeOnWire == ChannelEgressRelayRequest {
+		purposeOnWire = ""
+	}
 	control := nodeEgressRelayRequest{Version: NodeEgressProtocolVersion, Action: "relay", Source: sourceName, SourceStartedAt: source.StartedAt,
 		Hop: 1, ChannelID: transport.channelID, Revision: decision.revision, ChannelRevision: decision.channelRevision,
 		PolicyDigest: decision.digest, PolicyDigestVersion: NodeEgressDigestVersion,
-		ChannelTest: channelTest, Purpose: string(transport.purpose), Method: req.Method, URL: req.URL.String(), Host: req.Host,
+		ChannelTest: channelTest, Purpose: string(purposeOnWire), Method: req.Method, URL: req.URL.String(), Host: req.Host,
 		Headers: headers, BodySize: size, BodyHash: hex.EncodeToString(bodyHash.Sum(nil))}
 	var lastErr error
 	for attempt := range min(2, len(candidates)) {
