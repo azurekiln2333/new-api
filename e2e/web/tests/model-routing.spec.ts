@@ -1061,6 +1061,26 @@ for (const width of [1440, 390]) {
       expect(await list.getByRole('listitem').evaluateAll((items) => items.map((item) => item.getAttribute('data-route-entry-id'))))
         .toEqual([first, third, second])
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      // The card, the Key list, the channel priority panel and both toolbar
+      // rows must stay inside the viewport at narrow widths, including the
+      // Renumber priorities buttons.
+      const priorityPanel = card.getByRole('region', { name: 'Channel priority', exact: true })
+      for (const panel of [card, list, priorityPanel]) {
+        await expect.poll(() => panel.evaluate((element) => {
+          const bounds = element.getBoundingClientRect()
+          return element.scrollWidth <= element.clientWidth + 1 && bounds.left >= -1 && bounds.right <= window.innerWidth + 1
+        })).toBe(true)
+      }
+      for (const button of [
+        card.getByRole('button', { name: 'Renumber Key priorities', exact: true }),
+        card.getByRole('button', { name: 'Apply to global', exact: true }),
+        priorityPanel.getByRole('button', { name: 'Renumber channel priorities', exact: true }),
+      ]) {
+        const bounds = await button.boundingBox()
+        if (!bounds) throw new Error('The R98 toolbar button has no geometry')
+        expect(bounds.x).toBeGreaterThanOrEqual(-1)
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width + 1)
+      }
       await page.screenshot({ path: testInfo.outputPath(`zero-priority-renumber-${width}.png`), fullPage: true })
     } finally {
       for (const id of channels) await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })

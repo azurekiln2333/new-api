@@ -396,7 +396,7 @@ export function ModelKeyRouteCard(props: {
             </Button>
           )}
           {expanded && snapshot && snapshot.items.length > 0 && (
-            <div className='flex justify-end gap-2 pr-4 max-sm:basis-full max-sm:pb-3'>
+            <div className='flex min-w-0 flex-wrap justify-end gap-2 pr-4 max-sm:basis-full max-sm:pb-3'>
               <Tooltip>
                 <TooltipTrigger
                   render={
