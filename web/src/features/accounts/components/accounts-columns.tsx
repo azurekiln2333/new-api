@@ -39,6 +39,7 @@ import type { Account, UnifiedAccountRow } from '../types'
 import { formatPlatformLabel, platformIconKey, canonicalPlatform } from './account-platform'
 import { AccountStatusPill } from './account-status'
 import { AccountUsageMeter } from './account-usage-meter'
+import { summarizeAccountUsage } from '../lib/usage-summary'
 
 /**
  * Icon-only row action. Every row control is the same 32px square with an
@@ -231,6 +232,22 @@ export function useAccountsColumns(props: {
       header: t('Account'),
       size: 260,
       meta: { mobileTitle: true },
+      accessorFn: (row) =>
+        accountRowTitles(
+          row.kind === 'native'
+            ? {
+                kind: 'native',
+                name: row.name,
+                type: row.type,
+                account: row.account,
+              }
+            : {
+                kind: 'cpa',
+                name: row.name,
+                type: row.type,
+                credential: row.credential,
+              }
+        ).title,
       cell: ({ row }) => {
         const original = row.original
         const { title, subtitle } = accountRowTitles(
@@ -373,6 +390,12 @@ export function useAccountsColumns(props: {
       id: 'usage',
       header: t('Plan usage'),
       size: 250,
+      accessorFn: (row) =>
+        summarizeAccountUsage(
+          row.kind === 'native'
+            ? row.account.usage_snapshot
+            : row.credential.usage_snapshot?.usage
+        ).windows.map((window) => `${window.label}:${window.percent ?? ''}`),
       cell: ({ row }) => {
         const original = row.original
         const refreshing = props.refreshingRowIds.has(original.rowId)
@@ -404,6 +427,8 @@ export function useAccountsColumns(props: {
       id: 'group_tags',
       header: t('Group & tags'),
       size: 180,
+      accessorFn: (row) =>
+        [row.group_name ?? '', ...(row.tags ?? [])].filter(Boolean).join(' '),
       meta: { mobileHidden: true },
       cell: ({ row }) => {
         const groupName = row.original.group_name?.trim()
@@ -418,16 +443,11 @@ export function useAccountsColumns(props: {
                 {groupName}
               </Badge>
             )}
-            {tags.slice(0, 2).map((tag) => (
+            {tags.map((tag) => (
               <Badge key={tag} variant='outline' className='max-w-24 truncate'>
                 {tag}
               </Badge>
             ))}
-            {tags.length > 2 && (
-              <Badge variant='outline' className='shrink-0'>
-                +{tags.length - 2}
-              </Badge>
-            )}
           </div>
         )
       },
@@ -436,6 +456,10 @@ export function useAccountsColumns(props: {
       id: 'scheduling',
       header: t('Scheduling'),
       size: 160,
+      accessorFn: (row) =>
+        row.kind === 'native'
+          ? `${row.account.priority}/${row.account.weight ?? 0}/${row.account.concurrency}`
+          : '',
       meta: { mobileHidden: true },
       cell: ({ row }) => {
         if (row.original.kind !== 'native') {
@@ -470,6 +494,10 @@ export function useAccountsColumns(props: {
       id: 'expires_at',
       header: t('Expires'),
       size: 140,
+      accessorFn: (row) =>
+        row.kind === 'native'
+          ? (row.account.expires_at ?? '')
+          : cpaExpiry(row.credential),
       meta: { mobileHidden: true },
       cell: ({ row }) => {
         if (row.original.kind === 'native') {
@@ -492,6 +520,7 @@ export function useAccountsColumns(props: {
       id: 'actions',
       header: t('Actions'),
       size: 118,
+      enableHiding: false,
       meta: { pinned: 'right' },
       cell: ({ row }) => {
         const original = row.original

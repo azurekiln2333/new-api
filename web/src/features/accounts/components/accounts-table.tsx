@@ -693,6 +693,84 @@ function AccountsTableContent() {
     })
   }, [])
 
+  // Refresh results are written into the list cache before the refetch settles
+  // so the row, its card and the details dialog all show the new snapshot
+  // immediately. The refetch then reconciles with the stored server value.
+  const applyUsageResults = useCallback(
+    (results: AccountUsageBatchItem[]) => {
+      const byAccount = new Map<number, AccountUsage>()
+      const byCredential = new Map<string, AccountUsage>()
+      for (const result of results) {
+        const snapshot = result.usage_snapshot
+        if (!snapshot) continue
+        if (typeof result.id === 'number') {
+          byAccount.set(result.id, snapshot)
+          continue
+        }
+        if (result.source_id && result.auth_index) {
+          byCredential.set(`${result.source_id}:${result.auth_index}`, snapshot)
+        }
+      }
+      if (byAccount.size === 0 && byCredential.size === 0) return
+      // Only the pages currently on screen are rewritten. Other cached pages
+      // were invalidated by a filter change; writing them would also clear the
+      // invalidated flag and show stale rows again on return.
+      const credentialQueryKey = [...scope.queryKey, 'credentials']
+      for (const query of client
+        .getQueryCache()
+        .findAll({ queryKey: credentialQueryKey })) {
+        if (query.getObserversCount() === 0) continue
+        client.setQueryData<AccountCredentialListResponse>(
+          query.queryKey,
+          (previous) => {
+            if (!previous || !Array.isArray(previous.items)) return undefined
+            const items = previous.items.map((row) => {
+              if (row.kind === 'native') {
+                const account = (row as Record<string, unknown>).account as
+                  | Account
+                  | undefined
+                const snapshot = account ? byAccount.get(account.id) : undefined
+                if (!account || !snapshot) return row
+                return {
+                  ...row,
+                  account: {
+                    ...account,
+                    usage_snapshot: snapshot,
+                    usage_fetched_at: snapshot.fetched_at,
+                  },
+                }
+              }
+              const credential = (
+                row as Extract<UnifiedAccountRow, { kind: 'cpa' }>
+              ).credential
+              const sourceId = credential.source_id
+              if (!sourceId) return row
+              const snapshot = byCredential.get(
+                `${sourceId}:${credential.auth_index}`
+              )
+              if (!snapshot) return row
+              return {
+                ...row,
+                credential: {
+                  ...credential,
+                  usage_snapshot: {
+                    usage: snapshot,
+                    fetched_at: snapshot.fetched_at,
+                  },
+                },
+              }
+            })
+            const changed = items.some(
+              (item, index) => item !== previous.items[index]
+            )
+            return changed ? { ...previous, items } : undefined
+          }
+        )
+      }
+    },
+    [client, scope.queryKey]
+  )
+
   // Mixed batch refresh: up to 100 items per request, local ids and CPA
   // credentials in the same call. Progress and the failure count stay visible
   // until the next refresh starts.
@@ -717,6 +795,7 @@ function AccountsTableContent() {
             if (!owner.isCurrent()) return
             const list = Array.isArray(results) ? results : []
             failed += list.filter((entry) => entry.success === false).length
+            applyUsageResults(list)
             done += chunk.length
             setRefreshFeedback({
               running: done < items.length,
@@ -765,6 +844,7 @@ function AccountsTableContent() {
       markRefreshing([key], true)
       try {
         const results = await batchRefreshAccountUsage([item])
+        applyUsageResults(Array.isArray(results) ? results : [])
         const failedEntry = (results ?? []).find(
           (entry: AccountUsageBatchItem) => entry.success === false
         )
@@ -792,7 +872,14 @@ function AccountsTableContent() {
         markRefreshing([key], false)
       }
     },
-    [client, cpaSourceStops, markRefreshing, scope.queryKey, stopCpaSource]
+    [
+      applyUsageResults,
+      client,
+      cpaSourceStops,
+      markRefreshing,
+      scope.queryKey,
+      stopCpaSource,
+    ]
   )
 
   const deletion = useMutation({
