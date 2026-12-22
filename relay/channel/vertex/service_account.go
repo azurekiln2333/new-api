@@ -164,12 +164,13 @@ func requestAccessToken(creds Credentials, proxy string) (string, time.Duration,
 
 // requestAccessTokenForChannel signs a JWT and exchanges it through the
 // channel's egress policy and channel proxy, so a bound channel obtains its
-// Google access token from its bound node.
+// Google access token from its bound node. A direct channel keeps the legacy
+// exchange hook, so its proxy behavior is unchanged.
 func requestAccessTokenForChannel(creds Credentials, channelID int, settings dto.ChannelSettings) (string, time.Duration, error) {
+	if settings.EgressNodeMode == "" || settings.EgressNodeMode == dto.EgressNodeModeDirect {
+		return fetchAccessToken(creds, settings.Proxy)
+	}
 	return requestAccessTokenWithClient(creds, func() (*http.Client, error) {
-		if settings.EgressNodeMode == "" || settings.EgressNodeMode == dto.EgressNodeModeDirect {
-			return service.GetHttpClientWithProxy(settings.Proxy)
-		}
 		return service.ChannelEgressClient(context.Background(), service.ChannelEgressRequest{
 			ChannelID: channelID, Settings: settings, Purpose: service.ChannelEgressCredential,
 		})
