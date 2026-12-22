@@ -325,7 +325,7 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		snapshot := nodeEgressRuntimeSnapshot()
+		snapshot := nodeEgressSnapshotWait(r.Context())
 		if !nodeEgressSnapshotIsCurrent(snapshot) {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return
