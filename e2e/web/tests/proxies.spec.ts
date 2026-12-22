@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 
 import { loginAsRoot } from './helpers/auth'
 
@@ -110,6 +110,53 @@ for (const width of [1440, 375]) {
       await expect(edit).toHaveCount(0)
       await page.reload()
       await expect(page.getByText(`${name}-edited`, { exact: true })).toBeVisible()
+
+      // Probes and quality checks run from the browser session without a step-up.
+      // The fixture host is unreachable, so the probe itself may fail; what
+      // matters is that the server answered the call instead of demanding a
+      // proof. They run before the delete below removes the row.
+      const verificationRequests: string[] = []
+      const onVerify = (request: Request): void => {
+        if (new URL(request.url()).pathname === '/api/verify') {
+          verificationRequests.push(request.url())
+        }
+      }
+      page.on('request', onVerify)
+      await page.getByRole('button', { name: `Test ${name}-edited`, exact: true }).click()
+      const check = page.getByRole('dialog', { name: 'Test proxy', exact: true })
+      const testResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/api/proxy/${editId}/test` &&
+          response.request().method() === 'POST'
+      )
+      await check.getByRole('button', { name: 'Run check', exact: true }).click()
+      expect((await testResponse).status()).not.toBe(403)
+      await expect(
+        page.getByRole('dialog', { name: 'Security verification' })
+      ).toHaveCount(0)
+      await check
+        .locator('[data-slot="dialog-footer"]')
+        .getByRole('button', { name: 'Close', exact: true })
+        .click()
+      await page.getByRole('button', { name: `Check quality ${name}-edited`, exact: true }).click()
+      const quality = page.getByRole('dialog', { name: 'Proxy quality', exact: true })
+      const qualityResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/api/proxy/${editId}/quality` &&
+          response.request().method() === 'POST'
+      )
+      await quality.getByRole('button', { name: 'Run check', exact: true }).click()
+      expect((await qualityResponse).status()).not.toBe(403)
+      await expect(
+        page.getByRole('dialog', { name: 'Security verification' })
+      ).toHaveCount(0)
+      await quality
+        .locator('[data-slot="dialog-footer"]')
+        .getByRole('button', { name: 'Close', exact: true })
+        .click()
+      page.off('request', onVerify)
+      expect(verificationRequests).toHaveLength(0)
+
       await page.getByRole('button', { name: `Delete ${name}-edited`, exact: true }).click()
       const removed = page.waitForResponse(
         (response) =>

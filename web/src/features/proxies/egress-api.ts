@@ -48,7 +48,19 @@ export interface EgressEndpoint {
   latency_ms: number | null
   checked_at: number | null
   bound_channel_count: number
+  /** Probe observation fields appended by the egress probe backend.
+   *  Optional here so older servers that omit them still work. */
+  last_checked_at?: number | null
+  last_success_at?: number | null
+  probe_state?: EgressProbeState | string
+  failure_reason?: string
+  failure_detail?: string
+  observed_by?: string
+  is_local?: boolean
+  instance_online?: boolean
 }
+
+export type EgressProbeState = 'online' | 'failed' | 'syncing' | 'unknown'
 
 export interface EgressGroup {
   id: string
@@ -88,6 +100,14 @@ export interface EgressEndpointTestResult {
   latency_ms: number | null
   checked_at: number | null
   unavailable_reason: string
+  last_checked_at?: number | null
+  last_success_at?: number | null
+  probe_state?: EgressProbeState | string
+  failure_reason?: string
+  failure_detail?: string
+  observed_by?: string
+  is_local?: boolean
+  instance_online?: boolean
 }
 
 interface Envelope<T> {
@@ -168,15 +188,25 @@ export class EgressIdError extends Error {
   }
 }
 
+function sessionOptions(signal: AbortSignal) {
+  // Session-scoped egress actions no longer require a step-up proof; keep
+  // the fresh-auth branch in the request interceptor off for them.
+  return { signal, singleUseAuthorization: false }
+}
+
 export async function createEgressGroup(
   input: EgressGroupInput,
   proof: string,
   signal: AbortSignal
 ): Promise<EgressGroup> {
+  // The server now authorizes group create/update with the root browser
+  // session only; the proof parameter is kept for source compatibility and
+  // is never sent.
+  void proof
   const response = await api.post<Envelope<EgressGroup>>(
     '/api/proxy/egress/groups',
     input,
-    proofOptions(proof, signal)
+    sessionOptions(signal)
   )
   return resultData(response.data)
 }
@@ -188,10 +218,11 @@ export async function updateEgressGroup(
   proof: string,
   signal: AbortSignal
 ): Promise<EgressGroup> {
+  void proof
   const response = await api.put<Envelope<EgressGroup>>(
     `/api/proxy/egress/groups/${encodeURIComponent(id)}`,
     { ...input, expected_revision },
-    proofOptions(proof, signal)
+    sessionOptions(signal)
   )
   return resultData(response.data)
 }
@@ -215,34 +246,37 @@ export async function deleteEgressGroup(
 export async function updateEgressEndpointDomain(
   id: string,
   domain: string,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<void> {
+  // Saving or clearing a domain only decides the connection address; the
+  // peer is still authenticated by inner mTLS and HMAC, so no step-up proof
+  // is requested. The proof argument stays for source compatibility.
+  void proof
   const response = await api.put<Envelope<unknown>>(
     `/api/proxy/egress/endpoints/${encodeURIComponent(id)}/domain`,
     { domain },
-    proofOptions(proof, signal)
+    sessionOptions(signal)
   )
   requireSuccess(response.data)
 }
 
 export async function testEgressEndpoint(
   id: string,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<EgressEndpointTestResult> {
+  void proof
   const response = await api.post<Envelope<EgressEndpointTestResult>>(
     `/api/proxy/egress/endpoints/${encodeURIComponent(id)}/test`,
     undefined,
-    proofOptions(proof, signal)
+    sessionOptions(signal)
   )
   return resultData(response.data)
 }
 
+// Only delete-eGroup still needs a single-use proof; domain edits, endpoint
+// probes and group create/update are authorized by the root browser session.
 export const EGRESS_PROOF_ACTIONS = {
-  createGroup: 'egress_group_create',
-  updateGroup: 'egress_group_update',
   deleteGroup: 'egress_group_delete',
-  testEndpoint: 'egress_endpoint_test',
-  updateDomain: 'egress_endpoint_domain',
 } as const

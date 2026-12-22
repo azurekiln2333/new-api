@@ -147,7 +147,7 @@ func UpdateEgressEndpointDomain(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid egress data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "egress_endpoint_domain", []int{id})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
