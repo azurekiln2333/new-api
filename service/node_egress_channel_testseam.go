@@ -2,11 +2,13 @@ package service
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gorilla/websocket"
 )
 
@@ -127,6 +129,17 @@ func SetNodeEgressWSDialForTest(dial func(websocket.Dialer, string, []byte) (*we
 func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http.Header) (*websocket.Conn, error)) {
 	requireTestProcess("SetNodeEgressUpstreamWSDialForTest")
 	nodeEgressUpstreamWSDial = dial
+}
+
+// SetNodeEgressUpstreamClientFactoryForTest replaces the bound node's upstream
+// dialer for one test and returns the previous factory. A fixture outside
+// package service uses it to point the bound node at its own TLS listener
+// while keeping node-a's local dialer counted.
+func SetNodeEgressUpstreamClientFactoryForTest(factory func(dto.ChannelSettings, *url.URL) *http.Client) func(dto.ChannelSettings, *url.URL) *http.Client {
+	requireTestProcess("SetNodeEgressUpstreamClientFactoryForTest")
+	previous := nodeEgressUpstreamClientFactory
+	nodeEgressUpstreamClientFactory = factory
+	return previous
 }
 
 // GetHttpClientForTest returns the shared direct client a fixture replaces to

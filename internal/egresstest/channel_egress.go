@@ -35,8 +35,12 @@ type ChannelEgressFixture struct {
 	T                  *testing.T
 	Channel            *model.Channel
 	Settings           dto.ChannelSettings
-	UpstreamHits       atomic.Int32
-	UpstreamURL        atomic.Value
+	UpstreamHits atomic.Int32
+	// ServeUpstream answers the bound node's upstream request instead of the
+	// generic JSON reply. It returns handled=false for a request the default
+	// reply should serve.
+	ServeUpstream func(*http.Request) (*http.Response, bool)
+	UpstreamURL   atomic.Value
 	UpstreamBody       atomic.Value
 	UpstreamTrace      atomic.Value
 	UpstreamReply      atomic.Value
@@ -174,6 +178,17 @@ func SetupChannelEgressFixture(t *testing.T, options ChannelEgressOptions) *Chan
 		fixture.UpstreamBody.Store(string(body))
 		trace, _ := fixture.UpstreamTrace.Load().([]string)
 		fixture.UpstreamTrace.Store(append(trace, r.Method+" "+r.URL.Path))
+		if fixture.ServeUpstream != nil {
+			if response, handled := fixture.ServeUpstream(r); handled {
+				for name, values := range response.Header {
+					w.Header()[name] = values
+				}
+				w.WriteHeader(response.StatusCode)
+				_, _ = io.Copy(w, response.Body)
+				_ = response.Body.Close()
+				return
+			}
+		}
 		reply, _ := fixture.UpstreamReply.Load().(string)
 		if dynamic, ok := fixture.ReplyFunc.Load().(func(*http.Request) string); ok {
 			reply = dynamic(r)
@@ -204,6 +219,14 @@ func SetupChannelEgressFixture(t *testing.T, options ChannelEgressOptions) *Chan
 	require.NoError(t, service.PublishNodeEgressRuntimeSnapshot(t.Context()))
 	require.NoError(t, service.MarkEgressTopicsAppliedForTest(0, 0))
 	require.NoError(t, service.ObserveEgressTargetsForTest())
+
+	// The bound node dials this fixture's TLS upstream through its own upstream
+	// client, which the service exposes as a test seam. Node-a still only has the
+	// counting dialer below, so a local direct dial stays visible as a count.
+	previousUpstreamFactory := service.SetNodeEgressUpstreamClientFactoryForTest(func(_ dto.ChannelSettings, _ *url.URL) *http.Client {
+		return upstream.Client()
+	})
+	restore(func() { service.SetNodeEgressUpstreamClientFactoryForTest(previousUpstreamFactory) })
 
 	countingDial := &http.Transport{Proxy: nil, DialContext: localDirectDial(fixture)}
 	prevDefaultTransport, prevHTTPClient := http.DefaultTransport, service.GetHttpClientForTest()
