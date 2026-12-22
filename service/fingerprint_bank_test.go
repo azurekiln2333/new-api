@@ -144,10 +144,14 @@ func resetFingerprintBankState() {
 	fingerprintBankState.mu.Unlock()
 }
 
-// testFetcher builds the production fetcher against a local test server instead
-// of the two fixed official hosts.
+// testFetcher builds the production fetcher semantics (bounded reads, no
+// redirects) against a local test server instead of the two fixed official
+// hosts.
 func testFetcher(sources ...string) *fingerprintBankFetcher {
-	return &fingerprintBankFetcher{client: &http.Client{}, sources: sources}
+	return &fingerprintBankFetcher{
+		client:  &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		sources: sources,
+	}
 }
 
 func mustVendoredModelIDs(t *testing.T) []string {
@@ -264,6 +268,25 @@ func TestFingerprintBankUpdateFallsBackToMirror(t *testing.T) {
 	status, err := fingerprintBankUpdate(context.Background(), testFetcher(primary.URL+"/data/", mirror.URL+"/data/"), 7)
 	require.NoError(t, err)
 	assert.Equal(t, latest.builtAt, status.BuiltAt)
+}
+
+func TestFingerprintBankOnlyReadsTheFixedSources(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	target := newPublishedBankServer(t, latest)
+	// Both published bases are HTTPS; a redirect is refused instead of followed,
+	// so a compromised or misconfigured host cannot move the download elsewhere.
+	for _, source := range fingerprintBankSources {
+		assert.True(t, strings.HasPrefix(source, "https://"), source)
+	}
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(redirecting.Close)
+
+	_, err := fingerprintBankUpdate(context.Background(), testFetcher(redirecting.URL+"/data/"), 7)
+	require.Error(t, err)
+	assert.Equal(t, "builtin", currentFingerprintBankStatus().Source)
 }
 
 func TestFingerprintBankUpdateRejectsOversizedResponses(t *testing.T) {
