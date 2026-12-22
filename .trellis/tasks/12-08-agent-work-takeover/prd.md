@@ -810,3 +810,5 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - 绑定节点覆盖全部上游请求（p40，`feat/egress-node-coverage-20261222`）：拉模型、余额、Codex 用量、换令牌、AWS、Coze、Dify、Replicate、百度、Vertex、Midjourney、任务插件、视频下载、WebSocket。渠道代理同样覆盖；测试的全部入口都算；加防漏测试，新增渠道请求没走统一入口时 CI 失败。
 - 渠道表单的出口节点放在代理设置上面（p59）。
 - 审查、PR、CI、合并、发布由 Codex wAC:p5E 负责，任务书 `brief-codex-root-20261222.md`。
+- 多密钥渠道测试（p4X，`fix/channel-test-key-selection-20261222`）：不指定密钥时也能选中配置了该模型的密钥；上游拒绝记录不再永久拦截测试，成功即清除；没有可用密钥时写明具体原因和密钥。
+- 指纹库（p4W，`feat/fingerprint-bank-update-20261222`）：指纹页一键更新到官方库，校验后切换，多实例同步，可切回内置库。
