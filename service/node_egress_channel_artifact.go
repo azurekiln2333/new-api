@@ -467,6 +467,13 @@ func nodeEgressArtifactInternalRequest(r *http.Request, expectedOrigin string) b
 	if rawOrigin == "" {
 		rawOrigin = os.Getenv("NODE_RELAY_URL")
 	}
+	if rawOrigin == "" {
+		// A non-domain deployment names its relay address only in the node's own
+		// configuration, exactly like the relay endpoint does.
+		if local := configuredNodeEgress(); local != nil && local.Ready {
+			rawOrigin = local.RelayURL
+		}
+	}
 	origin, err := NodeRelayOrigin(rawOrigin)
 	if err != nil {
 		return false
