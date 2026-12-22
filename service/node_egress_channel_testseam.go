@@ -1,6 +1,9 @@
 package service
 
 import (
+	"context"
+	"crypto/tls"
+	"net"
 	"net/http"
 	"net/url"
 	"testing"
@@ -106,6 +109,14 @@ func NodeEgressRelayHandlerForTest(localNodeName string, localStartTime int64) h
 	})
 }
 
+// NodeEgressDomainRelayHandlerForTest pins the domain tunnel listener to one
+// node identity, so a fixture can serve the inner mTLS relay and artifact
+// endpoints at the node's bound domain.
+func NodeEgressDomainRelayHandlerForTest(localNodeName string, localStartTime int64) http.Handler {
+	requireTestProcess("NodeEgressDomainRelayHandlerForTest")
+	return nodeDomainRelayHandlerForIdentity(localNodeName, localStartTime)
+}
+
 // NodeEgressWSHandlerForTest pins the WebSocket bridge to one node identity.
 func NodeEgressWSHandlerForTest(expectedOrigin, localNodeName string, localStartTime int64, domainMode bool) http.Handler {
 	requireTestProcess("NodeEgressWSHandlerForTest")
@@ -129,6 +140,38 @@ func SetNodeEgressWSDialForTest(dial func(websocket.Dialer, string, []byte) (*we
 func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http.Header) (*websocket.Conn, error)) {
 	requireTestProcess("SetNodeEgressUpstreamWSDialForTest")
 	nodeEgressUpstreamWSDial = dial
+}
+
+// DebugArtifactGatesForTest logs every artifact receiver gate a test hits and
+// returns the cleanup that restores the previous hook. It only reports, so it
+// cannot change a forwarding decision.
+func DebugArtifactGatesForTest(t *testing.T) func() {
+	requireTestProcess("DebugArtifactGatesForTest")
+	previous := nodeEgressArtifactGateHook
+	nodeEgressArtifactGateHook = func(gate string) { t.Logf("artifact receiver gate: %s", gate) }
+	return func() { nodeEgressArtifactGateHook = previous }
+}
+
+// SetNodeEgressDomainDialForTest replaces the outer dial of the domain tunnel
+// for one test and returns the previous dialer. A fixture outside package
+// service uses it to reach its loopback reverse proxy without tripping the
+// local direct dialer installed to detect fallback.
+func SetNodeEgressDomainDialForTest(dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+	requireTestProcess("SetNodeEgressDomainDialForTest")
+	previous := nodeDomainDialContext
+	nodeDomainDialContext = dial
+	return previous
+}
+
+// SetNodeEgressDomainOuterTLSConfigForTest replaces the outer TLS client
+// configuration of the domain tunnel for one test and returns the previous
+// builder. A fixture uses it to present its own loopback reverse proxy's client
+// certificate instead of a cluster CA one.
+func SetNodeEgressDomainOuterTLSConfigForTest(config func(string) *tls.Config) func(string) *tls.Config {
+	requireTestProcess("SetNodeEgressDomainOuterTLSConfigForTest")
+	previous := nodeDomainOuterTLSConfig
+	nodeDomainOuterTLSConfig = config
+	return previous
 }
 
 // SetNodeEgressUpstreamClientFactoryForTest replaces the bound node's upstream

@@ -2,6 +2,7 @@ package egresstest
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -72,7 +73,7 @@ func SetupChannelEgressFixture(t *testing.T, options ChannelEgressOptions) *Chan
 
 	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}, &model.Channel{}, &model.EgressEndpoint{},
 		&model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemTask{}, &model.SystemTaskLock{},
-		&model.Option{}, &model.Midjourney{}, &model.Task{}))
+		&model.Option{}, &model.Midjourney{}, &model.Task{}, &model.User{}))
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
@@ -150,7 +151,7 @@ func SetupChannelEgressFixture(t *testing.T, options ChannelEgressOptions) *Chan
 		channelType = constant.ChannelTypeOpenAI
 	}
 	fixture.Channel = &model.Channel{Type: channelType, Key: "sk-test", Name: "egress-coverage-test",
-		Models: "gpt-4o", Group: "default", BaseURL: &baseURL, Setting: &setting}
+		Models: "gpt-4o", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &baseURL, Setting: &setting}
 	require.NoError(t, model.DB.Create(fixture.Channel).Error)
 	fixture.Settings = settings
 
@@ -169,7 +170,6 @@ func SetupChannelEgressFixture(t *testing.T, options ChannelEgressOptions) *Chan
 	require.NoError(t, err)
 	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "node-a", StartedAt: common.StartTime, LastSeenAt: now, Info: string(infoBytes)}).Error)
 	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "node-b", StartedAt: common.StartTime + 1, LastSeenAt: now, Info: string(infoBytes)}).Error)
-	require.NoError(t, service.MarkEgressTopicsAppliedForTest(revisions[model.SyncTopicEgress], revisions[model.SyncTopicChannels]))
 
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fixture.UpstreamHits.Add(1)
@@ -204,7 +204,7 @@ func SetupChannelEgressFixture(t *testing.T, options ChannelEgressOptions) *Chan
 
 	// Point the fixture channel's base host at node-b's upstream TLS listener so
 	// the real receiver dialer reaches it while node-a's dialer stays counted.
-	nodeBHandler := service.NodeEgressRelayHandlerForTest("node-b", common.StartTime+1)
+	nodeBHandler := service.NodeEgressDomainRelayHandlerForTest("node-b", common.StartTime+1)
 	outerProxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.TLS = nil
 		nodeBHandler.ServeHTTP(w, r)
@@ -221,12 +221,27 @@ func SetupChannelEgressFixture(t *testing.T, options ChannelEgressOptions) *Chan
 	require.NoError(t, service.ObserveEgressTargetsForTest())
 
 	// The bound node dials this fixture's TLS upstream through its own upstream
-	// client, which the service exposes as a test seam. Node-a still only has the
+	// client, which the service exposes as a test seam. The target keeps the URL
+	// the request named, so the receiver's own host and redirect rules still run;
+	// only the socket is pinned to the local listener. Node-a still only has the
 	// counting dialer below, so a local direct dial stays visible as a count.
-	previousUpstreamFactory := service.SetNodeEgressUpstreamClientFactoryForTest(func(_ dto.ChannelSettings, _ *url.URL) *http.Client {
-		return upstream.Client()
+	previousUpstreamFactory := service.SetNodeEgressUpstreamClientFactoryForTest(func(_ dto.ChannelSettings, target *url.URL) *http.Client {
+		return fixture.nodeEgressUpstreamClient(target)
 	})
 	restore(func() { service.SetNodeEgressUpstreamClientFactoryForTest(previousUpstreamFactory) })
+
+	// Artifact control frames travel through the domain tunnel to node-b, so
+	// the local direct dialer must not intercept that one internal hop.
+	prevDomainDial := service.SetNodeEgressDomainDialForTest(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsedProxy.Host)
+	})
+	restore(func() { service.SetNodeEgressDomainDialForTest(prevDomainDial) })
+	prevOuterTLS := service.SetNodeEgressDomainOuterTLSConfigForTest(func(serverName string) *tls.Config {
+		config := outerProxy.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		config.ServerName = serverName
+		return config
+	})
+	restore(func() { service.SetNodeEgressDomainOuterTLSConfigForTest(prevOuterTLS) })
 
 	countingDial := &http.Transport{Proxy: nil, DialContext: localDirectDial(fixture)}
 	prevDefaultTransport, prevHTTPClient := http.DefaultTransport, service.GetHttpClientForTest()
@@ -262,4 +277,22 @@ func rewriteHostPort(raw, port string) string {
 	}
 	parsed.Host = net.JoinHostPort(parsed.Hostname(), port)
 	return parsed.String()
+}
+
+// nodeEgressUpstreamClient is the bound node's upstream dial for these fixtures:
+// it keeps the destination the request named and only pins the socket to the
+// fixture's local TLS listener, so the receiver's host, redirect and header
+// rules stay under test while the peer's real dialer is replaced.
+func (fixture *ChannelEgressFixture) nodeEgressUpstreamClient(target *url.URL) *http.Client {
+	dialAddress := fixture.Upstream.Listener.Addr().String()
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, dialAddress)
+		},
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true, ServerName: target.Hostname()},
+	}
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 }
