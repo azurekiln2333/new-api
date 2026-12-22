@@ -941,6 +941,8 @@ func NodeEgressProbeState(instance *model.SystemInstance, info *SystemInstanceEg
 	if observation.CheckedAt == nil {
 		return NodeEgressProbeObservation{Reason: "unknown", State: NodeEgressProbeStateUnknown}
 	}
+	// A shared record never contributes to this process's failure threshold.
+	observation.ConsecutiveFailures = 0
 	return nodeEgressDisplayObservation(observation, now)
 }
 
@@ -964,14 +966,14 @@ func nodeEgressSharedProbeRecord(instance *model.SystemInstance, info *SystemIns
 }
 
 // nodeEgressDisplayObservation keeps a record readable after it expired: the
-// timestamps and the last failure reason stay, but nothing can authorize a relay.
+// timestamps stay so the list shows when the node was last checked, but an
+// expired record never authorizes a relay and never keeps a stale failure text
+// that would contradict its "not checked" state.
 func nodeEgressDisplayObservation(observation NodeEgressProbeObservation, now int64) NodeEgressProbeObservation {
 	observation.Eligible = false
-	if observation.CheckedAt == nil || now < *observation.CheckedAt || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
-		observation.State = NodeEgressProbeStateUnknown
-		if observation.Reason == "" {
-			observation.Reason = "stale"
-		}
+	if observation.CheckedAt == nil || now < *observation.CheckedAt-nodeEgressClockSkewSeconds || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
+		observation.State, observation.Reason = NodeEgressProbeStateUnknown, "stale"
+		observation.FailureReason, observation.FailureDetail = "", ""
 	}
 	return observation
 }
@@ -988,7 +990,7 @@ func localNodeEgressProbeState(instance *model.SystemInstance, info *SystemInsta
 	if !exists || observation.CheckedAt == nil {
 		return NodeEgressProbeObservation{Reason: "unknown"}, false
 	}
-	if now < *observation.CheckedAt || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
+	if now < *observation.CheckedAt-nodeEgressClockSkewSeconds || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
 		// The eligibility answer stays negative, but the record is still returned
 		// so the console can show its timestamps.
 		return nodeEgressDisplayObservation(observation, now), true
@@ -1042,15 +1044,6 @@ func ProbeNodeEgress(ctx context.Context, instance *model.SystemInstance, info *
 	if info == nil || (!domainMode && instance.NodeName != common.GetNodeIdentity().Name && info.RelayURL == "") {
 		result.Reason = "missing_relay_url"
 		return result
-	}
-	// The test injects an HTTPS httptest server through the HTTP client factory.
-	// Its certificate is not a cluster mTLS peer, so let the injected client
-	// decide whether the origin is reachable without changing production TLS.
-	if !domainMode && instance.NodeName != common.GetNodeIdentity().Name {
-		if _, err := NodeRelayOrigin(info.RelayURL); err != nil {
-			result.Reason = "not_configured"
-			return result
-		}
 	}
 	checkedAt := common.GetTimestamp()
 	result.CheckedAt = &checkedAt
@@ -1171,7 +1164,7 @@ func recordNodeEgressProbe(instance *model.SystemInstance, info *SystemInstanceE
 	}
 	nodeEgressProbes.Lock()
 	for oldKey, old := range nodeEgressProbes.observations {
-		if old.CheckedAt == nil || now < *old.CheckedAt || now-*old.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
+		if old.CheckedAt == nil || now < *old.CheckedAt-nodeEgressClockSkewSeconds || now-*old.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
 			delete(nodeEgressProbes.observations, oldKey)
 		}
 	}
@@ -1186,13 +1179,44 @@ func recordNodeEgressProbe(instance *model.SystemInstance, info *SystemInstanceE
 			instance.NodeName, observation.State, observation.Reason, observation.FailureDetail, observation.ObservedBy))
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		encoded, err := common.Marshal(observation)
+		// The shared record is the display result only. Consecutive failures are
+		// this process's own threshold state; writing them here would let another
+		// observer's failure count flip this node's list entry.
+		shared := observation
+		shared.ConsecutiveFailures = 0
+		encoded, err := common.Marshal(shared)
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			_ = common.RDB.Set(ctx, nodeEgressProbeRedisKey(key), encoded, nodeEgressProbeRecordTTL).Err()
+			setErr := common.RDB.Set(ctx, nodeEgressProbeRedisKey(key), encoded, nodeEgressProbeRecordTTL).Err()
 			cancel()
+			if setErr != nil {
+				// A failed write loses the shared memory, not the live state, but it
+				// is the difference between "remembered" and "checked again" after a
+				// restart, so it must be visible without flooding the log.
+				nodeEgressProbeRecordWriteFailure(setErr)
+			}
 		}
 	}
+}
+
+// nodeEgressProbeRecordWriteFailure logs a failed shared-record write at most
+// once a minute. The message carries the node name only: a Redis error can quote
+// a key, never a secret.
+func nodeEgressProbeRecordWriteFailure(err error) {
+	now := time.Now().Unix()
+	nodeEgressProbeRecordWarn.Lock()
+	if now-nodeEgressProbeRecordWarn.at < 60 {
+		nodeEgressProbeRecordWarn.Unlock()
+		return
+	}
+	nodeEgressProbeRecordWarn.at = now
+	nodeEgressProbeRecordWarn.Unlock()
+	logger.LogWarn(context.Background(), common.LogText("node egress probe record write failed: node=%s error=%v", common.GetNodeIdentity().Name, err))
+}
+
+var nodeEgressProbeRecordWarn struct {
+	sync.Mutex
+	at int64
 }
 
 // probeNodeEgressWithMode classifies the probe answer. reason is the stable

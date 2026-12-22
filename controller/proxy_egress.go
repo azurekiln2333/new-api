@@ -176,11 +176,9 @@ func egressRuntimeByNode(instances []*model.SystemInstance, now int64) map[strin
 			runtime.Eligible, runtime.Reason = false, "missing_relay_url"
 			runtime.State, runtime.FailureReason, runtime.FailureDetail = service.NodeEgressProbeStateUnknown, "", ""
 		}
-		if runtime.Reason != "" && !runtime.Eligible {
-			runtime.State = service.NodeEgressProbeStateUnknown
-		}
 		// unavailable_reason stays in the stable #243 set; the detailed probe
-		// category lives in failure_reason / failure_detail.
+		// category lives in failure_reason / failure_detail. Do not overwrite the
+		// observed failed/syncing/online state here.
 		runtime.Reason = egressStableUnavailableReason(runtime.Reason, runtime.Eligible)
 		result[instance.NodeName] = runtime
 	}
@@ -249,7 +247,10 @@ func GetEgressEndpoints(c *gin.Context) {
 		groupID = parsed
 	}
 	keyword := strings.TrimSpace(c.Query("keyword"))
-	endpoints, total, err := model.ListEgressEndpoints(c.Request.Context(), kind, groupID, keyword, (page-1)*size, size)
+	// Sort the whole directory by the system-instances order before slicing the
+	// page. Sorting after pagination makes cross-page order follow endpoint IDs
+	// and can interleave non-instance exits into a later page.
+	endpoints, total, err := model.ListEgressEndpoints(c.Request.Context(), kind, groupID, keyword, 0, 0)
 	if err != nil {
 		proxyWriteError(c, err)
 		return
@@ -285,6 +286,12 @@ func GetEgressEndpoints(c *gin.Context) {
 		}
 		return leftOrder - rightOrder
 	})
+	offset := (page - 1) * size
+	if offset >= len(endpoints) {
+		common.ApiSuccess(c, egressPage{Items: []egressEndpointView{}, Total: total, Page: page, PageSize: size})
+		return
+	}
+	endpoints = endpoints[offset:min(offset+size, len(endpoints))]
 	items := make([]egressEndpointView, 0, len(endpoints))
 	for i := range endpoints {
 		groupIDs, err := model.EgressEndpointGroupIDs(c.Request.Context(), endpoints[i].Id)

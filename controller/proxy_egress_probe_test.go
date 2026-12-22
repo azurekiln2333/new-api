@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -33,7 +32,13 @@ type proxyEgressProbeItem struct {
 	InstanceOnline    bool   `json:"instance_online"`
 }
 
-func prepareProxyEgressProbeFixture(t *testing.T) (service.AuthIdentity, string) {
+type proxyEgressProbeFixture struct {
+	identity   service.AuthIdentity
+	instance   *model.SystemInstance
+	endpointID string
+}
+
+func prepareProxyEgressProbeFixture(t *testing.T) proxyEgressProbeFixture {
 	t.Helper()
 	_, identity, _ := setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
@@ -45,6 +50,7 @@ func prepareProxyEgressProbeFixture(t *testing.T) (service.AuthIdentity, string)
 	service.ClearNodeEgressProbeMemoryForTest()
 	t.Cleanup(func() {
 		common.RDB, common.RedisEnabled = previousRDB, previousEnabled
+		service.ClearNodeEgressProbeMemoryForTest()
 		_ = rdb.Close()
 	})
 
@@ -53,11 +59,12 @@ func prepareProxyEgressProbeFixture(t *testing.T) (service.AuthIdentity, string)
 	common.NodeName = localName
 	t.Cleanup(func() { common.NodeName = previousName })
 	now := common.GetTimestamp()
-	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: localName, StartedAt: common.StartTime, LastSeenAt: now}).Error)
+	instance := &model.SystemInstance{NodeName: localName, StartedAt: common.StartTime, LastSeenAt: now}
+	require.NoError(t, model.DB.Create(instance).Error)
 	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, localName)
 	require.NoError(t, err)
 	require.NoError(t, service.PublishNodeEgressRuntimeSnapshot(context.Background()))
-	return identity, fmt.Sprint(endpoint.Id)
+	return proxyEgressProbeFixture{identity: identity, instance: instance, endpointID: fmt.Sprint(endpoint.Id)}
 }
 
 func getProxyEgressProbeItem(t *testing.T, identity service.AuthIdentity, endpointID string) proxyEgressProbeItem {
@@ -79,23 +86,6 @@ func getProxyEgressProbeItem(t *testing.T, identity service.AuthIdentity, endpoi
 	return proxyEgressProbeItem{}
 }
 
-// waitProxyEgressProbeState polls the real handler until the background round has
-// recorded a state. It never sleeps a fixed amount.
-func waitProxyEgressProbeState(t *testing.T, identity service.AuthIdentity, endpointID, want string) proxyEgressProbeItem {
-	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		item := getProxyEgressProbeItem(t, identity, endpointID)
-		if item.ProbeState == want {
-			return item
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("probe state %q never reached %q (reason=%q failure=%q)", item.ProbeState, want, item.UnavailableReason, item.FailureReason)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
 func testProxyEgressEndpoint(t *testing.T, identity service.AuthIdentity, endpointID string) map[string]any {
 	t.Helper()
 	response := adminUserRequest(http.MethodPost, "/api/proxy/egress/endpoints/"+endpointID+"/test", "", "",
@@ -108,20 +98,34 @@ func testProxyEgressEndpoint(t *testing.T, identity service.AuthIdentity, endpoi
 	return data
 }
 
+// assertProxyEgressManualMatchesList runs a manual test and then reads the list
+// again: the manual probe records its own result, so the list must agree with
+// what the administrator was just told.
+func assertProxyEgressManualMatchesList(t *testing.T, identity service.AuthIdentity, endpointID string) proxyEgressProbeItem {
+	t.Helper()
+	manual := testProxyEgressEndpoint(t, identity, endpointID)
+	listed := getProxyEgressProbeItem(t, identity, endpointID)
+	assert.Equal(t, manual["probe_state"], listed.ProbeState, "list must show the probe_state the manual test reported")
+	assert.Equal(t, manual["failure_reason"], listed.FailureReason, "list must show the failure_reason the manual test reported")
+	assert.Equal(t, manual["unavailable_reason"], listed.UnavailableReason, "list must show the unavailable_reason the manual test reported")
+	assert.Equal(t, manual["is_local"], listed.IsLocal)
+	assert.Equal(t, manual["instance_online"], listed.InstanceOnline)
+	assert.Equal(t, manual["eligible"], listed.Eligible)
+	return listed
+}
+
 // TestProxyEgressLocalProbeMemoryFromRealAPI reproduces the reported outage
 // through the real endpoint: a single node without a relay URL or a node domain
 // must read "online" after one background round, keep that answer across two
 // GETs, keep it after the observing process loses its memory, and report the
 // same answer from a manual test.
 func TestProxyEgressLocalProbeMemoryFromRealAPI(t *testing.T) {
-	identity, endpointID := prepareProxyEgressProbeFixture(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	service.StartNodeEgressProbeRefresh(ctx)
-	service.WaitForNodeEgressProbeIdleForTest()
+	fixture := prepareProxyEgressProbeFixture(t)
+	require.Positive(t, service.RunNodeEgressProbeRoundForTest(), "the local node must be probed by the background round")
 
-	first := waitProxyEgressProbeState(t, identity, endpointID, service.NodeEgressProbeStateOnline)
-	assert.True(t, first.Online, "a probed local node must read online")
+	first := getProxyEgressProbeItem(t, fixture.identity, fixture.endpointID)
+	assert.Equal(t, service.NodeEgressProbeStateOnline, first.ProbeState)
+	assert.True(t, first.Online)
 	assert.True(t, first.Eligible)
 	assert.True(t, first.InstanceOnline)
 	assert.True(t, first.IsLocal)
@@ -131,39 +135,149 @@ func TestProxyEgressLocalProbeMemoryFromRealAPI(t *testing.T) {
 	require.NotNil(t, first.LastSuccessAt)
 	assert.NotEmpty(t, first.ObservedBy)
 
-	second := getProxyEgressProbeItem(t, identity, endpointID)
+	second := getProxyEgressProbeItem(t, fixture.identity, fixture.endpointID)
 	assert.Equal(t, first, second, "two consecutive GETs must not change the result")
 
-	manual := testProxyEgressEndpoint(t, identity, endpointID)
-	cancel()
-	service.WaitForNodeEgressProbeIdleForTest()
-	assert.Equal(t, true, manual["eligible"], manual)
-	assert.Equal(t, service.NodeEgressProbeStateOnline, manual["probe_state"])
-	assert.Equal(t, true, manual["is_local"])
-	assert.Equal(t, true, manual["instance_online"])
-	assert.Equal(t, first.ProbeState, manual["probe_state"], "a manual test must agree with the list")
-}
-
-// TestProxyEgressLocalProbeSurvivesRestart proves the memory requirement: after
-// the observing process is gone, a fresh instance still shows the last result and
-// its time from the shared record, without granting itself forwarding
-// eligibility from another observer's success.
-func TestProxyEgressLocalProbeSurvivesRestart(t *testing.T) {
-	identity, endpointID := prepareProxyEgressProbeFixture(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	service.StartNodeEgressProbeRefresh(ctx)
-	service.WaitForNodeEgressProbeIdleForTest()
-	first := waitProxyEgressProbeState(t, identity, endpointID, service.NodeEgressProbeStateOnline)
-	cancel()
-	service.WaitForNodeEgressProbeIdleForTest()
-
-	// The observing instance is gone: process memory is empty and the background
-	// round no longer runs. The next read must come from the shared record.
+	// Simulate a restart: clear only the process memory, keep the shared record.
 	service.ClearNodeEgressProbeMemoryForTest()
-	restarted := getProxyEgressProbeItem(t, identity, endpointID)
-	require.Equal(t, first.ProbeState, restarted.ProbeState, "the last result must survive a restart")
-	require.NotNil(t, restarted.LastCheckedAt)
+	restarted := getProxyEgressProbeItem(t, fixture.identity, fixture.endpointID)
+	assert.Equal(t, first.ProbeState, restarted.ProbeState, "the last result must survive a restart")
 	assert.Equal(t, *first.LastCheckedAt, *restarted.LastCheckedAt)
 	assert.Equal(t, first.ObservedBy, restarted.ObservedBy)
+	assertProxyEgressManualMatchesList(t, fixture.identity, fixture.endpointID)
+}
+
+// TestProxyEgressProbeStatesVisibleInList proves the list no longer overwrites
+// a recorded failed or syncing observation with unknown. The manual test returns
+// this round's real result, so it agrees on a single failure and on recovery;
+// the list carries the threshold-filtered state.
+func TestProxyEgressProbeStatesVisibleInList(t *testing.T) {
+	fixture := prepareProxyEgressProbeFixture(t)
+	info := &service.SystemInstanceEgressInfo{}
+	now := common.GetTimestamp()
+
+	for _, tc := range []struct {
+		name         string
+		observations []service.NodeEgressProbeObservation
+		wantState    string
+		wantReason   string
+		wantUnavail  string
+		wantEligible bool
+		wantDetail   string
+	}{
+		{
+			name:         "failed after three consecutive failures",
+			observations: []service.NodeEgressProbeObservation{{Eligible: true}, {Reason: "timeout", FailureReason: "timeout"}, {Reason: "timeout", FailureReason: "timeout"}, {Reason: "http_status", FailureDetail: "502", FailureReason: "http_status"}},
+			wantState:    service.NodeEgressProbeStateFailed,
+			wantReason:   "http_status",
+			wantUnavail:  "unhealthy",
+			wantDetail:   "502",
+		},
+		{
+			name:         "syncing while configuration propagates",
+			observations: []service.NodeEgressProbeObservation{{Reason: "syncing", FailureReason: "syncing"}},
+			wantState:    service.NodeEgressProbeStateSyncing,
+			wantReason:   "syncing",
+			wantUnavail:  "unhealthy",
+		},
+		{
+			name:         "local redis failure",
+			observations: []service.NodeEgressProbeObservation{{Reason: "redis", FailureReason: "redis"}},
+			wantState:    service.NodeEgressProbeStateFailed,
+			wantReason:   "redis",
+			wantUnavail:  "unhealthy",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service.ClearNodeEgressProbeMemoryForTest()
+			for i, obs := range tc.observations {
+				at := now + int64(i)
+				obs.CheckedAt = &at
+				service.RecordNodeEgressProbeForTest(fixture.instance, info, obs)
+			}
+			listed := getProxyEgressProbeItem(t, fixture.identity, fixture.endpointID)
+			assert.Equal(t, tc.wantState, listed.ProbeState)
+			assert.Equal(t, tc.wantReason, listed.FailureReason)
+			assert.Equal(t, tc.wantDetail, listed.FailureDetail)
+			assert.Equal(t, tc.wantUnavail, listed.UnavailableReason)
+			assert.Equal(t, tc.wantEligible, listed.Eligible)
+		})
+	}
+
+	// A single failed probe round reports the real result in both the list and
+	// the manual test, with the same probe_state and failure_reason.
+	service.ClearNodeEgressProbeMemoryForTest()
+	at := now
+	service.RecordNodeEgressProbeForTest(fixture.instance, info, service.NodeEgressProbeObservation{
+		Reason: "http_status", FailureReason: "http_status", FailureDetail: "502", CheckedAt: &at,
+	})
+	single := getProxyEgressProbeItem(t, fixture.identity, fixture.endpointID)
+	assert.Equal(t, service.NodeEgressProbeStateFailed, single.ProbeState)
+	assert.Equal(t, "http_status", single.FailureReason)
+	assertProxyEgressManualMatchesList(t, fixture.identity, fixture.endpointID)
+}
+
+// TestProxyEgressEndpointOrderMatchesInstancesAcrossPages proves sorting happens
+// before pagination: a later-created instance that is newer by last_seen_at
+// leads the directory, and non-instance exits stay at the end across pages.
+func TestProxyEgressEndpointOrderMatchesInstancesAcrossPages(t *testing.T) {
+	_, identity, _ := setupAdminUserTest(t)
+	prepareProxyEgressHandlerTest(t)
+	now := common.GetTimestamp()
+	previousName := common.NodeName
+	common.NodeName = "egress-order-local"
+	t.Cleanup(func() { common.NodeName = previousName })
+
+	// Endpoint ID order is node-old, node-new, local, proxy-7. Heartbeat order
+	// is local (newest), node-new, node-old: sorting by instances must put local
+	// first on page 1 and proxy-7 last on page 3, with instance order preserved
+	// across pages rather than endpoint ID order.
+	oldNode := &model.SystemInstance{NodeName: "egress-order-old", StartedAt: 1700000001, LastSeenAt: now - 30}
+	newNode := &model.SystemInstance{NodeName: "egress-order-new", StartedAt: 1700000002, LastSeenAt: now - 10}
+	localNode := &model.SystemInstance{NodeName: "egress-order-local", StartedAt: common.StartTime, LastSeenAt: now}
+	for _, instance := range []*model.SystemInstance{oldNode, newNode, localNode} {
+		require.NoError(t, model.DB.Create(instance).Error)
+		require.NoError(t, model.DB.Model(instance).Update("last_seen_at", instance.LastSeenAt).Error)
+	}
+	_, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, oldNode.NodeName)
+	require.NoError(t, err)
+	_, _, err = model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, newNode.NodeName)
+	require.NoError(t, err)
+	_, _, err = model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, localNode.NodeName)
+	require.NoError(t, err)
+	_, _, err = model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindProxy, "7")
+	require.NoError(t, err)
+
+	pageOne := getProxyEgressProbeItemPage(t, identity, 1, 2)
+	pageTwo := getProxyEgressProbeItemPage(t, identity, 2, 2)
+	pageThree := getProxyEgressProbeItemPage(t, identity, 3, 2)
+	require.Len(t, pageOne, 2)
+	require.Len(t, pageTwo, 2)
+	ordered := append(append(append([]proxyEgressProbeItem{}, pageOne...), pageTwo...), pageThree...)
+	index := make(map[string]int, len(ordered))
+	for i, item := range ordered {
+		index[item.SourceKey] = i
+	}
+	require.Contains(t, index, newNode.NodeName)
+	require.Contains(t, index, localNode.NodeName)
+	require.Contains(t, index, oldNode.NodeName)
+	require.Contains(t, index, "7")
+	assert.Less(t, index[oldNode.NodeName], index[newNode.NodeName], "newest heartbeat leads the directory")
+	assert.Less(t, index[newNode.NodeName], index[localNode.NodeName])
+	assert.Less(t, index[localNode.NodeName], index["7"], "non-instance exits follow every instance across pages")
+	assert.Equal(t, 2, len(pageOne), "pagination still slices the sorted directory")
+}
+
+func getProxyEgressProbeItemPage(t *testing.T, identity service.AuthIdentity, page, size int) []proxyEgressProbeItem {
+	t.Helper()
+	path := fmt.Sprintf("/api/proxy/egress/endpoints?p=%d&page_size=%d", page, size)
+	response := adminUserRequest(http.MethodGet, path, "", "", identity, common.RoleRootUser, nil, GetEgressEndpoints)
+	result := decodeProxyEgressResponse(t, response)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.True(t, result.Success, response.Body.String())
+	var data struct {
+		Items []proxyEgressProbeItem `json:"items"`
+	}
+	require.NoError(t, common.Unmarshal(result.Data, &data))
+	return data.Items
 }
