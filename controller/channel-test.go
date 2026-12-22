@@ -380,26 +380,14 @@ func channelTestModel(channel *model.Channel, requested string) string {
 }
 
 // selectManualTestKey chooses the key of an automatically selected manual
-// test. A healthy key that serves the model always wins. When none is healthy,
-// a key that serves the model but was auto-disabled or recorded as unable to
-// serve it is selected and really sent upstream, so an operator can check
-// whether the upstream serves the model again. A key disabled by an
-// administrator is never selected automatically. When no key can be tested,
-// the returned error names every class and the keys in it, keeping the
-// existing key-scope error code.
+// test. A healthy key that serves the model always wins. When none is usable,
+// only a key that serves the model and was auto-disabled or recorded as unable
+// to serve it is probed, so an operator can check whether the upstream serves
+// the model again. Keys disabled by an administrator, bound to another user,
+// over budget, or with an invalid mapping are never selected automatically.
+// When no key can be tested, the returned error names every class and the keys
+// in it, keeping the existing key-scope error code.
 func selectManualTestKey(channel *model.Channel, modelName string) (*pinnedChannelTestKey, bool, error) {
-	key, index, apiErr := channel.GetNextEnabledKeyFor(modelName, 0)
-	if apiErr == nil {
-		pinned := &pinnedChannelTestKey{index: index, value: key}
-		if channel.ChannelInfo.IsMultiKey {
-			if allocation, ok := channel.ChannelAllocationByPosition(index); ok {
-				pinned.entryID, pinned.revision = allocation.EntryID, allocation.Revision
-			}
-		} else {
-			pinned.index = -1
-		}
-		return pinned, false, nil
-	}
 	keys := channel.GetKeys()
 	multiKey := channel.ChannelInfo.IsMultiKey
 	statusList := channel.ChannelInfo.MultiKeyStatusList
@@ -416,38 +404,63 @@ func selectManualTestKey(channel *model.Channel, modelName string) (*pinnedChann
 			autoDisabled[i] = true
 		}
 	}
-	serves := make([]int, 0, len(keys))
-	for i := range keys {
-		if channel.KeyServesModel(i, modelName) && !manualDisabled[i] {
-			serves = append(serves, i)
+	var budgetAllowed map[int64]bool
+	var budgetReadErr error
+	if model.ChannelBudgetsEnabled() {
+		entryIDs := make([]int64, len(keys))
+		for i := range keys {
+			entryIDs[i] = channel.ChannelKeyEntryID(i)
 		}
+		budgetAllowed, budgetReadErr = model.ChannelBudgetAllows(context.Background(), channel.Id, entryIDs)
 	}
-	// Prefer a key that was auto-disabled or recorded as unable to serve the
-	// model; both are really sent upstream. A key that is merely enabled is
-	// already handled by GetNextEnabledKeyFor above, so any remaining serving
-	// key is one of those.
-	probe := -1
-	for _, i := range serves {
-		if autoDisabled[i] {
-			probe = i
-			break
+	// A key whose budget cannot be read is not selectable; an unreadable ledger
+	// must never widen what the manual test may probe.
+	keyIneligible := func(i int) bool {
+		if manualDisabled[i] {
+			return true
 		}
+		if multiKey && channel.ChannelInfo.MultiKeyUsers[i] != 0 {
+			return true
+		}
+		if budgetReadErr != nil {
+			return true
+		}
+		return budgetAllowed != nil && !budgetAllowed[channel.ChannelKeyEntryID(i)]
+	}
+	key, index, apiErr := channel.GetNextEnabledKeyFor(modelName, 0)
+	if apiErr == nil && !keyIneligible(index) {
+		pinned := &pinnedChannelTestKey{index: index, value: key}
+		if multiKey {
+			if allocation, ok := channel.ChannelAllocationByPosition(index); ok {
+				pinned.entryID, pinned.revision = allocation.EntryID, allocation.Revision
+			}
+		} else {
+			pinned.index = -1
+		}
+		return pinned, false, nil
+	}
+	// Only an auto-disabled key or one recorded as unable to serve the model is
+	// probed: every other refusal means an active restriction that a manual test
+	// must not bypass.
+	probe := -1
+	for i := range keys {
+		if !autoDisabled[i] || keyIneligible(i) || !channel.KeyServesModel(i, modelName) {
+			continue
+		}
+		probe = i
+		break
 	}
 	if probe < 0 {
-		for _, i := range serves {
+		for i := range keys {
+			if keyIneligible(i) || !channel.KeyServesModel(i, modelName) {
+				continue
+			}
 			if upstreamModel, ok := channel.RoutingUpstreamModelNameForKey(i, modelName); ok && upstreamModel != "" &&
 				slices.ContainsFunc(channel.ChannelInfo.ModelUnavailable, func(entry model.ChannelModelUnavailability) bool {
 					return entry.KeyFingerprint == model.ChannelKeyFingerprint(keys[i]) && entry.UpstreamModel == upstreamModel
 				}) {
 				probe = i
 				break
-			}
-		}
-	}
-	if probe < 0 {
-		for _, i := range serves {
-			if probe < 0 {
-				probe = i
 			}
 		}
 	}
@@ -462,55 +475,61 @@ func selectManualTestKey(channel *model.Channel, modelName string) (*pinnedChann
 		}
 		return pinned, true, nil
 	}
-	message := manualTestKeyFailure(channel, modelName, keys, manualDisabled)
+	message := manualTestKeyFailure(channel, modelName, keys, manualDisabled, budgetAllowed, budgetReadErr)
 	return nil, false, &channelTestKeyError{message: message, code: types.ErrorCodeChannelKeyScopeUnsatisfied}
 }
 
 // manualTestKeyFailure lists, by class, why no key of the channel can be tested
-// for the model: no key allows it, keys an administrator disabled, keys whose
-// budget ran out, and keys with an invalid key model mapping.
-func manualTestKeyFailure(channel *model.Channel, modelName string, keys []string, manualDisabled map[int]bool) string {
+// for the model: no key allows it, keys an administrator disabled, keys bound
+// to another user, keys whose budget ran out or could not be read, and keys
+// with an invalid key model mapping.
+func manualTestKeyFailure(channel *model.Channel, modelName string, keys []string, manualDisabled map[int]bool, budgetAllowed map[int64]bool, budgetReadErr error) string {
 	if len(keys) == 0 {
 		return "no enabled key serves this request: the channel has no keys"
 	}
 	multiKey := channel.ChannelInfo.IsMultiKey
-	var notConfigured, manual, budget, mapping []string
+	var notConfigured, manual, bound, budget, budgetUnreadable, mapping []string
 	for i := range keys {
 		label := fmt.Sprintf("key #%d", i+1)
 		if multiKey && manualDisabled[i] {
-			manual = append(manual, label+" (disabled by an administrator)")
+			manual = append(manual, label)
 			continue
 		}
 		if _, err := channel.KeyModelMappingMode(i); err != nil {
-			mapping = append(mapping, label+" (invalid model mapping)")
+			mapping = append(mapping, label)
 			continue
 		}
 		if !channel.KeyServesModel(i, modelName) {
 			notConfigured = append(notConfigured, label)
 			continue
 		}
-		if channel.ChannelInfo.IsMultiKey && channel.ChannelInfo.MultiKeyUsers[i] != 0 {
-			notConfigured = append(notConfigured, label+" (bound to another user)")
+		if multiKey && channel.ChannelInfo.MultiKeyUsers[i] != 0 {
+			bound = append(bound, label)
 			continue
 		}
-		if model.ChannelBudgetsEnabled() {
-			allowed, err := model.ChannelBudgetAllows(context.Background(), channel.Id, []int64{channel.ChannelKeyEntryID(i)})
-			if err != nil || !allowed[channel.ChannelKeyEntryID(i)] {
-				budget = append(budget, label+" (budget exhausted)")
-				continue
+		if budgetAllowed != nil {
+			if budgetReadErr != nil {
+				budgetUnreadable = append(budgetUnreadable, label)
+			} else if !budgetAllowed[channel.ChannelKeyEntryID(i)] {
+				budget = append(budget, label)
 			}
 		}
-		notConfigured = append(notConfigured, label)
 	}
-	parts := make([]string, 0, 4)
+	parts := make([]string, 0, 6)
 	if len(notConfigured) > 0 {
 		parts = append(parts, fmt.Sprintf("keys that do not allow model %q: %s", modelName, strings.Join(notConfigured, ", ")))
 	}
 	if len(manual) > 0 {
 		parts = append(parts, "disabled by an administrator: "+strings.Join(manual, ", "))
 	}
+	if len(bound) > 0 {
+		parts = append(parts, "bound to another user: "+strings.Join(bound, ", "))
+	}
 	if len(budget) > 0 {
 		parts = append(parts, "budget exhausted: "+strings.Join(budget, ", "))
+	}
+	if len(budgetUnreadable) > 0 {
+		parts = append(parts, "budget status read failed: "+strings.Join(budgetUnreadable, ", "))
 	}
 	if len(mapping) > 0 {
 		parts = append(parts, "invalid model mapping: "+strings.Join(mapping, ", "))

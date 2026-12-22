@@ -446,8 +446,7 @@ func TestChannelManualTestSingleKeyRecord(t *testing.T) {
 // Real requests keep the existing selection rule: a recorded key is skipped,
 // an administrator-disabled key is refused, and a model outside every key's
 // scope is refused. Only the manual test above may select those.
-func TestChannelManualTestLeavesRealRequestSelectionUnchanged(t *testing.T) {
-	userID := setupChannelDiagnosticRequests(t)
+func TestChannelManualTestLeavesRealRequestSelectionUnchanged(t *testing.T) {	userID := setupChannelDiagnosticRequests(t)
 	_, server := newChannelTestServer(t, "sk-first", "sk-second")
 	channel := insertChannelTestChannel(t, "sk-first\nsk-second", "gpt-4.1", "",
 		multiKeyInfo(2, map[int][]string{0: {"gpt-4.1"}, 1: {"gpt-4.1"}}, nil), server.URL)
@@ -480,4 +479,96 @@ func TestChannelManualTestNamesManuallyDisabledKeys(t *testing.T) {
 	assert.Contains(t, keyErr.Error(), "key #1")
 	assert.Contains(t, keyErr.Error(), "key #2")
 	assert.Contains(t, keyErr.Error(), "disabled by an administrator")
+}
+
+	// Budget exhaustion is enforced by the activation marker. Only the key whose
+// budget is exhausted is classified as such; other keys are unaffected.
+func TestChannelManualTestExcludesExhaustedBudgetKey(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	t.Setenv("CHANNEL_BUDGET_ENABLED", "true")
+	require.NoError(t, model.MigrateChannelBudgets(model.DB))
+	require.NoError(t, model.InitializeChannelBudgets())
+	t.Cleanup(func() {
+		require.NoError(t, model.DB.Where(map[string]any{"key": "internal.channel_budget.active_v1"}).Delete(&model.Option{}).Error)
+	})
+	upstream, server := newChannelTestServer(t, "sk-first", "sk-exhausted")
+	channel := insertChannelTestChannel(t, "sk-first\nsk-exhausted", "gpt-4.1", "",
+		scopedMultiKeyInfo(2, map[int][]string{0: {"gpt-4.1"}, 1: {"gpt-4.1"}}, nil), server.URL)
+	loaded := loadTestChannel(t, channel.Id)
+	for _, entryID := range loaded.KeyEntryIDs {
+		_, err := model.SetChannelBudgetLimit(t.Context(), model.BudgetScopeKey, entryID, 0, true, 1)
+		require.NoError(t, err)
+	}
+	exhaust := func(entryID int64) {
+		require.NoError(t, model.DB.Model(&model.ChannelBudgetAccount{}).
+			Where("scope_type = ? AND scope_id = ?", string(model.BudgetScopeKey), entryID).
+			Update("period_used_quota", 1).Error)
+	}
+	exhaust(loaded.KeyEntryIDs[1])
+	model.ResetChannelBudgetActivationForTest(model.DB)
+
+	result := runChannelTest(t.Context(), loaded, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
+	require.True(t, resultSucceeded(result), "local=%v api=%v", result.localErr, result.newAPIError)
+	assert.Equal(t, 0, result.keyIndex, "the healthy key is chosen")
+	assert.Equal(t, []string{"sk-first"}, upstream.seen())
+
+	// When every key is exhausted, the failure names each one as budget exhausted.
+	exhaust(loaded.KeyEntryIDs[0])
+	result = runChannelTest(t.Context(), loaded, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
+	require.False(t, resultSucceeded(result))
+	var keyErr *channelTestKeyError
+	require.ErrorAs(t, result.localErr, &keyErr)
+	assert.Contains(t, keyErr.Error(), "budget exhausted")
+	assert.Contains(t, keyErr.Error(), "key #1")
+	assert.Contains(t, keyErr.Error(), "key #2")
+	assert.NotContains(t, keyErr.Error(), "keys that do not allow model")
+	assert.Len(t, upstream.seen(), 1)
+}
+
+// A user-bound key is reported by its own class and never selected.
+func TestChannelManualTestNamesUserBoundKey(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	upstream, server := newChannelTestServer(t, "sk-first", "sk-bound")
+	channel := insertChannelTestChannel(t, "sk-first\nsk-bound", "gpt-4.1,gpt-5.1", "",
+		scopedMultiKeyInfo(2, map[int][]string{0: {"gpt-5.1"}, 1: {"gpt-4.1"}}, nil), server.URL)
+	require.NoError(t, model.DB.Model(&model.ChannelKeyEntry{}).Where("channel_id = ? AND position = ?", channel.Id, 1).Update("bound_user_id", userID+7).Error)
+	channel = loadTestChannel(t, channel.Id)
+	require.Equal(t, userID+7, channel.ChannelInfo.MultiKeyUsers[1], "the bound key keeps its owner")
+
+	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
+	require.False(t, resultSucceeded(result))
+	var keyErr *channelTestKeyError
+	require.ErrorAs(t, result.localErr, &keyErr)
+	assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, keyErr.code)
+	assert.Contains(t, keyErr.Error(), "bound to another user: key #2")
+	assert.Contains(t, keyErr.Error(), "keys that do not allow model")
+	assert.Contains(t, keyErr.Error(), "key #1")
+	assert.Empty(t, upstream.seen(), "a user-bound key is never probed")
+}
+
+// A manual test never probes a key that was disabled by an administrator,
+// even if that key's serving model was previously refused upstream. A stored
+// key can be manually disabled first, then the refusal recorded on the
+// in-memory snapshot to exercise the combined status.
+func TestChannelManualTestNeverProbesManuallyDisabledRecordedKey(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	upstream, server := newChannelTestServer(t, "sk-first", "sk-manual")
+	channel := insertChannelTestChannel(t, "sk-first\nsk-manual", "gpt-4.1", "",
+		scopedMultiKeyInfo(2, map[int][]string{1: {"gpt-4.1"}}, map[int]int{1: common.ChannelStatusManuallyDisabled}), server.URL)
+	channel = loadTestChannel(t, channel.Id)
+	channel.ChannelInfo.ModelUnavailable = []model.ChannelModelUnavailability{{
+		UpstreamModel: "gpt-4.1",
+		KeyFingerprint: model.ChannelKeyFingerprint("sk-manual"),
+		KeyIndex:       1,
+		StatusCode:     http.StatusNotFound,
+		Evidence:       model.ChannelModelUnavailableEvidenceCode,
+	}}
+
+	result := runChannelTest(t.Context(), channel, channelTestSpec{userID: userID, keyIndex: -1, model: "gpt-4.1"})
+	require.False(t, resultSucceeded(result))
+	var keyErr *channelTestKeyError
+	require.ErrorAs(t, result.localErr, &keyErr)
+	assert.Contains(t, keyErr.Error(), "key #2")
+	assert.Contains(t, keyErr.Error(), "disabled by an administrator")
+	assert.Empty(t, upstream.seen())
 }
