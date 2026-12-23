@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,6 +45,7 @@ type EntryFixture struct {
 	Reply        atomic.Value
 	ReplyFunc    atomic.Value
 	previous     []func()
+	outerOrigin  string
 }
 
 // EntryOptions configures the bound channel of an EntryFixture. BaseURL and
@@ -204,14 +208,21 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 	// An edge reverse proxy terminates outer HTTPS and forwards plain HTTP to the
 	// real receiver handler, exactly like a deployment behind Nginx or Caddy.
 	// Node-b's domain is the test listener, so the published snapshot names it.
+	var outerOrigin string
 	outerProxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.TLS = nil
+		if r.URL.Path == service.NodeEgressWSInternalPath {
+			service.NodeEgressWSHandlerForTest(outerOrigin, "node-b", common.StartTime+1, true).ServeHTTP(w, r)
+			return
+		}
 		service.NodeDomainRelayHandlerForTest("node-b", common.StartTime+1).ServeHTTP(w, r)
 	}))
 	t.Cleanup(outerProxy.Close)
 	parsedProxy, err := url.Parse(outerProxy.URL)
 	require.NoError(t, err)
-	domainsJSON, err := common.Marshal(map[string]string{"node-b": "https://" + parsedProxy.Host})
+	outerOrigin = "https://" + parsedProxy.Host
+	fixture.outerOrigin = outerOrigin
+	domainsJSON, err := common.Marshal(map[string]string{"node-b": fixture.outerOrigin})
 	require.NoError(t, err)
 	require.NoError(t, model.DB.Create(&model.Option{Key: model.ProxyEgressNodeDomainsKey, Value: string(domainsJSON)}).Error)
 
@@ -280,6 +291,19 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 		func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsedProxy.Host)
 		}))
+	restore(service.SetNodeEgressWSDialForTest(func(dialer websocket.Dialer, rawURL string, control []byte) (*websocket.Conn, error) {
+		cfg := outerProxy.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		dialer.TLSClientConfig = cfg
+		dialer.NetDialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsedProxy.Host)
+		}
+		wsURL := "wss://" + strings.TrimPrefix(strings.TrimPrefix(rawURL, "https://"), "http://")
+		conn, resp, err := dialer.Dial(wsURL, http.Header{service.NodeEgressWSControlHeaderForTest(): []string{base64.RawURLEncoding.EncodeToString(control)}})
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return conn, err
+	}))
 	require.NoError(t, service.ObserveEgressTargetsForTest())
 
 	var remote model.SystemInstance

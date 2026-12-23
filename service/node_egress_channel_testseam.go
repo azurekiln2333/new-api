@@ -144,17 +144,22 @@ func NodeEgressWSControlHeaderForTest() string {
 	return nodeEgressWSControlHeader
 }
 
-// SetNodeEgressWSDialForTest replaces the bridge dial for one test.
-func SetNodeEgressWSDialForTest(dial func(websocket.Dialer, string, []byte) (*websocket.Conn, error)) {
+// SetNodeEgressWSDialForTest replaces the bridge dial for one test and
+// returns a function restoring the previous dial.
+func SetNodeEgressWSDialForTest(dial func(websocket.Dialer, string, []byte) (*websocket.Conn, error)) func() {
 	requireTestProcess("SetNodeEgressWSDialForTest")
+	previous := dialNodeEgressBridgeURL
 	dialNodeEgressBridgeURL = dial
+	return func() { dialNodeEgressBridgeURL = previous }
 }
 
 // SetNodeEgressUpstreamWSDialForTest replaces the bound node's upstream
-// WebSocket dial for one test.
-func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http.Header) (*websocket.Conn, error)) {
+// WebSocket dial for one test and returns a function restoring the old dial.
+func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http.Header) (*websocket.Conn, error)) func() {
 	requireTestProcess("SetNodeEgressUpstreamWSDialForTest")
+	previous := nodeEgressUpstreamWSDial
 	nodeEgressUpstreamWSDial = dial
+	return func() { nodeEgressUpstreamWSDial = previous }
 }
 
 // SetNodeDomainTunnelForTest replaces the outer tunnel TLS roots and dialer a
