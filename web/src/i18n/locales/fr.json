@@ -10357,7 +10357,8 @@
     "Free the listener port on this host, then retry.": "Libérez le port d'écoute sur cet hôte, puis réessayez.",
     "Check the database connection, then retry.": "Vérifiez la connexion à la base de données, puis réessayez.",
     "Retry to deploy the engine again.": "Réessayez pour redéployer le moteur.",
-    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "L'activation du moteur en cluster remplace l'adresse du contrôleur externe enregistrée. La désactivation la restaure."
+    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "L'activation du moteur en cluster remplace l'adresse du contrôleur externe enregistrée. La désactivation la restaure.",
+    "Engine status": "État du moteur"
   },
   "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit"
 }

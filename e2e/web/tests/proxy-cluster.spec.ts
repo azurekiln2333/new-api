@@ -16,6 +16,8 @@ interface ProxyClusterView {
     online: boolean
     status: string
     applied: number
+    phase?: string
+    reason?: { code: string; exit?: number; node?: string; port?: number }
   }[]
 }
 
@@ -135,9 +137,34 @@ for (const width of [1440, 375]) {
         exact: true,
       })
       await expect(dialog).toBeVisible()
+      // Cluster engine is the default tab; the external controller form lives
+      // behind the second tab.
+      await expect(
+        dialog.getByRole('tab', { name: 'Cluster engine', exact: true })
+      ).toHaveAttribute('aria-selected', 'true')
+      await expect(
+        dialog.getByLabel('Controller URL', { exact: true })
+      ).toHaveCount(0)
       const row = dialog.getByRole('row').filter({ hasText: node.name }).first()
       await expect(row).toBeVisible()
-      expect(node.status).toMatch(/^(disabled|pending|ready|failed|unavailable)$/)
+      expect(node.status).toMatch(
+        /^(disabled|pending|ready|failed|unavailable|unresponsive)$/
+      )
+
+      // Closing and reopening the dialog must still show the deployment
+      // progress: the dialog re-reads /api/proxy/cluster on open.
+      await page
+        .getByRole('button', { name: 'Close', exact: true })
+        .first()
+        .click()
+      await expect(dialog).toHaveCount(0)
+      await page
+        .getByRole('button', { name: 'Proxy engine settings', exact: true })
+        .click()
+      await expect(dialog).toBeVisible()
+      await expect(
+        dialog.getByRole('row').filter({ hasText: node.name }).first()
+      ).toBeVisible()
 
       const enableProof = watchVerifyRequest(page)
       const enableResponse = page.waitForResponse(
@@ -155,6 +182,8 @@ for (const width of [1440, 375]) {
         !initialCluster.local_enabled
       )
       expect((await enableResponse).ok()).toBe(true)
+      // The PUT returns immediately; the button switches to the in-progress
+      // label while the backend reconciles.
       await expect(
         dialog.getByRole('button', { name: /^(Disable|Enabling)/, exact: true })
       ).toBeVisible()
@@ -165,6 +194,37 @@ for (const width of [1440, 375]) {
       )
       expect(enabled.data?.local_enabled).toBe(true)
       await expect(dialog).toContainText(node.name)
+      // Every online instance settles on a terminal state within the poll
+      // window; a failed one must name its reason rather than sit on Failed.
+      await expect
+        .poll(
+          async () => {
+            const cluster = await apiRequest<ProxyClusterView>(
+              page,
+              '/api/proxy/cluster'
+            )
+            return cluster.data?.nodes?.[0]?.status ?? ''
+          },
+          { timeout: 45_000 }
+        )
+        .toMatch(/^(ready|failed|unavailable|unresponsive)$/)
+      if (node.status === 'failed') {
+        await expect(row).not.toContainText('Failed')
+      }
+
+      // The subscriptions tab carries the same engine summary row with a
+      // per-instance progress list.
+      await dialog
+        .getByRole('button', { name: 'Close', exact: true })
+        .first()
+        .click()
+      await page.getByRole('tab', { name: 'Subscriptions', exact: true }).click()
+      await expect(
+        page.getByRole('region', { name: 'Engine status', exact: true })
+      ).toBeVisible()
+      await expect(
+        page.getByRole('button', { name: 'Engine settings', exact: true })
+      ).toBeVisible()
 
       const disableProof = watchVerifyRequest(page)
       const disableResponse = page.waitForResponse(

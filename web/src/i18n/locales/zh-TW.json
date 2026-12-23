@@ -10357,7 +10357,8 @@
     "Free the listener port on this host, then retry.": "請釋放本機的監聽連接埠後重試。",
     "Check the database connection, then retry.": "請檢查資料庫連線後重試。",
     "Retry to deploy the engine again.": "請重試以重新部署引擎。",
-    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "啟用叢集引擎會覆蓋已儲存的外部控制器位址，停用後恢復。"
+    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "啟用叢集引擎會覆蓋已儲存的外部控制器位址，停用後恢復。",
+    "Engine status": "引擎狀態"
   },
   "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化"
 }

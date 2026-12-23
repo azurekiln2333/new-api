@@ -10357,7 +10357,8 @@
     "Free the listener port on this host, then retry.": "Освободите порт слушателя на этом хосте и повторите попытку.",
     "Check the database connection, then retry.": "Проверьте подключение к базе данных и повторите попытку.",
     "Retry to deploy the engine again.": "Повторите попытку развёртывания движка.",
-    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "Включение кластерного движка заменяет сохранённый адрес внешнего контроллера. Отключение его восстанавливает."
+    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "Включение кластерного движка заменяет сохранённый адрес внешнего контроллера. Отключение его восстанавливает.",
+    "Engine status": "Статус движка"
   },
   "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита"
 }

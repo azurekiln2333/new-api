@@ -10357,7 +10357,8 @@
     "Free the listener port on this host, then retry.": "このホストのリスナーポートを解放してから再試行してください。",
     "Check the database connection, then retry.": "データベース接続を確認してから再試行してください。",
     "Retry to deploy the engine again.": "再試行してエンジンを再デプロイしてください。",
-    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "クラスターエンジンを有効にすると保存済みの外部コントローラーアドレスが上書きされます。無効にすると復元されます。"
+    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "クラスターエンジンを有効にすると保存済みの外部コントローラーアドレスが上書きされます。無効にすると復元されます。",
+    "Engine status": "エンジン状態"
   },
   "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
 }

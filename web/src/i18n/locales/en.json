@@ -10357,7 +10357,8 @@
     "Free the listener port on this host, then retry.": "Free the listener port on this host, then retry.",
     "Check the database connection, then retry.": "Check the database connection, then retry.",
     "Retry to deploy the engine again.": "Retry to deploy the engine again.",
-    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "Enabling the cluster engine overrides the saved external controller address. Disabling restores it."
+    "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.",
+    "Engine status": "Engine status"
   },
   "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
 }

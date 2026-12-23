@@ -106,7 +106,11 @@ export function ProxyClusterEngineRow(props: {
 
   if (!enabled) {
     return (
-      <div className='flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs'>
+      <div
+        role='region'
+        aria-label={t('Engine status')}
+        className='flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs'
+      >
         <span>{t('Nodes need the cluster engine before they can be used.')}</span>
         <div className='flex items-center gap-2'>
           <Button type='button' size='sm' disabled={busy} onClick={() => void deploy()}>
@@ -127,7 +131,11 @@ export function ProxyClusterEngineRow(props: {
   }
 
   return (
-    <div className='flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs'>
+    <div
+      role='region'
+      aria-label={t('Engine status')}
+      className='flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs'
+    >
       <div className='flex min-w-0 flex-wrap items-center gap-2'>
         <span className='font-medium'>
           {t('Ready {{ready}} / {{total}}', {
