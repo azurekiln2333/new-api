@@ -737,6 +737,7 @@ func GetManagedProxyNodes(c *gin.Context) {
 		proxyWriteError(c, err)
 		return
 	}
+	latencyByNode := nodeLatencyByNode(c.Request.Context(), rows)
 	items := make([]gin.H, 0, len(rows))
 	for i := range rows {
 		node := &rows[i]
@@ -763,6 +764,9 @@ func GetManagedProxyNodes(c *gin.Context) {
 		view["engine_applied"] = applied
 		view["engine_total"] = total
 		view["engine_reason"] = runtime.reason
+		if latency, ok := latencyByNode[node.Id]; ok {
+			view["last_latency_ms"] = latency
+		}
 		items = append(items, view)
 	}
 	common.ApiSuccess(c, managedProxyPage{Items: items, Total: total, Page: page, PageSize: size})
@@ -771,6 +775,33 @@ func GetManagedProxyNodes(c *gin.Context) {
 type nodeMembership struct {
 	ids   []string
 	names []string
+}
+
+// nodeLatencyByNode returns the best non-nil latency of each node's managed
+// proxy rows, keyed by node ID, for the node list's latency column.
+func nodeLatencyByNode(ctx context.Context, rows []model.ProxyNode) map[int]int64 {
+	result := map[int]int64{}
+	if len(rows) == 0 || model.DB == nil {
+		return result
+	}
+	ids := make([]int, 0, len(rows))
+	for i := range rows {
+		ids = append(ids, rows[i].Id)
+	}
+	var proxies []model.Proxy
+	if model.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
+		Select("id", "node_id", "last_latency_ms").Where("node_id IN ?", ids).Find(&proxies).Error != nil {
+		return result
+	}
+	for _, proxy := range proxies {
+		if proxy.NodeId == nil || proxy.LastLatencyMs == nil {
+			continue
+		}
+		if current, ok := result[*proxy.NodeId]; !ok || *proxy.LastLatencyMs < current {
+			result[*proxy.NodeId] = *proxy.LastLatencyMs
+		}
+	}
+	return result
 }
 
 // nodeGroupMembership maps each node's mihomo_node endpoint to the egress

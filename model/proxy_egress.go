@@ -876,6 +876,12 @@ func SelectEgressGroupMember(ctx context.Context, groupID int, member string, di
 			return ErrEgressInvalid
 		}
 		trimmed := strings.TrimSpace(member)
+		if direct && !strings.EqualFold(trimmed, "DIRECT") {
+			return ErrEgressInvalid
+		}
+		if group.SourceSubscriptionId > 0 && !egressSelectMemberAllowedTx(tx, group, trimmed) {
+			return ErrEgressInvalid
+		}
 		if group.Selected == trimmed && group.Direct == direct {
 			return nil
 		}
@@ -896,6 +902,48 @@ func SelectEgressGroupMember(ctx context.Context, groupID int, member string, di
 		return nil, err
 	}
 	return &group, nil
+}
+
+// egressSelectMemberAllowedTx reports whether member is a valid choice for a
+// synced select group: DIRECT, one of the source group's literal members, a
+// nested group in the same subscription, or a name pulled from a provider.
+func egressSelectMemberAllowedTx(tx *gorm.DB, group EgressGroup, member string) bool {
+	if strings.EqualFold(member, "DIRECT") {
+		return true
+	}
+	var subscription ProxySubscription
+	if tx.Select("id", "groups").First(&subscription, group.SourceSubscriptionId).Error != nil {
+		return false
+	}
+	var groups []struct {
+		Name    string   `json:"name"`
+		Proxies []string `json:"proxies"`
+		Use     []string `json:"use"`
+	}
+	if common.UnmarshalJsonStr(subscription.Groups, &groups) != nil {
+		return false
+	}
+	names := map[string]bool{}
+	allGroups := map[string]bool{}
+	for _, source := range groups {
+		allGroups[source.Name] = true
+	}
+	for _, source := range groups {
+		if strings.EqualFold(source.Name, group.SourceName) {
+			for _, proxy := range source.Proxies {
+				names[proxy] = true
+			}
+		}
+	}
+	if names[member] || allGroups[member] {
+		return true
+	}
+	for _, source := range groups {
+		if strings.EqualFold(source.Name, group.SourceName) && len(source.Use) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // validateEgressSelected bounds a group's selected member name.

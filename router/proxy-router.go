@@ -28,6 +28,7 @@ func registerManagedProxyRoutes(apiRouter *gin.RouterGroup) {
 	egressWrite.Use(middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("managed-proxies"))
 	egressWrite.POST("/groups", controller.CreateEgressGroup)
 	egressWrite.PUT("/groups/:id", controller.UpdateEgressGroup)
+	egressWrite.POST("/groups/:id/select", controller.SelectEgressGroupMember)
 	egressWrite.DELETE("/groups/:id", controller.DeleteEgressGroup)
 	egressWrite.POST("/endpoints/:id/test", controller.TestEgressEndpoint)
 	egressWrite.PUT("/endpoints/:id/domain", controller.UpdateEgressEndpointDomain)
