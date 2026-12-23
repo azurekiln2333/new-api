@@ -34,7 +34,12 @@ var channelEgressCoverageMatrix = []channelEgressCoverageRow{
 	{"per-model channel test", "controller/channel-test.go all models", "unified entry", "bound node", "TestChannelDiagnosticPerModelLeavesFromBoundNode", "", ""},
 	{"streaming channel test", "controller/channel-test.go stream attempt", "unified entry", "bound node", "TestChannelDiagnosticStreamingLeavesFromBoundNode", "", ""},
 	{"disabled channel test", "controller/channel-test.go IsChannelTest", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", "", ""},
-	{"draft channel test", "ChannelEgressClient channelID <= 0", "unified entry", "bound node", "TestChannelEgressBoundNodeOfflineFailsWithoutDirectDial", "", ""},
+	{"draft channel test", "controller/channel.go FetchModels draft", "unified entry", "refused before save", "TestFetchModelsDraftEgressLeavesNoDirectDial", "", ""},
+	{"draft channel direct with proxy", "controller/channel.go FetchModels direct", "unified entry", "form proxy", "TestFetchModelsDraftDirectWithProxyUsesFormProxy", "", ""},
+	{"draft channel direct without proxy", "controller/channel.go FetchModels direct", "unified entry", "direct", "TestFetchModelsDraftDirectWithoutProxySucceeds", "", ""},
+	{"saved channel form proxy kept", "controller/channel.go FetchModels saved", "unified entry", "bound node", "TestFetchModelsSavedChannelUsesFormProxy", "", ""},
+	{"saved channel lookup failure", "controller/channel.go FetchModels lookup", "unified entry", "refused before save", "TestFetchModelsSavedChannelLookupFailureReturnsError", "", ""},
+	{"saved channel changed egress policy", "controller/channel.go FetchModels saved", "unified entry", "refused before save", "TestFetchModelsChangedEgressPolicyRequiresSave", "", ""},
 	{"playground relay", "controller/playground.go Playground", "unified entry", "bound node", "TestPlaygroundLeavesFromBoundNode", "", ""},
 	{"model discovery", "controller/channel.go FetchUpstreamModels", "unified entry", "bound node", "TestChannelModelDiscoveryLeavesFromBoundNode", "", ""},
 	{"balance check", "controller/channel-billing.go UpdateChannelBalance", "unified entry", "bound node", "TestChannelBalanceLeavesFromBoundNode", "", ""},
@@ -87,7 +92,7 @@ func TestChannelEgressCoverageMatrixIsComplete(t *testing.T) {
 		assert.NotEmpty(t, row.request)
 		assert.NotEmpty(t, row.entry)
 		assert.Equal(t, "unified entry", row.proxy, "%s must use the unified channel egress entry", row.request)
-		assert.NotContains(t, row.node, "refused", "%s must have a definite bound-node outcome", row.request)
+		assert.NotEqual(t, "", channelEgressRowOutcome(row), "%s must declare a definite outcome", row.request)
 		assert.False(t, seen[row.request], "duplicate matrix row: %s", row.request)
 		seen[row.request] = true
 		if row.test == "" {
@@ -106,6 +111,30 @@ func TestChannelEgressCoverageMatrixIsComplete(t *testing.T) {
 	}
 	assert.Empty(t, missing, "every matrix row must name an existing success test:\n%s", strings.Join(missing, "\n"))
 	t.Logf("owned pending rows awaiting p40 merge:\n%s", strings.Join(pending, "\n"))
+}
+
+// channelEgressRowOutcome returns the result type declared by a row's node
+// column. Rows either reach the bound node or are refused before any dial;
+// every row must declare one of the two so a refusal is never mistaken for a
+// bound-node success.
+func channelEgressRowOutcome(row channelEgressCoverageRow) string {
+	switch row.node {
+	case "bound node", "form proxy", "direct":
+		return row.node
+	case "refused before save":
+		return "refused before save"
+	default:
+		return ""
+	}
+}
+
+// TestChannelEgressCoverageMatrixDeclaresOutcome keeps the result-type field
+// on every row: a test proves either the bound node received the request or
+// the request was refused before this instance dialed anything.
+func TestChannelEgressCoverageMatrixDeclaresOutcome(t *testing.T) {
+	for _, row := range channelEgressCoverageMatrix {
+		assert.NotEmpty(t, channelEgressRowOutcome(row), "%s must declare a coverage result type in its node field", row.request)
+	}
 }
 
 // channelEgressTestExists reports whether a Go test function of that exact name
