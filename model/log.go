@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -1213,6 +1214,12 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 	if err != nil {
 		return 0, err
 	}
+	// Archived hourly totals are the only proof left once the usage_events
+	// detail row has been folded into usage_event_archive_hours.
+	boundary, err := GetUsageArchiveRawBoundary(ctx)
+	if err != nil {
+		return 0, err
+	}
 
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		// A retained multiset checkpoint does not fence late writes while a
@@ -1224,42 +1231,26 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 
 	// DELETE LIMIT is ignored by PostgreSQL. Materialize only one bounded page
 	// of IDs first; this also avoids MySQL's LIMIT-in-IN-subquery restriction.
+	// An unprovable row is skipped and counted, never returned as a whole-page
+	// error: a blocked oldest row must not stop the deletable rows behind it.
 	var deleted int64
+	var skippedRows int64
 	err = LOG_DB.WithContext(ctx).Transaction(func(sourceTx *gorm.DB) error {
 		if sourceTx.Dialector.Name() == "sqlite" {
 			if err := sourceTx.Model(&Log{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
 				return err
 			}
 		}
-		var candidates []Log
-		// Read numeric dimensions and transient metadata only; never Content.
-		if err := lockForUpdateLogDB(sourceTx).Select("id", "user_id", "created_at", "type", "username", "token_name", "model_name", "quota", "prompt_tokens", "completion_tokens", "channel_id", "token_id", "group", "request_id", "upstream_request_id", "other").
-			Where("created_at < ?", targetTimestamp).Order("created_at, id").Limit(min(limit, 100)).Find(&candidates).Error; err != nil {
-			return err
-		}
 		proofDB := DB.WithContext(ctx)
 		if LOG_DB == DB {
 			proofDB = sourceTx
 		}
-		verifiedIDs := make([]int, 0, len(candidates))
-		for _, candidate := range candidates {
-			if candidate.Type == LogTypeConsume || candidate.Type == LogTypeRefund {
-				if !installed {
-					continue // serving legacy readers still require this numeric row
-				}
-				if err := verifyUsageLogDeletion(proofDB, candidate); err != nil {
-					if errors.Is(err, ErrUsageStatisticsNotReady) {
-						continue // leave this unproven row intact
-					}
-					return err
-				}
-			}
-			verifiedIDs = append(verifiedIDs, candidate.Id)
+		verifiedIDs, skipped, err := verifiedOldLogIDs(sourceTx, proofDB, targetTimestamp, limit, installed, boundary)
+		if err != nil {
+			return err
 		}
+		skippedRows = skipped
 		if len(verifiedIDs) == 0 {
-			if len(candidates) > 0 {
-				return ErrUsageStatisticsNotReady
-			}
 			return nil
 		}
 		result := sourceTx.Where("id IN ? AND created_at < ?", verifiedIDs, targetTimestamp).Delete(&Log{})
@@ -1269,10 +1260,87 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 	if err != nil {
 		return 0, err
 	}
+	logSkippedOldLogRows.Store(skippedRows)
 	if deleted > 0 {
 		reclaimRequestContentAfterLogDeletion(ctx, targetTimestamp)
 	}
 	return deleted, nil
+}
+
+// verifiedOldLogIDs walks the oldest rows below the cutoff until it has
+// accumulated limit deletable IDs or exhausted the candidates. Unprovable
+// billing rows are skipped rather than failing the page.
+func verifiedOldLogIDs(sourceTx, proofDB *gorm.DB, targetTimestamp int64, limit int, installed bool, boundary int64) ([]int, int64, error) {
+	verifiedIDs := make([]int, 0, min(limit, 100))
+	var skipped int64
+	var cursorCreatedAt int64
+	var cursorID int
+	for page := 0; page < maxOldLogVerificationPages && len(verifiedIDs) < limit; page++ {
+		query := lockForUpdateLogDB(sourceTx).Select("id", "user_id", "created_at", "type", "username", "token_name", "model_name", "quota", "prompt_tokens", "completion_tokens", "channel_id", "token_id", "group", "request_id", "upstream_request_id", "other").
+			Where("created_at < ?", targetTimestamp)
+		if page > 0 {
+			query = query.Where("(created_at > ? OR (created_at = ? AND id > ?))", cursorCreatedAt, cursorCreatedAt, cursorID)
+		}
+		var candidates []Log
+		if err := query.Order("created_at, id").Limit(min(limit, 100)).Find(&candidates).Error; err != nil {
+			return nil, 0, err
+		}
+		if len(candidates) == 0 {
+			break
+		}
+		for _, candidate := range candidates {
+			if candidate.Type == LogTypeConsume || candidate.Type == LogTypeRefund {
+				if !installed {
+					skipped++
+					continue // serving legacy readers still require this numeric row
+				}
+				if err := verifyUsageLogDeletion(proofDB, candidate); err != nil {
+					if errors.Is(err, ErrUsageStatisticsNotReady) {
+						// The detail row may already be folded into the archived hourly
+						// totals; keep the row unless that archive covers its hour.
+						if logArchivedUsageProofCovers(candidate, boundary) {
+							verifiedIDs = append(verifiedIDs, candidate.Id)
+							continue
+						}
+						skipped++
+						continue // leave this unproven row intact
+					}
+					return nil, 0, err
+				}
+			}
+			verifiedIDs = append(verifiedIDs, candidate.Id)
+			if len(verifiedIDs) >= limit {
+				break
+			}
+		}
+		last := candidates[len(candidates)-1]
+		cursorCreatedAt, cursorID = last.CreatedAt, last.Id
+		if len(candidates) < min(limit, 100) {
+			break
+		}
+	}
+	return verifiedIDs, skipped, nil
+}
+
+// logSkippedOldLogRows records how many unprovable rows the last
+// DeleteOldLogBatch skipped, so a capacity sweep can count them without
+// turning a blocked page into a batch error.
+var logSkippedOldLogRows atomic.Int64
+
+// LastSkippedOldLogRows returns the skipped-row tally of the most recent
+// DeleteOldLogBatch call on this process.
+func LastSkippedOldLogRows() int64 {
+	return logSkippedOldLogRows.Load()
+}
+
+// maxOldLogVerificationPages bounds how far one DeleteOldLogBatch call walks
+// past unprovable rows; the caller's next pass resumes from the oldest rows.
+const maxOldLogVerificationPages = 64
+
+// logArchivedUsageProofCovers reports whether an archived hour already carries
+// the totals of a billing row whose usage_events detail row was folded away.
+func logArchivedUsageProofCovers(candidate Log, boundary int64) bool {
+	return boundary > 0 && candidate.CreatedAt > 0 && candidate.CreatedAt < boundary
 }
 
 func reclaimRequestContentAfterLogDeletion(ctx context.Context, cutoff int64) {
