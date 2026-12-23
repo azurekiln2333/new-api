@@ -58,6 +58,103 @@ type EntryOptions struct {
 	// index to select.
 	MultiKey bool
 	Settings func(*dto.ChannelSettings)
+	// PluginKey binds a task plugin channel to this plugin, with Key holding
+	// its credential line instead of a static key.
+	PluginKey string
+}
+
+// SetupChannel creates one saved channel bound to this fixture's healthy
+// node-b. It is for entries that need a different channel shape than the
+// default OpenAI fixture, such as a plugin credential channel.
+func (fixture *EntryFixture) SetupChannel(t *testing.T, options EntryOptions) {
+	t.Helper()
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.EgressEndpoint{}, &model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	remoteEndpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-b")
+	require.NoError(t, err)
+
+	baseURL := options.BaseURL
+	if baseURL == "" {
+		baseURL = "https://api.openai.com"
+	}
+	settings := dto.ChannelSettings{
+		BaseURLs:       []string{baseURL},
+		EgressNodeMode: dto.EgressNodeModeInclude,
+		EgressNodeRefs: []string{"member:" + strconv.Itoa(remoteEndpoint.Id)},
+	}
+	if options.Settings != nil {
+		options.Settings(&settings)
+	}
+	require.NoError(t, settings.NormalizeEgressNodePolicy())
+	encodedSettings, err := common.Marshal(settings)
+	require.NoError(t, err)
+	settingText := string(encodedSettings)
+
+	channelType := options.ChannelType
+	if channelType == 0 {
+		channelType = constant.ChannelTypeOpenAI
+	}
+	key := options.Key
+	if key == "" {
+		key = "sk-test"
+	}
+	if options.PluginKey != "" {
+		channelType = constant.ChannelTypeTaskPlugin
+		settings.TaskPluginKey = options.PluginKey
+		encoded, err := common.Marshal(settings)
+		require.NoError(t, err)
+		settingText = string(encoded)
+	}
+	channelInfo := model.ChannelInfo{}
+	if options.MultiKey {
+		key = key + "\n" + key + "-second"
+		channelInfo.IsMultiKey, channelInfo.MultiKeySize = true, 2
+	}
+	models := options.Models
+	if models == "" {
+		models = "gpt-4o"
+	}
+	status := options.Status
+	if status == 0 {
+		status = common.ChannelStatusEnabled
+	}
+	name := options.ChannelName
+	if name == "" {
+		name = "egress-entry-fixture"
+	}
+	fixture.Channel = &model.Channel{Type: channelType, Key: key, Name: name, Models: models,
+		Group: "default", Status: status, ChannelInfo: channelInfo, BaseURL: &baseURL, Setting: &settingText}
+	require.NoError(t, model.DB.Create(fixture.Channel).Error)
+	fixture.Settings = settings
+	if common.MemoryCacheEnabled {
+		model.CacheUpdateChannel(fixture.Channel)
+	}
+	require.NoError(t, service.PublishNodeEgressRuntimeSnapshot(t.Context()))
+	require.NoError(t, service.MarkEgressTopicsAppliedForTest(0, 0))
+	require.NoError(t, service.ObserveEgressTargetsForTest())
+}
+
+// RebindTo changes the saved channel's base URL and egress settings after the
+// fixture was created, republishing the snapshot and re-probing node-b. It
+// leaves the caller's original channel snapshot untouched so a test can pass
+// that stale snapshot to a scheduler or background scan.
+func (fixture *EntryFixture) RebindTo(t *testing.T, baseURL string, settings dto.ChannelSettings) {
+	t.Helper()
+	settings.BaseURLs = []string{baseURL}
+	require.NoError(t, settings.NormalizeEgressNodePolicy())
+	encoded, err := common.Marshal(settings)
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.Channel.Id).Updates(map[string]any{
+		"base_url": baseURL, "setting": string(encoded),
+	}).Error)
+	stored, err := model.GetChannelById(fixture.Channel.Id, true)
+	require.NoError(t, err)
+	fixture.Channel, fixture.Settings = stored, settings
+	if common.MemoryCacheEnabled {
+		model.CacheUpdateChannel(stored)
+	}
+	require.NoError(t, service.PublishNodeEgressRuntimeSnapshot(t.Context()))
+	require.NoError(t, service.MarkEgressTopicsAppliedForTest(0, 0))
+	require.NoError(t, service.ObserveEgressTargetsForTest())
 }
 
 // SetupEntryFixture creates one saved channel bound to a healthy node-b and
@@ -96,58 +193,13 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 
 	_, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-a")
 	require.NoError(t, err)
-	remoteEndpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-b")
+	_, _, err = model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-b")
 	require.NoError(t, err)
 	// Earlier fixtures register the same node names with their own generation.
 	require.NoError(t, model.DB.Where("node_name IN ?", []string{"node-a", "node-b"}).Delete(&model.SystemInstance{}).Error)
 	require.NoError(t, service.ResetNodeEgressProbeStateForTest())
 
-	baseURL := options.BaseURL
-	if baseURL == "" {
-		baseURL = "https://api.openai.com"
-	}
-	settings := dto.ChannelSettings{
-		BaseURLs:       []string{baseURL},
-		EgressNodeMode: dto.EgressNodeModeInclude,
-		EgressNodeRefs: []string{"member:" + strconv.Itoa(remoteEndpoint.Id)},
-	}
-	if options.Settings != nil {
-		options.Settings(&settings)
-	}
-	require.NoError(t, settings.NormalizeEgressNodePolicy())
-	encodedSettings, err := common.Marshal(settings)
-	require.NoError(t, err)
-	settingText := string(encodedSettings)
-
-	channelType := options.ChannelType
-	if channelType == 0 {
-		channelType = constant.ChannelTypeOpenAI
-	}
-	key := options.Key
-	if key == "" {
-		key = "sk-test"
-	}
-	channelInfo := model.ChannelInfo{}
-	if options.MultiKey {
-		key = key + "\n" + key + "-second"
-		channelInfo.IsMultiKey, channelInfo.MultiKeySize = true, 2
-	}
-	models := options.Models
-	if models == "" {
-		models = "gpt-4o"
-	}
-	status := options.Status
-	if status == 0 {
-		status = common.ChannelStatusEnabled
-	}
-	name := options.ChannelName
-	if name == "" {
-		name = "egress-entry-fixture"
-	}
-	fixture.Channel = &model.Channel{Type: channelType, Key: key, Name: name, Models: models,
-		Group: "default", Status: status, ChannelInfo: channelInfo, BaseURL: &baseURL, Setting: &settingText}
-	require.NoError(t, model.DB.Create(fixture.Channel).Error)
-	fixture.Settings = settings
+	fixture.SetupChannel(t, options)
 
 	// An edge reverse proxy terminates outer HTTPS and forwards plain HTTP to the
 	// real receiver handler, exactly like a deployment behind Nginx or Caddy.
