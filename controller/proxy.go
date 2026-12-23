@@ -29,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 const (
@@ -730,7 +731,7 @@ func GetManagedProxyNodes(c *gin.Context) {
 		proxyWriteError(c, err)
 		return
 	}
-	runtime := nodeRuntimeState(c.Request.Context())
+	runtime := collectNodeRuntimeState(c.Request.Context())
 	groupNames, err := nodeGroupMembership(c.Request.Context(), rows)
 	if err != nil {
 		proxyWriteError(c, err)
@@ -851,7 +852,7 @@ type nodeRuntimeState struct {
 	statuses []string
 }
 
-func nodeRuntimeState(ctx context.Context) nodeRuntimeState {
+func collectNodeRuntimeState(ctx context.Context) nodeRuntimeState {
 	state := nodeRuntimeState{}
 	localEnabled, err := model.LocalMihomoEnabled(ctx)
 	if err != nil {
