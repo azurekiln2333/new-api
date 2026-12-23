@@ -230,8 +230,8 @@ func SetupChannelEgressFixture(t *testing.T, options ChannelEgressOptions) *Chan
 	})
 	restore(func() { service.SetNodeEgressUpstreamClientFactoryForTest(previousUpstreamFactory) })
 
-	// Artifact control frames travel through the domain tunnel to node-b, so
-	// the local direct dialer must not intercept that one internal hop.
+	// Artifact and WebSocket control frames travel through the domain tunnel to
+	// node-b, so the local direct dialer must not intercept that internal hop.
 	prevDomainDial := service.SetNodeEgressDomainDialForTest(func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsedProxy.Host)
 	})
