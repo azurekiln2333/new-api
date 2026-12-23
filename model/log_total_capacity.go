@@ -21,10 +21,10 @@ import (
 // Measured is false when any counted table cannot be estimated; callers then
 // leave every row alone.
 type LogTotalCapacityMeasurement struct {
-	Bytes     int64
-	Measured  bool
-	Sampled   int
-	Tables    map[string]int64
+	Bytes       int64
+	Measured    bool
+	Sampled     int
+	Tables      map[string]int64
 	avgRowBytes map[string]float64
 }
 
@@ -78,8 +78,8 @@ const (
 
 var logTotalCapacity = struct {
 	sync.Mutex
-	status   LogTotalCapacityStatus
-	cache    *logTotalCapacityCachedMeasurement
+	status     LogTotalCapacityStatus
+	cache      *logTotalCapacityCachedMeasurement
 	correction logTotalCapacityDelta
 }{}
 
@@ -874,10 +874,6 @@ func recordLogTotalCapacityMeasurement(now int64, measurement LogTotalCapacityMe
 	logTotalCapacity.status.UnmeasuredTable = ""
 }
 
-func logTotalCapacityValue() int64 {
-	return operation_setting.LogTotalCapacityBytes()
-}
-
 func firstUnmeasuredLogTable(measurement LogTotalCapacityMeasurement) string {
 	for _, table := range countedLogStorageTables() {
 		if _, ok := measurement.Tables[table]; !ok {
@@ -1012,10 +1008,6 @@ func nextUsageArchiveTarget(ctx context.Context, now int64) (int64, error) {
 	return target, nil
 }
 
-func deleteUsageLogsInsideArchiveBoundary(_ context.Context, _ int64, _ int) (int64, int64, error) {
-	return 0, 0, nil
-}
-
 func deleteOldLogsForTotalCapacity(ctx context.Context, _ int64, limit int) (int64, int64, error) {
 	boundary, err := GetUsageArchiveRawBoundary(ctx)
 	if err != nil {
@@ -1092,7 +1084,7 @@ func deleteLogsBatchForCapacityWithLineage(ctx context.Context, boundary int64, 
 				return deleted, blocked, nil
 			}
 			lastCreatedAt, lastID = rows[i].CreatedAt, rows[i].Id
-			if !logRowDeletableForCapacityWithLineage(&rows[i], boundary, lineage) {
+			if !logRowDeletableForCapacityWithLineage(ctx, &rows[i], boundary, lineage) {
 				blocked++
 				continue
 			}
@@ -1121,18 +1113,6 @@ func deleteLogsBatchForCapacityWithLineage(ctx context.Context, boundary int64, 
 // table. Each page holds up to twice the delete budget.
 const logTotalCapacityDeletePages = 5
 
-func logRowDeletableForCapacityWithLineage(log *Log, boundary int64, lineage bool) bool {
-	return LogRowDeletableForCapacityProof(context.Background(), log, boundary, lineage, DB)
-}
-
-func deleteLogsBatchForCapacity(ctx context.Context, boundary int64, limit int) (int64, int64, error) {
-	return deleteLogsBatchForCapacityWithLineage(ctx, boundary, limit, true)
-}
-
-// logRowDeletableForCapacity decides whether one log row may be removed by the
-// total-capacity sweeper. Non-billing rows (errors, warnings) are always safe.
-// Consume/refund rows require the usage read lineage to be installed and the
-// row to be provably covered by the archive boundary.
-func logRowDeletableForCapacity(log *Log, boundary int64) bool {
-	return logRowDeletableForCapacityWithLineage(log, boundary, true)
+func logRowDeletableForCapacityWithLineage(ctx context.Context, log *Log, boundary int64, lineage bool) bool {
+	return LogRowDeletableForCapacityProof(ctx, log, boundary, lineage, DB)
 }

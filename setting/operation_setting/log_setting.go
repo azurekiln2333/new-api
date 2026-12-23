@@ -18,7 +18,7 @@ const (
 	RequestContentEnabledOptionKey       = "log_setting.request_content_enabled"
 	RequestContentMaxBytesOptionKey      = "log_setting.request_content_max_bytes"
 	RequestContentCapacityBytesOptionKey = "log_setting.request_content_capacity_bytes"
-	TotalCapacityBytesOptionKey           = "log_setting.total_capacity_bytes"
+	TotalCapacityBytesOptionKey          = "log_setting.total_capacity_bytes"
 	UsageEventRetentionDaysOptionKey     = "log_setting.usage_event_retention_days"
 	UsageEventCleanupBatchOptionKey      = "log_setting.usage_event_cleanup_batch"
 

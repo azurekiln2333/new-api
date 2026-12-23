@@ -9,10 +9,10 @@ import (
 )
 
 const (
-	logTotalCapacitySweepInterval  = 1 * time.Minute
-	logTotalCapacitySweepTimeout   = 5 * time.Minute
-	logTotalCapacitySweepBatch     = 1000
-	logTotalCapacitySweepDebounce  = 5 * time.Second
+	logTotalCapacitySweepInterval = 1 * time.Minute
+	logTotalCapacitySweepTimeout  = 5 * time.Minute
+	logTotalCapacitySweepBatch    = 1000
+	logTotalCapacitySweepDebounce = 5 * time.Second
 )
 
 // StartLogTotalCapacityCleanup sweeps the combined log tables toward the

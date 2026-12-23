@@ -417,8 +417,8 @@ type logTotalCapacitySQLRecorder struct {
 func (r *logTotalCapacitySQLRecorder) LogMode(level logger.LogLevel) logger.Interface {
 	return r
 }
-func (r *logTotalCapacitySQLRecorder) Info(context.Context, string, ...any) {}
-func (r *logTotalCapacitySQLRecorder) Warn(context.Context, string, ...any) {}
+func (r *logTotalCapacitySQLRecorder) Info(context.Context, string, ...any)  {}
+func (r *logTotalCapacitySQLRecorder) Warn(context.Context, string, ...any)  {}
 func (r *logTotalCapacitySQLRecorder) Error(context.Context, string, ...any) {}
 func (r *logTotalCapacitySQLRecorder) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
 	sql, _ := fc()
@@ -544,4 +544,3 @@ func TestLogTotalCapacityMeasuredTimeAndDiskBytes(t *testing.T) {
 	require.NotNil(t, status.DiskBytes, "the database-allocated size is shown alongside the estimate")
 	assert.Greater(t, *status.DiskBytes, int64(0))
 }
-
