@@ -71,6 +71,11 @@ export interface EgressGroup {
   endpoint_ids: string[]
   eligible_count: number
   bound_channel_count: number
+  kind?: string
+  selected?: string
+  direct?: boolean
+  source_subscription_id?: string
+  source_name?: string
 }
 
 export interface EgressPage<T> {
@@ -222,6 +227,20 @@ export async function updateEgressGroup(
   const response = await api.put<Envelope<EgressGroup>>(
     `/api/proxy/egress/groups/${encodeURIComponent(id)}`,
     { ...input, expected_revision },
+    sessionOptions(signal)
+  )
+  return resultData(response.data)
+}
+
+export async function selectEgressGroupMember(
+  id: string,
+  member: string,
+  direct: boolean,
+  signal: AbortSignal
+): Promise<EgressGroup> {
+  const response = await api.post<Envelope<EgressGroup>>(
+    `/api/proxy/egress/groups/${encodeURIComponent(id)}/select`,
+    { member, direct },
     sessionOptions(signal)
   )
   return resultData(response.data)

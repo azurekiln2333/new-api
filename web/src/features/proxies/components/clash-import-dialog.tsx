@@ -4,14 +4,16 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { markServerErrorHandled } from '@/lib/handle-server-error'
 
-import { importClash } from '../api'
+import { batchSetProxyNodesEnabled, getProxyNodes, importClash, previewClash } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
+import type { ClashGroupPreview, ClashImportResult } from '../types'
 
 const MAX_YAML_BYTES = 5 * 1024 * 1024
 
@@ -27,9 +29,15 @@ export function ClashImportDialog(props: {
   const [url, setURL] = useState('')
   const [yaml, setYAML] = useState('')
   const [fileName, setFileName] = useState('')
+  const [preview, setPreview] = useState<ClashGroupPreview | null>(null)
+  const [previewing, setPreviewing] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const [groupSelection, setGroupSelection] = useState<Set<string>>(new Set())
+  const [enableAll, setEnableAll] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const fileVersion = useRef(0)
+  const previewVersion = useRef(0)
   useEffect(
     () => () => {
       fileVersion.current++
@@ -38,10 +46,64 @@ export function ClashImportDialog(props: {
   )
   const title = t('Import node subscription')
 
+  const hasInput =
+    !!name.trim() &&
+    ((source === 'file' && !!yaml) || (source === 'url' && !!url.trim()))
+
+  const resetPreview = () => {
+    previewVersion.current++
+    setPreview(null)
+    setPreviewError('')
+    setPreviewing(false)
+  }
+
+  // Preview whenever the source input is ready: the dialog shows node count,
+  // unsupported nodes with reasons and the groups the import would create
+  // before anything is written.
+  useEffect(() => {
+    if (!hasInput) {
+      resetPreview()
+      return
+    }
+    const version = ++previewVersion.current
+    setPreviewing(true)
+    setPreviewError('')
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await previewClash(
+          {
+            name: name.trim(),
+            source,
+            ...(source === 'url' ? { url: url.trim() } : { data: yaml }),
+          },
+          controller.signal
+        )
+        if (previewVersion.current !== version) return
+        setPreview(result)
+        setGroupSelection(
+          new Set(result.group_plan.filter((entry) => !entry.exists).map((entry) => entry.source_name))
+        )
+      } catch (failure) {
+        if (previewVersion.current !== version) return
+        markServerErrorHandled(failure)
+        setPreview(null)
+        setPreviewError(t('Invalid proxy data'))
+      } finally {
+        if (previewVersion.current === version) setPreviewing(false)
+      }
+    }, 350)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasInput, name, source, url, yaml])
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setError('')
-    if (!name.trim() || (source === 'url' && !url.trim())) return
+    if (!hasInput) return
     if (
       source === 'file' &&
       (!yaml || new TextEncoder().encode(yaml).byteLength > MAX_YAML_BYTES)
@@ -53,22 +115,52 @@ export function ClashImportDialog(props: {
     try {
       const authorized = await session.authorize('subscription_import', [])
       if (!authorized) return
+      let imported: ClashImportResult | null = null
       try {
-        await importClash(
+        const selectedGroups = preview
+          ? preview.group_plan
+              .filter((entry) => !entry.exists && groupSelection.has(entry.source_name))
+              .map((entry) => entry.source_name)
+          : undefined
+        imported = await importClash(
           {
             name: name.trim(),
             source,
             ...(source === 'url' ? { url: url.trim() } : { data: yaml }),
+            ...(preview && selectedGroups ? { group_selection: selectedGroups } : {}),
           },
           authorized.proof,
           authorized.request.signal
         )
-        if (!session.isCurrent()) return
-        toast.success(t('Node subscription imported'))
-        props.onImported()
       } finally {
         authorized.request.finish()
       }
+      if (!session.isCurrent()) return
+      if (imported && enableAll && imported.subscription_id > 0) {
+        try {
+          const nodes = await getProxyNodes(imported.subscription_id, 1, undefined, {
+            sort: 'name',
+            order: 'asc',
+          })
+          const ids = nodes.items.filter((node) => node.supported).map((node) => node.id)
+          if (ids.length > 0) {
+            const batch = await session.authorize('node_enable_batch', ids)
+            if (batch && session.isCurrent()) {
+              try {
+                await batchSetProxyNodesEnabled(ids, true, batch.proof, batch.request.signal)
+              } finally {
+                batch.request.finish()
+              }
+            }
+          }
+        } catch {
+          // The import itself succeeded; per-node failures stay visible in the
+          // node list after the dialog closes.
+        }
+      }
+      if (!session.isCurrent()) return
+      toast.success(t('Node subscription imported'))
+      props.onImported()
     } catch (failure) {
       if (!session.isCurrent()) return
       markServerErrorHandled(failure)
@@ -181,6 +273,108 @@ export function ClashImportDialog(props: {
             </TabsContent>
           </Tabs>
         </fieldset>
+        {previewing && (
+          <p role='status' className='text-muted-foreground text-sm'>
+            {t('Building preview...')}
+          </p>
+        )}
+        {previewError && (
+          <p role='alert' className='text-destructive text-sm'>
+            {previewError}
+          </p>
+        )}
+        {preview && !previewing && (
+          <div className='space-y-2 rounded-lg border p-3 text-sm'>
+            <p className='font-medium'>
+              {t('{{count}} nodes will be imported', { count: preview.nodes })}
+            </p>
+            {preview.unsupported.length > 0 && (
+              <div className='space-y-1'>
+                <p className='text-muted-foreground text-xs'>
+                  {t('{{count}} nodes are not supported', {
+                    count: preview.unsupported.length,
+                  })}
+                </p>
+                <ul className='text-destructive list-inside list-disc text-xs'>
+                  {preview.unsupported.map((node) => (
+                    <li key={node.name}>
+                      {node.name} ({node.type})
+                      {node.reason ? `: ${node.reason}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {preview.group_plan.length > 0 && (
+              <div className='space-y-1'>
+                <p className='text-muted-foreground text-xs'>
+                  {t('Groups to create or sync')}
+                </p>
+                <ul className='space-y-1'>
+                  {preview.group_plan.map((entry) => (
+                    <li key={entry.source_name} className='flex items-center gap-2'>
+                      {!entry.exists && (
+                        <Checkbox
+                          checked={groupSelection.has(entry.source_name)}
+                          aria-label={t('Create group {{name}}', {
+                            name: entry.name,
+                          })}
+                          onCheckedChange={(value) =>
+                            setGroupSelection((previous) => {
+                              const next = new Set(previous)
+                              if (value === true) next.add(entry.source_name)
+                              else next.delete(entry.source_name)
+                              return next
+                            })
+                          }
+                        />
+                      )}
+                      <span className='min-w-0 flex-1 truncate'>
+                        {entry.name}
+                        {entry.renamed && (
+                          <span className='text-muted-foreground'>
+                            {' '}
+                            ({t('Renamed to avoid a conflict')})
+                          </span>
+                        )}
+                        {entry.exists && (
+                          <span className='text-muted-foreground'>
+                            {' '}
+                            ({t('Updates existing')})
+                          </span>
+                        )}
+                      </span>
+                      <span className='text-muted-foreground text-xs'>
+                        {t('{{count}} members', { count: entry.members })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {preview.unsupported_groups.length > 0 && (
+              <ul className='text-muted-foreground list-inside list-disc text-xs'>
+                {preview.unsupported_groups.map((group) => (
+                  <li key={group.name}>
+                    {group.name}: {group.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        <label className='flex items-center gap-2 text-sm'>
+          <Checkbox
+            checked={enableAll}
+            onCheckedChange={(value) => setEnableAll(value === true)}
+          />
+          {t('Enable all supported nodes after import')}
+        </label>
+        <p className='text-muted-foreground text-xs'>
+          {t(
+            'Nodes are imported first; enabling starts once the engine is enabled.'
+          )}
+        </p>
         {error && (
           <p role='alert' className='text-destructive text-sm'>
             {error}
@@ -195,15 +389,7 @@ export function ClashImportDialog(props: {
           >
             {t('Cancel')}
           </Button>
-          <Button
-            type='submit'
-            disabled={
-              submitting ||
-              !name.trim() ||
-              (source === 'file' && !yaml) ||
-              (source === 'url' && !url.trim())
-            }
-          >
+          <Button type='submit' disabled={submitting || !hasInput}>
             {t(submitting ? 'Importing...' : 'Import')}
           </Button>
         </div>

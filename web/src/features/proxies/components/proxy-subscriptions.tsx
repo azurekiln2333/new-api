@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
-import { ChevronDown } from 'lucide-react'
-import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDown, MoreHorizontal, RefreshCw } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
@@ -8,27 +8,95 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
-import { getProxyNodes, getProxySubscriptions } from '../api'
+import {
+  batchSetProxyNodesEnabled,
+  getMihomoSettings,
+  getProxyCluster,
+  getProxyNodes,
+  getProxySubscriptions,
+} from '../api'
+import {
+  getEgressGroups,
+  selectEgressGroupMember,
+} from '../egress-api'
 import { useProxySession } from '../hooks/use-proxy-session'
-import type { ProxySubscription } from '../types'
+import type { ProxyNode, ProxySubscription } from '../types'
 import { ProxyNodeEnableButton } from './proxy-node-enable-button'
 
-export function ProxySubscriptions() {
+const SORT_STORAGE_KEY = 'proxies.subscription-nodes.sort'
+type NodeSortKey = 'name' | 'type' | 'status' | 'latency'
+type SortDirection = 'asc' | 'desc'
+
+function readStoredSort(): { key: NodeSortKey; direction: SortDirection } {
+  try {
+    const raw = window.localStorage.getItem(SORT_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { key?: string; direction?: string }
+      const key: NodeSortKey =
+        parsed.key === 'type' || parsed.key === 'status' || parsed.key === 'latency'
+          ? parsed.key
+          : 'name'
+      const direction: SortDirection = parsed.direction === 'desc' ? 'desc' : 'asc'
+      return { key, direction }
+    }
+  } catch {
+    // Storage may be unavailable in private mode; fall back to defaults.
+  }
+  return { key: 'name', direction: 'asc' }
+}
+
+function engineStatusLabel(
+  node: ProxyNode,
+  t: (key: string, options?: Record<string, unknown>) => string
+): string {
+  const status = node.engine_status ?? 'disabled'
+  switch (status) {
+    case 'ready':
+      return t('Available on {{applied}}/{{total}} instances', {
+        applied: node.engine_applied ?? 0,
+        total: node.engine_total ?? 0,
+      })
+    case 'pending':
+      return t('Waiting for engine')
+    case 'failed':
+      return node.engine_reason
+        ? t('Failed: {{reason}}', { reason: node.engine_reason })
+        : t('Synchronization failed')
+    case 'unavailable':
+      return t('Engine is not enabled')
+    default:
+      return t('Not enabled')
+  }
+}
+
+export function ProxySubscriptions(props: {
+  onOpenEngineSettings?: () => void
+}) {
   const { t } = useTranslation()
   const session = useProxySession()
   const [page, setPage] = useState(1)
@@ -70,7 +138,11 @@ export function ProxySubscriptions() {
   return (
     <div className='space-y-3'>
       {subscriptions.data.items.map((subscription) => (
-        <SubscriptionCard key={subscription.id} subscription={subscription} />
+        <SubscriptionCard
+          key={subscription.id}
+          subscription={subscription}
+          onOpenEngineSettings={props.onOpenEngineSettings}
+        />
       ))}
       {subscriptions.data.total > 100 && (
         <div className='flex justify-end gap-2'>
@@ -94,19 +166,72 @@ export function ProxySubscriptions() {
   )
 }
 
-function SubscriptionCard(props: { subscription: ProxySubscription }) {
+function SubscriptionCard(props: {
+  subscription: ProxySubscription
+  onOpenEngineSettings?: () => void
+}) {
   const { t, i18n } = useTranslation()
   const subscription = props.subscription
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(1)
+  const [sort, setSort] = useState(readStoredSort)
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify(sort))
+    } catch {
+      // Storage can be unavailable; in-memory sort still applies.
+    }
+  }, [sort])
   const session = useProxySession()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const client = useQueryClient()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) ?? 'en'
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [actionNotice, setActionNotice] = useState<string | null>(null)
+  const [failures, setFailures] = useState<{ id: number; name: string; reason: string }[]>([])
+  const [filterGroup, setFilterGroup] = useState('')
+  const [filterStatus, setFilterStatus] = useState('')
+  const [filterType, setFilterType] = useState('')
+  const [showGroups, setShowGroups] = useState(false)
+  const cluster = useQuery({
+    queryKey: [...session.queryKey, 'proxy-cluster'],
+    queryFn: async ({ signal }) => {
+      const request = session.beginRequest(signal)
+      try {
+        const result = await getProxyCluster(request.signal)
+        if (!session.isCurrent()) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        return result
+      } finally {
+        request.finish()
+      }
+    },
+    enabled: open,
+  })
+  const settings = useQuery({
+    queryKey: [...session.queryKey, 'mihomo-settings'],
+    queryFn: async ({ signal }) => {
+      const request = session.beginRequest(signal)
+      try {
+        const result = await getMihomoSettings(request.signal)
+        if (!session.isCurrent()) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        return result
+      } finally {
+        request.finish()
+      }
+    },
+    enabled: open,
+  })
   const nodes = useQuery({
     queryKey: [
       ...session.queryKey,
       'subscription-nodes',
       subscription.id,
       page,
+      sort.key,
+      sort.direction,
     ],
     queryFn: async ({ signal }) => {
       const request = session.beginRequest(signal)
@@ -114,7 +239,8 @@ function SubscriptionCard(props: { subscription: ProxySubscription }) {
         const result = await getProxyNodes(
           subscription.id,
           page,
-          request.signal
+          request.signal,
+          { sort: sort.key, order: sort.direction }
         )
         if (!session.isCurrent()) {
           throw new DOMException('Aborted', 'AbortError')
@@ -127,120 +253,712 @@ function SubscriptionCard(props: { subscription: ProxySubscription }) {
     enabled: open,
     gcTime: 0,
   })
+  const allNodes = useMemo(() => nodes.data?.items ?? [], [nodes.data])
+  const types = useMemo(
+    () => Array.from(new Set(allNodes.map((node) => node.type))).sort(),
+    [allNodes]
+  )
+  const groupOptions = useMemo(() => {
+    const names = new Set<string>()
+    for (const node of allNodes) {
+      for (const name of node.group_names ?? []) names.add(name)
+    }
+    return Array.from(names).sort()
+  }, [allNodes])
+  const visibleNodes = useMemo(
+    () =>
+      allNodes.filter((node) => {
+        if (filterType && node.type !== filterType) return false
+        if (filterStatus && (node.engine_status ?? 'disabled') !== filterStatus) return false
+        if (filterGroup && !(node.group_names ?? []).includes(filterGroup)) return false
+        return true
+      }),
+    [allNodes, filterType, filterStatus, filterGroup]
+  )
+  const enabledNodes = visibleNodes.filter((node) => node.supported)
+  const allSelected =
+    enabledNodes.length > 0 && enabledNodes.every((node) => selected.has(node.id))
+
+  const toggleSort = (key: NodeSortKey) => {
+    setSort((current) =>
+      current.key === key
+        ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+        : { key, direction: 'asc' }
+    )
+    setPage(1)
+  }
+
+  const refreshAfterMutation = () => {
+    void client.invalidateQueries({ queryKey: [...session.queryKey] })
+  }
+
+  const runBatch = async (ids: number[], enabled: boolean) => {
+    if (!ids.length) return
+    setActionNotice(null)
+    setFailures([])
+    const authorized = await session.authorize('node_enable_batch', ids)
+    if (!authorized) return
+    try {
+      const result = await batchSetProxyNodesEnabled(
+        ids,
+        enabled,
+        authorized.proof,
+        authorized.request.signal
+      )
+      if (!session.isCurrent()) return
+      const failureList = (result.failures ?? []).map((failure) => {
+        const node = allNodes.find((item) => item.id === failure.id)
+        return {
+          id: failure.id,
+          name: node?.name ?? String(failure.id),
+          reason: failure.reason,
+        }
+      })
+      setFailures(failureList)
+      setActionNotice(
+        t('Completed {{done}} of {{total}}', {
+          done: result.succeeded,
+          total: ids.length,
+        })
+      )
+      setSelected(new Set())
+      refreshAfterMutation()
+    } catch (failure) {
+      if (session.isCurrent()) {
+        setActionNotice(
+          getServerErrorMessage(failure, t('Failed to update nodes'))
+        )
+      }
+    } finally {
+      authorized.request.finish()
+    }
+  }
+
+  const engineEnabled = settings.data?.controller_url.trim() !== ''
+  const engineNodes = cluster.data?.nodes ?? []
+  const engineReadyCount = engineNodes.filter((node) => node.status === 'ready').length
+
+  const triggerRefresh = () => {
+    setActionNotice(null)
+    void nodes.refetch()
+  }
+
+  const [selectedNode, setSelectedNode] = useState<ProxyNode | null>(null)
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className='text-base break-all'>
-          {subscription.name}
-        </CardTitle>
-        <CardDescription>
-          <Badge variant='outline'>
-            {t(subscription.source === 'url' ? 'URL' : 'File')}
-          </Badge>
-          <span className='ms-2'>
-            {t('{{count}} nodes', { count: subscription.node_count })}
-          </span>
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Collapsible open={open} onOpenChange={setOpen}>
-          <CollapsibleTrigger
-            render={
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <div className='rounded-lg border'>
+        <div className='flex flex-wrap items-center justify-between gap-3 p-3'>
+          <div className='min-w-0'>
+            <p className='text-sm font-medium break-all'>{subscription.name}</p>
+            <p className='text-muted-foreground text-xs'>
+              <Badge variant='outline'>
+                {t(subscription.source === 'url' ? 'URL' : 'File')}
+              </Badge>
+              <span className='ms-2'>
+                {t('{{count}} nodes', { count: subscription.node_count })}
+              </span>
+            </p>
+          </div>
+          <div className='flex items-center gap-2'>
+            <Button
+              size='icon-sm'
+              variant='ghost'
+              aria-label={t('Refresh nodes')}
+              onClick={triggerRefresh}
+            >
+              <RefreshCw aria-hidden='true' />
+            </Button>
+            <CollapsibleTrigger
+              render={
+                <Button
+                  variant='outline'
+                  size='sm'
+                  aria-label={t('View nodes {{name}}', {
+                    name: subscription.name,
+                  })}
+                />
+              }
+            >
+              <span className='min-w-0 truncate'>
+                {t('View nodes {{name}}', { name: subscription.name })}
+              </span>
+              <ChevronDown className='size-4 shrink-0' aria-hidden='true' />
+            </CollapsibleTrigger>
+          </div>
+        </div>
+        <CollapsibleContent className='space-y-3 border-t p-3'>
+          {engineEnabled === false && (
+            <div
+              role='status'
+              className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-sm'
+            >
+              <span>
+                {t('Nodes need the cluster engine to be enabled before they can be used')}
+              </span>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={props.onOpenEngineSettings}
+              >
+                {t('Enable engine')}
+              </Button>
+            </div>
+          )}
+          {settings.isError && (
+            <p role='alert' className='text-destructive text-xs'>
+              {t('Failed to load engine settings')}
+            </p>
+          )}
+          <div className='flex flex-wrap items-center gap-2'>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => setShowGroups((value) => !value)}
+            >
+              {t('Groups')}
+            </Button>
+            <SelectFilter
+              label={t('Group')}
+              value={filterGroup}
+              options={groupOptions}
+              onChange={setFilterGroup}
+            />
+            <SelectFilter
+              label={t('Type')}
+              value={filterType}
+              options={types}
+              onChange={setFilterType}
+            />
+            <SelectFilter
+              label={t('Status')}
+              value={filterStatus}
+              options={[
+                { value: 'ready', label: t('Available') },
+                { value: 'pending', label: t('Waiting for engine') },
+                { value: 'failed', label: t('Synchronization failed') },
+                { value: 'disabled', label: t('Not enabled') },
+                { value: 'unavailable', label: t('Engine is not enabled') },
+              ]}
+              onChange={setFilterStatus}
+            />
+          </div>
+          {actionNotice && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {actionNotice}
+            </p>
+          )}
+          {failures.length > 0 && (
+            <ul className='text-destructive space-y-1 text-xs' role='alert'>
+              {failures.map((failure) => (
+                <li key={failure.id}>
+                  {failure.name}: {failure.reason}
+                </li>
+              ))}
+            </ul>
+          )}
+          {showGroups && (
+            <GroupView
+              subscriptionId={subscription.id}
+              groups={subscription.groups}
+              nodes={allNodes}
+              onClose={() => setShowGroups(false)}
+            />
+          )}
+          {nodes.isPending && <LoadingState inline message={t('Loading...')} />}
+          {nodes.isError && (
+            <ErrorState
+              title={t('Failed to load nodes')}
+              onRetry={() => void nodes.refetch()}
+            />
+          )}
+          {nodes.data?.items.length === 0 && (
+            <EmptyState title={t('No subscription nodes found')} />
+          )}
+          {nodes.data && nodes.data.items.length > 0 && (
+            <div className='overflow-x-auto rounded-lg border' role='table'>
+              <div role='row' className='text-muted-foreground bg-muted/40 flex items-center gap-2 px-3 py-2 text-xs'>
+                <span className='w-6'>
+                  <Checkbox
+                    checked={allSelected}
+                    aria-label={t('Select all')}
+                    onCheckedChange={(value) =>
+                      setSelected(
+                        value === true
+                          ? new Set(enabledNodes.map((node) => node.id))
+                          : new Set()
+                      )
+                    }
+                  />
+                </span>
+                {(['name', 'type', 'status', 'latency'] as NodeSortKey[]).map(
+                  (key) => (
+                    <button
+                      key={key}
+                      type='button'
+                      role='columnheader'
+                      className='flex items-center gap-1 px-1 text-start hover:text-foreground'
+                      onClick={() => toggleSort(key)}
+                    >
+                      {t(
+                        key === 'name'
+                          ? 'Name'
+                          : key === 'type'
+                            ? 'Type'
+                            : key === 'status'
+                              ? 'Status'
+                              : 'Latency'
+                      )}
+                      {sort.key === key ? (sort.direction === 'asc' ? '↑' : '↓') : ''}
+                    </button>
+                  )
+                )}
+                <button
+                  type='button'
+                  role='columnheader'
+                  className='px-1 text-start'
+                >
+                  {t('Groups')}
+                </button>
+                <span className='ml-auto'>{t('Actions')}</span>
+              </div>
+              {visibleNodes.map((node) => (
+                <NodeRow
+                  key={node.id}
+                  node={node}
+                  selected={selected.has(node.id)}
+                  onSelect={(checked) =>
+                    setSelected((previous) => {
+                      const next = new Set(previous)
+                      if (checked) next.add(node.id)
+                      else next.delete(node.id)
+                      return next
+                    })
+                  }
+                  onDetails={() => setSelectedNode(node)}
+                  locale={locale}
+                />
+              ))}
+            </div>
+          )}
+          {selected.size > 0 && (
+            <div className='flex flex-wrap items-center gap-2'>
+              <span className='text-sm'>
+                {t('{{count}} selected', { count: selected.size })}
+              </span>
+              <Button
+                size='sm'
+                onClick={() => void runBatch(Array.from(selected), true)}
+              >
+                {t('Enable selected')}
+              </Button>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => void runBatch(Array.from(selected), false)}
+              >
+                {t('Disable selected')}
+              </Button>
+            </div>
+          )}
+          {nodes.data && nodes.data.total > 100 && (
+            <div className='flex justify-end gap-2'>
               <Button
                 variant='outline'
-                className='max-w-full'
-                aria-label={t('View nodes {{name}}', {
-                  name: subscription.name,
-                })}
-              />
-            }
-          >
-            <span className='min-w-0 truncate'>
-              {t('View nodes {{name}}', { name: subscription.name })}
-            </span>
-            <ChevronDown className='size-4 shrink-0' aria-hidden='true' />
-          </CollapsibleTrigger>
-          <CollapsibleContent className='space-y-3 pt-3'>
-            {nodes.isPending && (
-              <LoadingState inline message={t('Loading...')} />
-            )}
-            {nodes.isError && (
-              <ErrorState
-                title={t('Failed to load nodes')}
-                onRetry={() => void nodes.refetch()}
-              />
-            )}
-            {nodes.data?.items.length === 0 && (
-              <EmptyState title={t('No subscription nodes found')} />
-            )}
-            {nodes.data && (
-              <div className='divide-y rounded-lg border'>
-                {nodes.data.items.map((node) => {
-                  const groups = subscription.groups
-                    .filter((group) => group.proxies.includes(node.name))
-                    .map((group) => group.name)
-                  let state = t('Not enabled')
-                  if (!node.supported) state = t('Unsupported node')
-                  else if (node.enabled && node.sync_status === 'failed') {
-                    state = t('Synchronization failed')
-                  } else if (node.enabled && node.sync_status === 'synced') {
-                    state = t('Ready')
-                  } else if (node.enabled) state = t('Synchronization pending')
-                  return (
-                    <div
-                      key={node.id}
-                      className='flex flex-wrap items-center justify-between gap-3 px-3 py-3'
-                    >
-                      <div className='min-w-0 flex-1'>
-                        <p className='text-sm font-medium break-all'>
-                          {node.name}
-                        </p>
-                        <p className='text-muted-foreground font-mono text-xs break-all'>
-                          {node.type} · {node.server}
-                          {node.port ? `:${node.port}` : ''}
-                        </p>
-                        <div className='mt-1 flex flex-wrap gap-1'>
-                          <Badge variant='outline'>{state}</Badge>
-                          {groups.map((group) => (
-                            <Badge key={group} variant='secondary'>
-                              {group}
-                            </Badge>
-                          ))}
-                        </div>
-                        {node.listener_port !== null && (
-                          <p className='text-muted-foreground mt-1 text-xs'>
-                            {t('Listener port')}:{' '}
-                            {formatNumber(node.listener_port, locale)}
-                          </p>
-                        )}
-                      </div>
-                      <ProxyNodeEnableButton node={node} />
-                    </div>
+                disabled={page <= 1}
+                onClick={() => setPage((value) => value - 1)}
+              >
+                {t('Previous')}
+              </Button>
+              <Button
+                variant='outline'
+                disabled={page * 100 >= nodes.data.total}
+                onClick={() => {
+                  void runBatch(
+                    visibleNodes.filter((node) => node.supported).map((node) => node.id),
+                    true
                   )
-                })}
-              </div>
-            )}
-            {nodes.data && nodes.data.total > 100 && (
-              <div className='flex justify-end gap-2'>
-                <Button
-                  variant='outline'
-                  disabled={page <= 1}
-                  onClick={() => setPage((value) => value - 1)}
-                >
-                  {t('Previous')}
-                </Button>
-                <Button
-                  variant='outline'
-                  disabled={page * 100 >= nodes.data.total}
-                  onClick={() => setPage((value) => value + 1)}
-                >
-                  {t('Next')}
-                </Button>
-              </div>
-            )}
-          </CollapsibleContent>
-        </Collapsible>
-      </CardContent>
-    </Card>
+                }}
+              >
+                {t('Enable all')}
+              </Button>
+              <Button
+                variant='outline'
+                disabled={page * 100 >= nodes.data.total}
+                onClick={() => setPage((value) => value + 1)}
+              >
+                {t('Next')}
+              </Button>
+            </div>
+          )}
+          {nodes.data && nodes.data.total <= 100 && (
+            <div className='flex justify-end'>
+              <Button
+                variant='outline'
+                onClick={() =>
+                  void runBatch(
+                    visibleNodes.filter((node) => node.supported).map((node) => node.id),
+                    true
+                  )
+                }
+              >
+                {t('Enable all')}
+              </Button>
+            </div>
+          )}
+          {engineNodes.length > 0 && (
+            <p className='text-muted-foreground text-xs'>
+              {t('Cluster engine ready on {{ready}} of {{total}}', {
+                ready: engineReadyCount,
+                total: engineNodes.length,
+              })}
+            </p>
+          )}
+          {selectedNode && (
+            <NodeDetailsDialog
+              node={selectedNode}
+              onClose={() => setSelectedNode(null)}
+            />
+          )}
+        </CollapsibleContent>
+      </div>
+    </Collapsible>
   )
 }
+
+function SelectFilter(props: {
+  label: string
+  value: string
+  options: (string | { value: string; label: string })[]
+  onChange: (value: string) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button variant='outline' size='sm'>
+            {props.value
+              ? `${props.label}: ${props.value}`
+              : props.label}
+          </Button>
+        }
+      />
+      <DropdownMenuContent>
+        <DropdownMenuItem onClick={() => props.onChange('')}>
+          {t('All')}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {props.options.map((option) => {
+          const value = typeof option === 'string' ? option : option.value
+          const label = typeof option === 'string' ? option : option.label
+          return (
+            <DropdownMenuItem key={value} onClick={() => props.onChange(value)}>
+              {label}
+            </DropdownMenuItem>
+          )
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function NodeRow(props: {
+  node: ProxyNode
+  selected: boolean
+  onSelect: (checked: boolean) => void
+  onDetails: () => void
+  locale: string
+}) {
+  const { t } = useTranslation()
+  const node = props.node
+  const groups = node.group_names ?? []
+  const visibleGroups = groups.slice(0, 2)
+  const extraGroups = groups.length - visibleGroups.length
+  const status = engineStatusLabel(node, t)
+  return (
+    <div
+      role='row'
+      className='flex items-center gap-2 border-t px-3 py-2 text-sm'
+      data-testid={`node-row-${node.id}`}
+    >
+      <span className='w-6'>
+        <Checkbox
+          checked={props.selected}
+          aria-label={t('Select node {{name}}', { name: node.name })}
+          onCheckedChange={(value) => props.onSelect(value === true)}
+        />
+      </span>
+      <span className='min-w-0 flex-1'>
+        <span className='block truncate font-medium'>{node.name}</span>
+        {node.chain_next && (
+          <span className='text-muted-foreground block text-xs'>
+            {t('Via {{name}}', { name: node.chain_next })}
+          </span>
+        )}
+      </span>
+      <Badge variant='outline'>{node.type}</Badge>
+      <Badge variant={node.engine_status === 'ready' ? 'secondary' : 'outline'}>
+        {status}
+      </Badge>
+      <span className='text-muted-foreground text-xs'>
+        {node.last_latency_ms != null
+          ? `${formatNumber(node.last_latency_ms, props.locale)} ms`
+          : ''}
+      </span>
+      <span className='flex items-center gap-1'>
+        {visibleGroups.map((group) => (
+          <Badge key={group} variant='secondary'>
+            {group}
+          </Badge>
+        ))}
+        {extraGroups > 0 && (
+          <Badge variant='outline' title={groups.join(', ')}>
+            +{extraGroups}
+          </Badge>
+        )}
+      </span>
+      <span className='ml-auto flex items-center gap-1'>
+        <ProxyNodeEnableButton node={node} />
+        <Button
+          size='icon-sm'
+          variant='ghost'
+          aria-label={t('Actions for {{name}}', { name: node.name })}
+          onClick={() => props.onDetails()}
+        >
+          <MoreHorizontal aria-hidden='true' />
+        </Button>
+      </span>
+    </div>
+  )
+}
+
+function GroupView(props: {
+  subscriptionId: number
+  groups: ProxySubscription['groups']
+  nodes: ProxyNode[]
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const session = useProxySession()
+  const client = useQueryClient()
+  const egress = useQuery({
+    queryKey: [...session.queryKey, 'subscription-egress-groups', props.subscriptionId],
+    queryFn: async ({ signal }) => {
+      const request = session.beginRequest(signal)
+      try {
+        const result = await getEgressGroups({ p: 1, page_size: 100 }, request.signal)
+        if (!session.isCurrent()) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        return result
+      } finally {
+        request.finish()
+      }
+    },
+    gcTime: 0,
+  })
+  const synced = (egress.data?.items ?? []).filter(
+    (group) => group.source_subscription_id === String(props.subscriptionId)
+  )
+  const selectMember = useMutation({
+    mutationFn: async (input: { groupId: string; member: string; direct: boolean }) => {
+      const request = session.beginRequest()
+      try {
+        await selectEgressGroupMember(
+          input.groupId,
+          input.member,
+          input.direct,
+          request.signal
+        )
+        return session.isCurrent()
+      } finally {
+        request.finish()
+      }
+    },
+    onSuccess: (changed) => {
+      if (changed && session.isCurrent()) {
+        void client.invalidateQueries({ queryKey: [...session.queryKey] })
+      }
+    },
+  })
+  const groupTypeLabel = (type: string) => {
+    switch (type) {
+      case 'select':
+        return t('Manual selection')
+      case 'url-test':
+        return t('Automatic speed test')
+      case 'fallback':
+        return t('Failover')
+      case 'load-balance':
+        return t('Load balancing')
+      default:
+        return type
+    }
+  }
+  return (
+    <div className='space-y-2 rounded-lg border p-3'>
+      <div className='flex items-center justify-between'>
+        <p className='text-sm font-semibold'>{t('Groups')}</p>
+        <Button size='sm' variant='ghost' onClick={props.onClose}>
+          {t('Close')}
+        </Button>
+      </div>
+      {egress.isPending && <LoadingState inline message={t('Loading...')} />}
+      {egress.isError && (
+        <ErrorState
+          title={t('Failed to load egress groups')}
+          onRetry={() => void egress.refetch()}
+        />
+      )}
+      {egress.data && synced.length === 0 && (
+        <p className='text-muted-foreground text-xs'>
+          {t('No subscription groups found')}
+        </p>
+      )}
+      <div className='grid grid-cols-1 gap-2 md:grid-cols-2'>
+        {synced.map((group) => {
+          const source = props.groups.find(
+            (item) => item.name === group.source_name
+          )
+          const choices = source?.proxies ?? []
+          const selectedLabel =
+            group.direct || group.selected === 'DIRECT'
+              ? t('Direct connection')
+              : group.selected || ''
+          return (
+            <article key={group.id} className='rounded-md border p-2'>
+              <p className='truncate text-sm font-medium'>{group.name}</p>
+              <p className='text-muted-foreground text-xs'>
+                {groupTypeLabel(group.kind || 'select')} ·{' '}
+                {t('{{count}} members', {
+                  count: group.endpoint_ids.length,
+                })}
+                {group.bound_channel_count > 0 &&
+                  ` · ${t('{{count}} channels bound', {
+                    count: group.bound_channel_count,
+                  })}`}
+              </p>
+              {group.kind === 'select' && (
+                <div className='mt-1 flex flex-wrap items-center gap-2'>
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Current selection')}: {selectedLabel || t('None')}
+                  </span>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button size='sm' variant='outline' />
+                      }
+                    >
+                      {t('Choose')}
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent>
+                      <DropdownMenuItem
+                        onClick={() =>
+                          selectMember.mutate({
+                            groupId: group.id,
+                            member: 'DIRECT',
+                            direct: true,
+                          })
+                        }
+                      >
+                        {t('Direct connection')}
+                      </DropdownMenuItem>
+                      {choices.map((choice) => (
+                        <DropdownMenuItem
+                          key={choice}
+                          onClick={() =>
+                            selectMember.mutate({
+                              groupId: group.id,
+                              member: choice,
+                              direct: false,
+                            })
+                          }
+                        >
+                          {choice}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              )}
+            </article>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function NodeDetailsDialog(props: {
+  node: ProxyNode
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const node = props.node
+  const status = engineStatusLabel(node, t)
+  return (
+    <Dialog open onOpenChange={(open) => !open && props.onClose()}>
+      <DialogContent className='sm:max-w-md'>
+        <DialogHeader>
+          <DialogTitle>{node.name}</DialogTitle>
+          <DialogDescription>{status}</DialogDescription>
+        </DialogHeader>
+        <dl className='grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-sm'>
+          <dt className='text-muted-foreground'>{t('Type')}</dt>
+          <dd>{node.type}</dd>
+          <dt className='text-muted-foreground'>{t('Server')}</dt>
+          <dd className='break-all'>
+            {node.server}:{node.port}
+          </dd>
+          {node.unsupported_reason && (
+            <>
+              <dt className='text-muted-foreground'>{t('Reason')}</dt>
+              <dd className='text-destructive'>{node.unsupported_reason}</dd>
+            </>
+          )}
+          {node.chain_next && (
+            <>
+              <dt className='text-muted-foreground'>{t('Chain')}</dt>
+              <dd>
+                {t('Via {{name}}', { name: node.chain_next })}
+              </dd>
+            </>
+          )}
+          {(node.group_names ?? []).length > 0 && (
+            <>
+              <dt className='text-muted-foreground'>{t('Groups')}</dt>
+              <dd className='flex flex-wrap gap-1'>
+                {(node.group_names ?? []).map((group) => (
+                  <Badge key={group} variant='secondary'>
+                    {group}
+                  </Badge>
+                ))}
+              </dd>
+            </>
+          )}
+          {node.listener_port != null && (
+            <>
+              <dt className='text-muted-foreground'>
+                {t('Internal port')}
+              </dt>
+              <dd className='space-y-1'>
+                <p>{String(node.listener_port)}</p>
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'The engine listens on this local port so requests can be routed through this node. It is not the server address.'
+                  )}
+                </p>
+              </dd>
+            </>
+          )}
+        </dl>
+        <DialogFooter>
+          <Button variant='outline' onClick={props.onClose}>
+            {t('Close')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+

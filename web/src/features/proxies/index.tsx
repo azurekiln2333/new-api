@@ -149,7 +149,9 @@ function ProxyManagementBody() {
                 value='subscriptions'
                 className='min-h-0 overflow-y-auto'
               >
-                <ProxySubscriptions />
+                <ProxySubscriptions
+                  onOpenEngineSettings={() => setMihomoOpen(true)}
+                />
               </TabsContent>
               <TabsContent
                 value='egress'

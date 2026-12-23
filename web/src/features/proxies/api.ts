@@ -6,6 +6,7 @@ import {
 } from '@/lib/server-error-message'
 
 import type {
+  ClashGroupPreview,
   ClashImportInput,
   ClashImportResult,
   MihomoSettings,
@@ -15,6 +16,7 @@ import type {
   ProxyInput,
   ProxyBatchCreateResult,
   ProxyNode,
+  ProxyNodeBatchResult,
   ProxyPage,
   ProxyQuery,
   ProxySubscription,
@@ -210,11 +212,21 @@ export async function getProxySubscriptions(
 export async function getProxyNodes(
   id: number,
   page = 1,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  sort?: { sort?: string; order?: string }
 ): Promise<ProxyPage<ProxyNode>> {
   const response = await api.get<Envelope<ProxyPage<ProxyNode>>>(
     `/api/proxy/subscriptions/${id}/nodes`,
-    { params: { p: page, page_size: 100 }, signal, disableDuplicate: true }
+    {
+      params: {
+        p: page,
+        page_size: 100,
+        ...(sort?.sort ? { sort: sort.sort } : {}),
+        ...(sort?.order ? { order: sort.order } : {}),
+      },
+      signal,
+      disableDuplicate: true,
+    }
   )
   return resultData(response.data)
 }
@@ -240,6 +252,32 @@ export async function importClash(
   const response = await api.post<Envelope<ClashImportResult>>(
     '/api/proxy/subscriptions/import',
     input,
+    proofOptions(proof, signal)
+  )
+  return resultData(response.data)
+}
+
+export async function previewClash(
+  input: ClashImportInput,
+  signal: AbortSignal
+): Promise<ClashGroupPreview> {
+  const response = await api.post<Envelope<ClashGroupPreview>>(
+    '/api/proxy/subscriptions/import',
+    { ...input, preview: true },
+    { signal, singleUseAuthorization: false }
+  )
+  return resultData(response.data)
+}
+
+export async function batchSetProxyNodesEnabled(
+  ids: number[],
+  enabled: boolean,
+  proof: string,
+  signal: AbortSignal
+): Promise<ProxyNodeBatchResult> {
+  const response = await api.post<Envelope<ProxyNodeBatchResult>>(
+    '/api/proxy/nodes/batch-enable',
+    { ids, enabled },
     proofOptions(proof, signal)
   )
   return resultData(response.data)
