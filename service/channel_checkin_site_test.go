@@ -625,3 +625,28 @@ func TestChannelCheckinSiteAdapterAppliesBoundEgressToEverySiteRequest(t *testin
 	require.ErrorIs(t, err, ErrChannelCheckinSiteRequest)
 	assert.Zero(t, requests)
 }
+
+func TestChannelCheckinSessionFromCredentialsUsesGatewayFieldNames(t *testing.T) {
+	values := map[string]common.RawMessage{
+		AccountCredentialSiteURL:      []byte(`"https://site.example.invalid"`),
+		AccountCredentialUsername:     []byte(`"synthetic@example.invalid"`),
+		AccountCredentialEmail:        []byte(`"synthetic@example.invalid"`),
+		AccountCredentialUserID:       []byte(`"42"`),
+		AccountCredentialPassword:     []byte(`"synthetic-password"`),
+		AccountCredentialAccessToken:  []byte(`"synthetic-access"`),
+		AccountCredentialRefreshToken: []byte(`"synthetic-refresh"`),
+		AccountCredentialTOTP:         []byte(`"otpauth://totp/x?secret=jbswy3dpehpk3pxp"`),
+		AccountCredentialAuthMode:     []byte(`"password"`),
+		"expires_at":                  []byte(`"1800003600"`),
+	}
+	session, err := channelCheckinSessionFromCredentials("newapi", values)
+	require.NoError(t, err)
+	assert.Equal(t, "synthetic-access", session.AccessToken)
+	assert.Equal(t, "synthetic-refresh", session.RefreshToken)
+	assert.Equal(t, "42", session.UserID)
+	assert.Equal(t, "synthetic@example.invalid", session.Username)
+	assert.Equal(t, "synthetic@example.invalid", session.Email)
+	assert.Equal(t, "synthetic-password", session.Password)
+	assert.Equal(t, "JBSWY3DPEHPK3PXP", session.TOTP)
+	assert.Equal(t, int64(1800003600), session.ExpiresAt)
+}
