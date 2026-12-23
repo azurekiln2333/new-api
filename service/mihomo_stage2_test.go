@@ -1,0 +1,109 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/model"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestManagedMihomoBadNodeIsIsolatedFromTheRestOfThePlan proves a single bad
+// node in the local plan does not take the instance down: the healthy node is
+// still pushed and becomes ready, and the bad node is reported with its reason
+// and stays unavailable (never direct).
+func TestManagedMihomoBadNodeIsIsolatedFromTheRestOfThePlan(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Source", Source: "file",
+		Data: []byte("proxies: [{name: Good, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}, {name: Bad, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
+	require.NoError(t, err)
+	var nodes []model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ?", result.SubscriptionID).Order("id").Find(&nodes).Error)
+	require.Len(t, nodes, 2)
+	localMihomoFixture(t, db)
+	for i := range nodes {
+		_, err = model.SetProxyNodeEnabled(t.Context(), nodes[i].Id, true)
+		require.NoError(t, err)
+	}
+	// Break one node's config envelope so the plan builder cannot open it. The
+	// snapshot still lists the enabled node, and the plan builder skips it to
+	// isolate the failure. BeginLocalMihomoPlan realigns proxy rows on write, so
+	// a supported node flag is not sufficient; the sealed config is the durable
+	// input that actually fails.
+	require.NoError(t, db.Model(&model.ProxyNode{}).Where("id = ?", nodes[1].Id).Update("config", "broken-envelope").Error)
+
+	previous := localMihomoClientFactory
+	prevCheck := localMihomoListenerCheck
+	var pushed string
+	localMihomoClientFactory = func() *http.Client {
+		return &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+			body, readErr := io.ReadAll(request.Body)
+			require.NoError(t, readErr)
+			pushed = string(body)
+			return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+		})}
+	}
+	localMihomoListenerCheck = func(context.Context, *model.Proxy) error { return nil }
+	t.Cleanup(func() {
+		localMihomoClientFactory = previous
+		localMihomoListenerCheck = prevCheck
+	})
+
+	applied, err := SyncLocalMihomo(t.Context(), "synthetic-local-listener-secret")
+	var partial *PartialPlanSyncError
+	require.ErrorAs(t, err, &partial)
+	assert.ErrorIs(t, err, ErrMihomoSync)
+	assert.Equal(t, 1, applied, "the healthy node stays usable")
+	require.NotEmpty(t, partial.Skipped)
+	assert.Equal(t, LocalMihomoReasonNodeInvalid, partial.Skipped[0].Code)
+	assert.Contains(t, pushed, "local-node-")
+	assert.NotContains(t, pushed, "local-node-"+strconv.Itoa(nodes[1].Id))
+
+	ready := model.LocalMihomoReadySnapshot()
+	require.Len(t, ready, 1)
+	assert.True(t, ready[nodes[0].Id].Ready, "only the healthy node is ready on this host")
+	assert.False(t, ready[nodes[1].Id].Ready, "the bad node is never marked ready")
+}
+
+func TestLocalMihomoReconcileReportsBoundedReasonWhenProcessCannotStart(t *testing.T) {
+	managedProxyStoreFixture(t)
+	localMihomoFixture(t, model.DB)
+	previous := defaultLocalMihomoManager.process
+	defaultLocalMihomoManager.process = &ManagedMihomoProcess{
+		BinaryPath: "C:/does-not-exist/mihomo",
+		WorkDir:    t.TempDir(),
+	}
+	t.Cleanup(func() {
+		defaultLocalMihomoManager.process = previous
+		setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusDisabled})
+	})
+	status := ReconcileLocalMihomoNow(context.Background())
+	assert.Equal(t, LocalMihomoStatusFailed, status.Status)
+	require.NotNil(t, status.Reason)
+	assert.Equal(t, LocalMihomoReasonBinaryMissing, status.Reason.Code)
+}
+
+func TestSyncLocalMihomoKeepsTypedReasonForRejectedConfig(t *testing.T) {
+	managedProxyStoreFixture(t)
+	localMihomoFixture(t, model.DB)
+	previous := localMihomoClientFactory
+	localMihomoClientFactory = func() *http.Client {
+		return &http.Client{Transport: firstByteTestTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader("bad config")), Header: http.Header{}}, nil
+		})}
+	}
+	t.Cleanup(func() { localMihomoClientFactory = previous })
+	_, err := SyncLocalMihomo(t.Context(), "synthetic-local-listener-secret")
+	require.Error(t, err)
+	var failure *SyncLocalMihomoFailure
+	assert.True(t, errors.As(err, &failure))
+	if failure != nil {
+		assert.Equal(t, LocalMihomoReasonConfigRejected, failure.Code)
+	}
+}
