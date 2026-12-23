@@ -298,18 +298,18 @@ export function SessionRulesTable(props: SessionRulesTableProps) {
             <div
               role='group'
               aria-label={t('Actions for {{name}}', { name: rule.name })}
-              className='flex items-center justify-end gap-0.5'
+              className='-ml-1.5 flex items-center justify-end gap-1'
             >
               <Tooltip>
                 <TooltipTrigger
                   render={
                     <Button
                       variant='ghost'
-                      size='icon'
+                      size='icon-sm'
                       aria-label={t('Edit Rule')}
                       onClick={() => props.onEdit(rule)}
                     >
-                      <Edit aria-hidden='true' />
+                      <Edit className='size-4' aria-hidden='true' />
                     </Button>
                   }
                 />
