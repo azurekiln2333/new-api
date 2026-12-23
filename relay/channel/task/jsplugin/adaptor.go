@@ -888,7 +888,8 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, task *model.Task, proxy str
 // hookFetcher sends a driver hook's utils.fetch requests to the hosts its
 // request descriptors may use, through the channel's proxy like poll requests.
 func (a *TaskAdaptor) hookFetcher(baseURL, proxy string) pluginruntime.Fetcher {
-	return service.PluginFetcher(a.plugin, a.channelID(), baseURL, proxy, a.channelSetting())
+	setting := a.channelSetting()
+	return service.PluginFetcher(a.plugin, a.channelID(), baseURL, &setting)
 }
 
 func (a *TaskAdaptor) doFetchDescriptor(baseURL, key, proxy string, descriptor requestDescriptor) (*http.Response, error) {

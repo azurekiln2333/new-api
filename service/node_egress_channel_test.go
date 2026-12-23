@@ -504,7 +504,7 @@ func TestChannelEgressMidjourneyRequestLeavesFromBoundNode(t *testing.T) {
 func TestChannelEgressPluginFetchLeavesFromBoundNode(t *testing.T) {
 	fixture := setupChannelEgressTwoInstances(t, nil)
 	plugin := &jsplugin.LoadedPlugin{Meta: jsplugin.Meta{Key: "egress-fetch", AllowedHosts: []string{"api.openai.com"}}}
-	fetcher := PluginFetcher(plugin, fixture.channel.Id, "https://api.openai.com", "", fixture.settings)
+	fetcher := PluginFetcher(plugin, fixture.channel.Id, "https://api.openai.com", &fixture.settings)
 	result, err := fetcher(t.Context(), jsplugin.FetchRequest{
 		Method: http.MethodGet, URL: "https://api.openai.com/v1/chat/completions", Headers: map[string]string{"Accept": "application/json"},
 	})
