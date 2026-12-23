@@ -25,9 +25,18 @@ class ScopeTests(unittest.TestCase):
             ([".github/workflows/ci.yml"], set(ci_plan.JOBS)),
             (["unknown-build-input.json"], set(ci_plan.JOBS)),
             (["controller/user.go"], {"backend", "e2e_web", "db"}),
-            (["service/mihomo_real_engine_test.go"], {"backend", "e2e_web", "mihomo_real_engine"}),
+            (["service/mihomo_real_engine_test.go"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
             (["Dockerfile"], {"backend", "mihomo_real_engine"}),
-            (["service/mihomo_process.go"], {"backend", "e2e_web", "db"}),
+            (["service/mihomo_process.go"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
+            (["service/mihomo_reason.go"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
+            (["service/proxy_mihomo.go"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
+            (["service/proxy_mihomo_local.go"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
+            (["service/proxy_cluster.go"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
+            (["service/proxy_clash.go"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
+            (["model/proxy_mihomo.go"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
+            (["go.mod"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
+            (["go.sum"], {"backend", "e2e_web", "db", "mihomo_real_engine"}),
+            (["service/user.go"], {"backend", "e2e_web", "db"}),
         ]
         for files, expected in cases:
             with self.subTest(files=files):

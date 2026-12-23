@@ -25,12 +25,15 @@ import (
 // mihomo_process_test.go. Helpers live in mihomo_real_engine_helpers_test.go.
 func realMihomoBinary(t *testing.T) string {
 	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("the real kernel runs on Linux in CI")
-	}
 	path := os.Getenv("MIHOMO_REAL_BINARY")
 	if path == "" {
+		if os.Getenv("CI") == "true" {
+			t.Fatal("MIHOMO_REAL_BINARY must be set in CI so the real mihomo test cannot be skipped into a false pass")
+		}
 		t.Skip("MIHOMO_REAL_BINARY is not set")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("the real kernel runs on Linux in CI")
 	}
 	return path
 }
