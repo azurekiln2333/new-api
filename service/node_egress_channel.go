@@ -93,6 +93,9 @@ func ChannelEgressPolicyMatches(form, saved dto.ChannelSettings) bool {
 // equals the saved row keeps using the saved binding, and a lookup failure is
 // returned instead of treated as an unbound channel.
 func checkChannelEgressFormPolicy(ctx context.Context, channelID int, form *dto.ChannelSettings) error {
+	if form == nil {
+		return nil
+	}
 	if channelID <= 0 {
 		if form == nil || form.EgressNodeMode == "" || form.EgressNodeMode == dto.EgressNodeModeDirect {
 			return nil

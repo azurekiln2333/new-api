@@ -170,7 +170,7 @@ func SetNodeEgressWSDialForTest(dial func(websocket.Dialer, string, []byte) (*we
 }
 
 // SetNodeEgressUpstreamWSDialForTest replaces the bound node's upstream
-// WebSocket dial for one test and returns a function restoring the old dial.
+// WebSocket dial for one test.
 func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http.Header) (*websocket.Conn, error)) func() {
 	requireTestProcess("SetNodeEgressUpstreamWSDialForTest")
 	previous := nodeEgressUpstreamWSDial
@@ -178,10 +178,16 @@ func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http
 	return func() { nodeEgressUpstreamWSDial = previous }
 }
 
+// NodeDomainRelayHandlerForTest pins the domain tunnel receiver to one node
+// identity, so a controller- or relay-level test can run the real inner mutual
+// TLS handshake against a loopback outer proxy.
+func NodeDomainRelayHandlerForTest(localNodeName string, localStartTime int64) http.Handler {
+	requireTestProcess("NodeDomainRelayHandlerForTest")
+	return nodeDomainRelayHandlerForIdentity(localNodeName, localStartTime)
+}
+
 // SetNodeDomainTunnelForTest replaces the outer tunnel TLS roots and dialer a
-// domain-mode sender uses, so a controller- or relay-level test can point the
-// tunnel at a loopback listener while the inner mutual-TLS handshake stays
-// real. The returned function restores the previous pair.
+// domain-mode sender uses. The returned function restores the previous pair.
 func SetNodeDomainTunnelForTest(tlsConfig func(string) *tls.Config, dial func(context.Context, string, string) (net.Conn, error)) func() {
 	requireTestProcess("SetNodeDomainTunnelForTest")
 	previousTLS, previousDial := nodeDomainOuterTLSConfig, nodeDomainDialContext
@@ -189,15 +195,36 @@ func SetNodeDomainTunnelForTest(tlsConfig func(string) *tls.Config, dial func(co
 	return func() { nodeDomainOuterTLSConfig, nodeDomainDialContext = previousTLS, previousDial }
 }
 
-// SetNodeEgressUpstreamClientFactoryForTest replaces the receiving node's own
-// upstream dial for one test, so a test can observe and answer the single
-// upstream call without reaching the network. The returned function restores
-// the previous factory.
-func SetNodeEgressUpstreamClientFactoryForTest(factory func(dto.ChannelSettings, *url.URL) *http.Client) func() {
-	requireTestProcess("SetNodeEgressUpstreamClientFactoryForTest")
-	previous := nodeEgressUpstreamClientFactory
-	nodeEgressUpstreamClientFactory = factory
-	return func() { nodeEgressUpstreamClientFactory = previous }
+// NodeEgressAllowedDestinationForTest resolves one channel's decision from the
+// published snapshot and asks the receiver-side destination check.
+func NodeEgressAllowedDestinationForTest(channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, method, raw, host string) bool {
+	requireTestProcess("NodeEgressAllowedDestinationForTest")
+	snapshot := currentNodeEgressRuntimeSnapshot()
+	if snapshot == nil {
+		return false
+	}
+	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, channelID, settings, common.GetTimestamp(), true)
+	if err != nil {
+		return false
+	}
+	return ChannelEgressAllowedDestination(decision, purpose, method, raw, host)
+}
+
+// NodeEgressRoundTripForTest drives the real bound-channel sender RoundTrip
+// with a caller-owned request, so a test can check that get-body-less requests
+// are copied rather than mutated and oversized bodies are rejected before the
+// bound node sends anything.
+func NodeEgressRoundTripForTest(channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, req *http.Request) (*http.Response, error) {
+	requireTestProcess("NodeEgressRoundTripForTest")
+	transport := &nodeEgressTransport{channelID: channelID, settings: settings, purpose: purpose}
+	return transport.RoundTrip(req)
+}
+
+// NodeEgressRepublishForTest republishes the current runtime snapshot so a test
+// can verify that key-derived regions always come from the database.
+func NodeEgressRepublishForTest(ctx context.Context) error {
+	requireTestProcess("NodeEgressRepublishForTest")
+	return PublishNodeEgressRuntimeSnapshot(ctx)
 }
 
 // SetNodeEgressDomainDialForTest replaces the outer dial of the domain tunnel
@@ -251,38 +278,6 @@ func SetHttpClientForTest(client *http.Client) {
 func ResetProxyClientCacheForTest() {
 	requireTestProcess("ResetProxyClientCacheForTest")
 	ResetProxyClientCache()
-}
-
-// NodeEgressAllowedDestinationForTest resolves one channel's decision from the
-// published snapshot and asks the receiver-side destination check.
-func NodeEgressAllowedDestinationForTest(channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, method, raw, host string) bool {
-	requireTestProcess("NodeEgressAllowedDestinationForTest")
-	snapshot := currentNodeEgressRuntimeSnapshot()
-	if snapshot == nil {
-		return false
-	}
-	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, channelID, settings, common.GetTimestamp(), true)
-	if err != nil {
-		return false
-	}
-	return ChannelEgressAllowedDestination(decision, purpose, method, raw, host)
-}
-
-// NodeEgressRoundTripForTest drives the real bound-channel sender RoundTrip
-// with a caller-owned request, so a test can check that get-body-less requests
-// are copied rather than mutated and oversized bodies are rejected before the
-// bound node sends anything.
-func NodeEgressRoundTripForTest(channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, req *http.Request) (*http.Response, error) {
-	requireTestProcess("NodeEgressRoundTripForTest")
-	transport := &nodeEgressTransport{channelID: channelID, settings: settings, purpose: purpose}
-	return transport.RoundTrip(req)
-}
-
-// NodeEgressRepublishForTest republishes the current runtime snapshot so a test
-// can verify that key-derived regions always come from the database.
-func NodeEgressRepublishForTest(ctx context.Context) error {
-	requireTestProcess("NodeEgressRepublishForTest")
-	return PublishNodeEgressRuntimeSnapshot(ctx)
 }
 
 // nodeEgressRelayTargetsForPurposeWithSupport lists the targets that may carry

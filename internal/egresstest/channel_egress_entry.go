@@ -256,7 +256,7 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 
 	// The bound node's own upstream client is the single place an upstream dial
 	// can happen. It records the exact request and serves the fixture's reply.
-	restore(service.SetNodeEgressUpstreamClientFactoryForTest(func(_ dto.ChannelSettings, target *url.URL) *http.Client {
+	previousFactory := service.SetNodeEgressUpstreamClientFactoryForTest(func(_ dto.ChannelSettings, target *url.URL) *http.Client {
 		return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			fixture.UpstreamHits.Add(1)
 			fixture.UpstreamURL.Store(req.Method + " " + req.URL.String())
@@ -276,7 +276,8 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 				Header: http.Header{"Content-Type": []string{"application/json"}},
 				Body:   io.NopCloser(bytes.NewBufferString(reply))}, nil
 		})}
-	}))
+	})
+	restore(func() { service.SetNodeEgressUpstreamClientFactoryForTest(previousFactory) })
 
 	// Every direct dial from node-a is counted and refused.
 	countingDial := &http.Transport{Proxy: nil, DialContext: func(context.Context, string, string) (net.Conn, error) {
