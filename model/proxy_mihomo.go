@@ -305,7 +305,51 @@ func UpdateProxyMihomoSettings(ctx context.Context, input ProxyMihomoSettingsInp
 	return settings, nil
 }
 
+// SetProxyNodeEnabledBatch enables or disables a set of nodes in one request.
+// Each node is applied independently: one bad or unsupported node reports its
+// own failure reason without rolling back the rest of the batch. Every enabled
+// node that needs a listener keeps the same allocation and readiness rules as
+// the single-node path, and successful nodes register their mihomo_node egress
+// endpoint so a synced group can route to them.
+func SetProxyNodeEnabledBatch(ctx context.Context, ids []int, enabled bool) (created []ProxyNode, failed map[int]string) {
+	failed = map[int]string{}
+	created = make([]ProxyNode, 0, len(ids))
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			failed[id] = ErrProxyInvalid.Error()
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		node, err := SetProxyNodeEnabled(ctx, id, enabled)
+		if err != nil {
+			failed[id] = err.Error()
+			continue
+		}
+		if enabled {
+			if _, _, regErr := RegisterEgressEndpoint(ctx, EgressEndpointKindMihomoNode, strconv.Itoa(node.Id)); regErr != nil {
+				failed[id] = regErr.Error()
+				continue
+			}
+		}
+		created = append(created, *node)
+	}
+	return created, failed
+}
+
+// NodeSourceSubscriptionID returns the subscription a node came from, or 0.
+func NodeSourceSubscriptionID(node *ProxyNode) int {
+	if node == nil {
+		return 0
+	}
+	return node.SubscriptionId
+}
+
 func SetProxyNodeEnabled(ctx context.Context, id int, enabled bool) (*ProxyNode, error) {
+	// SetProxyNodeEnabled toggles one node's enabled state.
 	if id <= 0 {
 		return nil, ErrProxyInvalid
 	}

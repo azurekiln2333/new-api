@@ -47,15 +47,25 @@ type EgressEndpoint struct {
 }
 
 // EgressGroup owns a named region/policy collection. Revision fences stale UI edits.
+// Groups created by a node subscription carry its ID so re-import only syncs
+// that subscription's own groups and leaves manual groups untouched.
 type EgressGroup struct {
-	Id          int    `gorm:"primaryKey" json:"id"`
-	Name        string `gorm:"type:varchar(100);not null" json:"name"`
-	NameKey     string `gorm:"type:char(64);not null;uniqueIndex" json:"-"`
-	Description string `gorm:"type:varchar(255);not null" json:"description"`
-	Enabled     bool   `gorm:"not null" json:"enabled"`
-	Revision    int64  `gorm:"not null;bigint" json:"revision"`
-	CreatedAt   int64  `gorm:"not null;bigint" json:"created_at"`
-	UpdatedAt   int64  `gorm:"not null;bigint" json:"updated_at"`
+	Id                   int    `gorm:"primaryKey" json:"id"`
+	Name                 string `gorm:"type:varchar(100);not null" json:"name"`
+	NameKey              string `gorm:"type:char(64);not null;uniqueIndex" json:"-"`
+	Description          string `gorm:"type:varchar(255);not null" json:"description"`
+	Enabled              bool   `gorm:"not null" json:"enabled"`
+	Revision             int64  `gorm:"not null;bigint" json:"revision"`
+	CreatedAt            int64  `gorm:"not null;bigint" json:"created_at"`
+	UpdatedAt            int64  `gorm:"not null;bigint" json:"updated_at"`
+	SourceSubscriptionId int    `gorm:"not null;default:0;index" json:"source_subscription_id"`
+	SourceName           string `gorm:"type:varchar(100);not null;default:''" json:"source_name"`
+	SourceNameKey        string `gorm:"type:char(64);not null;default:''" json:"-"`
+	// Kind, Selected and Direct hold the Clash group behavior synced from a
+	// subscription. Manual groups keep empty defaults.
+	Kind     string `gorm:"type:varchar(32);not null;default:''" json:"kind"`
+	Selected string `gorm:"type:varchar(255);not null;default:''" json:"selected"`
+	Direct   bool   `gorm:"not null;default:false" json:"direct"`
 }
 
 // EgressGroupMember is only the relationship. Endpoint identity and runtime
@@ -74,6 +84,13 @@ type EgressGroupInput struct {
 	Description *string `json:"description"`
 	Enabled     *bool   `json:"enabled"`
 	EndpointIDs *[]int  `json:"endpoint_ids"`
+	// Kind is the Clash group type (select, url-test, fallback, load-balance)
+	// for groups synced from a node subscription.
+	Kind string `json:"kind"`
+	// Selected is the selected member name for select groups.
+	Selected string `json:"selected"`
+	// Direct marks that the current choice is the built-in DIRECT target.
+	Direct bool `json:"direct"`
 }
 
 func egressIdentityKey(kind, sourceKey string) string {
@@ -90,13 +107,21 @@ func validateEgressEndpoint(kind, sourceKey string) error {
 		sourceKey == "" || len(sourceKey) > 128 || !utf8.ValidString(sourceKey) || strings.TrimSpace(sourceKey) != sourceKey || strings.ContainsRune(sourceKey, '\x00') {
 		return ErrEgressInvalid
 	}
-	if kind != EgressEndpointKindClusterNode {
-		id, err := strconv.ParseInt(sourceKey, 10, 64)
-		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != sourceKey {
-			return ErrEgressInvalid
-		}
+	if kind == EgressEndpointKindClusterNode {
+		return nil
+	}
+	id, err := strconv.ParseInt(sourceKey, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != sourceKey {
+		return ErrEgressInvalid
 	}
 	return nil
+}
+
+// egressEndpointKindAllowed reports which endpoint kinds a group may hold.
+// Runtime routing still only forwards cluster nodes; proxy and mihomo_node
+// endpoints are egress exits selectable for channels and accounts.
+func egressEndpointKindAllowed(kind string) bool {
+	return slices.Contains([]string{EgressEndpointKindClusterNode, EgressEndpointKindProxy, EgressEndpointKindMihomoNode}, kind)
 }
 
 type EgressRuntimeSnapshot struct {
@@ -225,33 +250,49 @@ func RegisterEgressEndpoint(ctx context.Context, kind, sourceKey string) (*Egres
 		return nil, false, ErrProxyStorage
 	}
 	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
-		now := time.Now().Unix()
-		identity := egressIdentityKey(kind, sourceKey)
-		candidate := EgressEndpoint{Kind: kind, SourceKey: sourceKey, IdentityKey: identity, Enabled: true, CreatedAt: now, UpdatedAt: now}
-		result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "identity_key"}}, DoNothing: true}).Create(&candidate)
-		if result.Error != nil {
-			return ErrProxyStorage
-		}
-		created = result.RowsAffected == 1
-		if created && bumpSyncTopic(tx, SyncTopicEgress) != nil {
-			return ErrProxyStorage
-		}
-
-		// The conflict-safe insert does not abort PostgreSQL's transaction. A
-		// locking read is a current read under MySQL REPEATABLE READ, so both
-		// dialects return the winning row without a stale transaction snapshot.
-		if err := lockForUpdate(tx).Where("identity_key = ?", identity).Take(&endpoint).Error; err != nil {
-			return ErrProxyStorage
-		}
-		if endpoint.Kind != kind || endpoint.SourceKey != sourceKey {
-			return ErrEgressConflict
-		}
-		return nil
+		var err error
+		endpoint, created, err = RegisterEgressEndpointTx(tx, kind, sourceKey)
+		return err
 	})
 	if err != nil {
 		return nil, false, err
 	}
 	return &endpoint, created, nil
+}
+
+// RegisterEgressEndpointTx is RegisterEgressEndpoint inside the caller's
+// transaction, used by node enable and import so endpoints commit with nodes.
+func RegisterEgressEndpointTx(tx *gorm.DB, kind, sourceKey string) (EgressEndpoint, bool, error) {
+	if tx == nil {
+		return EgressEndpoint{}, false, ErrProxyStorage
+	}
+	if err := validateEgressEndpoint(kind, sourceKey); err != nil {
+		return EgressEndpoint{}, false, err
+	}
+	var endpoint EgressEndpoint
+	created := false
+	now := time.Now().Unix()
+	identity := egressIdentityKey(kind, sourceKey)
+	candidate := EgressEndpoint{Kind: kind, SourceKey: sourceKey, IdentityKey: identity, Enabled: true, CreatedAt: now, UpdatedAt: now}
+	result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "identity_key"}}, DoNothing: true}).Create(&candidate)
+	if result.Error != nil {
+		return EgressEndpoint{}, false, ErrProxyStorage
+	}
+	created = result.RowsAffected == 1
+	if created && bumpSyncTopic(tx, SyncTopicEgress) != nil {
+		return EgressEndpoint{}, false, ErrProxyStorage
+	}
+
+	// The conflict-safe insert does not abort PostgreSQL's transaction. A
+	// locking read is a current read under MySQL REPEATABLE READ, so both
+	// dialects return the winning row without a stale transaction snapshot.
+	if err := lockForUpdate(tx).Where("identity_key = ?", identity).Take(&endpoint).Error; err != nil {
+		return EgressEndpoint{}, false, ErrProxyStorage
+	}
+	if endpoint.Kind != kind || endpoint.SourceKey != sourceKey {
+		return EgressEndpoint{}, false, ErrEgressConflict
+	}
+	return endpoint, created, nil
 }
 
 // RegisterSystemInstanceEgressEndpoints projects runtime identities in bounded
@@ -587,6 +628,15 @@ func SetEgressEndpointEnabled(ctx context.Context, id int, enabled bool) error {
 	})
 }
 
+func normalizedEgressGroupKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "select", "url-test", "fallback", "load-balance":
+		return strings.ToLower(strings.TrimSpace(kind))
+	default:
+		return ""
+	}
+}
+
 func validateEgressGroupInput(input EgressGroupInput, requireName bool) (string, string, []int, error) {
 	name, nameKey := "", ""
 	if input.Name != nil {
@@ -630,7 +680,8 @@ func CreateEgressGroup(ctx context.Context, input EgressGroupInput, identity Aut
 			description = *input.Description
 		}
 		group = &EgressGroup{Name: name, NameKey: nameKey, Description: description,
-			Enabled: enabled, Revision: 1, CreatedAt: now, UpdatedAt: now}
+			Enabled: enabled, Revision: 1, CreatedAt: now, UpdatedAt: now,
+			Kind: normalizedEgressGroupKind(input.Kind), Selected: strings.TrimSpace(input.Selected), Direct: input.Direct}
 		if err := tx.Create(group).Error; err != nil {
 			if errors.Is(err, gorm.ErrDuplicatedKey) || isDuplicateKeyError(err) {
 				return ErrEgressConflict
@@ -658,7 +709,7 @@ func replaceEgressGroupMembers(tx *gorm.DB, groupID int, endpointIDs []int, now 
 			return ErrProxyStorage
 		}
 		if len(endpoints) != len(endpointIDs) || slices.ContainsFunc(endpoints, func(endpoint EgressEndpoint) bool {
-			return !endpoint.Enabled || endpoint.Kind != EgressEndpointKindClusterNode
+			return !endpoint.Enabled || !egressEndpointKindAllowed(endpoint.Kind)
 		}) {
 			return ErrEgressInvalid
 		}
@@ -672,6 +723,18 @@ func replaceEgressGroupMembers(tx *gorm.DB, groupID int, endpointIDs []int, now 
 		}
 	}
 	return nil
+}
+
+// EgressEndpointKind returns the kind of one endpoint, or ErrEgressInvalid.
+func GetEgressEndpointKind(tx *gorm.DB, endpointID int) (string, error) {
+	var endpoint EgressEndpoint
+	if err := tx.Select("id", "kind", "enabled").First(&endpoint, endpointID).Error; err != nil {
+		return "", err
+	}
+	if !endpoint.Enabled {
+		return "", ErrEgressInvalid
+	}
+	return endpoint.Kind, nil
 }
 
 func channelReferencesEgressGroup(tx *gorm.DB, groupID int) (bool, error) {
@@ -726,6 +789,12 @@ func UpdateEgressGroup(ctx context.Context, id int, expectedRevision int64, inpu
 		if input.Enabled != nil {
 			group.Enabled = *input.Enabled
 		}
+		if input.Selected != "" {
+			if _, ok := validateEgressSelected(input.Selected); !ok {
+				return ErrEgressInvalid
+			}
+			group.Selected, group.Direct = strings.TrimSpace(input.Selected), input.Direct
+		}
 		group.Revision++
 		group.UpdatedAt = time.Now().Unix()
 		if err := tx.Save(&group).Error; err != nil {
@@ -777,6 +846,56 @@ func DeleteEgressGroup(ctx context.Context, id int, expectedRevision int64, iden
 		}
 		return nil
 	}, egressAuditContext{Identity: identity, Draft: audit})
+}
+
+// selectEgressGroupMember records the selected member of a select group.
+// Only the first choice from a client wins; every node reads the same stored
+// value, so a switch is cluster-wide and survives restart.
+func SelectEgressGroupMember(ctx context.Context, groupID int, member string, direct bool) (*EgressGroup, error) {
+	if groupID <= 0 {
+		return nil, ErrEgressInvalid
+	}
+	if _, ok := validateEgressSelected(member); !ok {
+		return nil, ErrEgressInvalid
+	}
+	var group EgressGroup
+	err := egressTransaction(ctx, func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).First(&group, groupID).Error; err != nil {
+			return err
+		}
+		if group.Kind != "select" {
+			return ErrEgressInvalid
+		}
+		trimmed := strings.TrimSpace(member)
+		if group.Selected == trimmed && group.Direct == direct {
+			return nil
+		}
+		// A DIRECT choice never makes a landing chain dial out directly; the
+		// group records it so callers can surface it as 直连 and refuse to route.
+		group.Selected, group.Direct = trimmed, direct
+		group.Revision++
+		group.UpdatedAt = time.Now().Unix()
+		if tx.Save(&group).Error != nil {
+			return ErrProxyStorage
+		}
+		if bumpSyncTopic(tx, SyncTopicEgress) != nil {
+			return ErrProxyStorage
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &group, nil
+}
+
+// validateEgressSelected bounds a group's selected member name.
+func validateEgressSelected(member string) (string, bool) {
+	trimmed := strings.TrimSpace(member)
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > 255 || !utf8.ValidString(trimmed) || strings.ContainsRune(trimmed, '\x00') {
+		return "", false
+	}
+	return trimmed, true
 }
 
 func ListEgressGroups(ctx context.Context, offset, limit int) ([]EgressGroup, int64, error) {

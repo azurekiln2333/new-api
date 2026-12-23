@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -172,26 +173,136 @@ func GetProxyNode(ctx context.Context, id int) (*ProxyNode, error) {
 	return &node, nil
 }
 
+// ListProxyNodes returns one subscription's nodes. Ordering is applied in Go
+// after a deterministic fetch so natural name order ("香港 2" before "香港 10")
+// is consistent across SQLite, MySQL and PostgreSQL and across pages.
 func ListProxyNodes(ctx context.Context, subscriptionId, offset, limit int) ([]ProxyNode, int64, error) {
+	return ListProxyNodesSorted(ctx, subscriptionId, offset, limit, "name", "asc")
+}
+
+// ListProxyNodesSorted supports the node list column sort. sort is one of
+// name, type, status, latency; order is asc or desc. The whole subscription is
+// ordered before slicing so every page uses the same order.
+func ListProxyNodesSorted(ctx context.Context, subscriptionId, offset, limit int, sort, order string) ([]ProxyNode, int64, error) {
 	if subscriptionId < 0 {
 		return nil, 0, ErrProxyInvalid
 	}
 	if DB == nil {
 		return nil, 0, ErrProxyStorage
 	}
+	validSort := map[string]bool{"": true, "name": true, "type": true, "status": true, "latency": true}
+	if !validSort[sort] {
+		return nil, 0, ErrProxyInvalid
+	}
+	descending := strings.EqualFold(order, "desc")
 	query := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Model(&ProxyNode{})
 	if subscriptionId > 0 {
 		query = query.Where("subscription_id = ?", subscriptionId)
 	}
-	var total int64
-	if query.Count(&total).Error != nil {
-		return nil, 0, ErrProxyStorage
-	}
 	rows := make([]ProxyNode, 0)
-	if query.Order("subscription_id, name_key").Offset(max(0, offset)).Limit(max(1, min(limit, 1000))).Find(&rows).Error != nil {
+	if query.Order("subscription_id, id").Find(&rows).Error != nil {
 		return nil, 0, ErrProxyStorage
 	}
-	return rows, total, nil
+	total := int64(len(rows))
+	// Latency is reported by the node's proxy row; sort by the best non-nil
+	// latency of each node's proxies so the column reflects live data.
+	latency := map[int]int64{}
+	if sort == "latency" && len(rows) > 0 {
+		ids := make([]int, 0, len(rows))
+		for i := range rows {
+			ids = append(ids, rows[i].Id)
+		}
+		var proxies []Proxy
+		if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Select("id", "node_id", "last_latency_ms").Where("node_id IN ?", ids).Find(&proxies).Error != nil {
+			return nil, 0, ErrProxyStorage
+		}
+		for _, proxy := range proxies {
+			if proxy.NodeId == nil || proxy.LastLatencyMs == nil {
+				continue
+			}
+			if current, ok := latency[*proxy.NodeId]; !ok || *proxy.LastLatencyMs < current {
+				latency[*proxy.NodeId] = *proxy.LastLatencyMs
+			}
+		}
+	}
+	slices.SortStableFunc(rows, func(left, right ProxyNode) int {
+		var compare int
+		switch sort {
+		case "type":
+			compare = compareNatural(left.Type, right.Type)
+		case "status":
+			compare = compareNatural(left.SyncStatus, right.SyncStatus)
+		case "latency":
+			leftLatency, leftOK := latency[left.Id]
+			rightLatency, rightOK := latency[right.Id]
+			if leftOK != rightOK {
+				if leftOK {
+					compare = -1
+				} else {
+					compare = 1
+				}
+			} else if leftOK && leftLatency != rightLatency {
+				compare = int(leftLatency - rightLatency)
+			}
+		default:
+			compare = compareNatural(left.Name, right.Name)
+		}
+		if compare == 0 {
+			compare = compareNatural(left.Name, right.Name)
+		}
+		if compare == 0 {
+			compare = left.Id - right.Id
+		}
+		if descending {
+			return -compare
+		}
+		return compare
+	})
+	start := max(0, offset)
+	if start >= len(rows) {
+		return []ProxyNode{}, total, nil
+	}
+	end := min(start+max(1, min(limit, 1000)), len(rows))
+	return rows[start:end], total, nil
+}
+
+// compareNatural orders names the way people read them: runs of digits compare
+// by numeric value ("香港 2" before "香港 10"), letters compare case-insensitively
+// and other scripts compare by code point, which is stable for mixed Chinese and
+// English names across all three databases.
+func compareNatural(left, right string) int {
+	leftRunes, rightRunes := []rune(left), []rune(right)
+	i, j := 0, 0
+	for i < len(leftRunes) && j < len(rightRunes) {
+		leftDigit, rightDigit := leftRunes[i] >= '0' && leftRunes[i] <= '9', rightRunes[j] >= '0' && rightRunes[j] <= '9'
+		if leftDigit && rightDigit {
+			startI, startJ := i, j
+			for i < len(leftRunes) && leftRunes[i] >= '0' && leftRunes[i] <= '9' {
+				i++
+			}
+			for j < len(rightRunes) && rightRunes[j] >= '0' && rightRunes[j] <= '9' {
+				j++
+			}
+			leftNumber, rightNumber := strings.TrimLeft(string(leftRunes[startI:i]), "0"), strings.TrimLeft(string(rightRunes[startJ:j]), "0")
+			if len(leftNumber) != len(rightNumber) {
+				return len(leftNumber) - len(rightNumber)
+			}
+			if leftNumber != rightNumber {
+				return strings.Compare(leftNumber, rightNumber)
+			}
+			continue
+		}
+		leftLower, rightLower := unicode.ToLower(leftRunes[i]), unicode.ToLower(rightRunes[j])
+		if leftLower != rightLower {
+			return int(leftLower - rightLower)
+		}
+		i++
+		j++
+	}
+	if len(leftRunes)-i != len(rightRunes)-j {
+		return (len(leftRunes) - i) - (len(rightRunes) - j)
+	}
+	return strings.Compare(left, right)
 }
 
 func refreshProxySubscriptionNodeCount(tx *gorm.DB, subscriptionId int) error {
