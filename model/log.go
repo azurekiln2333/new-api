@@ -1337,6 +1337,32 @@ func LastSkippedOldLogRows() int64 {
 // past unprovable rows; the caller's next pass resumes from the oldest rows.
 const maxOldLogVerificationPages = 64
 
+// LogRowDeletableForCapacityProof reports whether one usage log row may be
+// removed by any capacity sweep. Non-billing rows are always removable. A
+// consume/refund row needs the installed usage read lineage plus either the
+// exact linked proof in verifyUsageLogDeletion (the usage_events detail row is
+// still present and matches) or the durable archive boundary covering its
+// hour (logArchivedUsageProofCovers). Every other billing row stays and must
+// be counted as blocked, never deleted.
+//
+// The total-capacity sweeper and DeleteOldLogBatch both use this single
+// predicate so the two cleanup paths can never disagree about provability.
+func LogRowDeletableForCapacityProof(log *Log, boundary int64, lineage bool) bool {
+	if log == nil {
+		return false
+	}
+	if log.Type != LogTypeConsume && log.Type != LogTypeRefund {
+		return true
+	}
+	if !lineage || DB == nil {
+		return false
+	}
+	if err := verifyUsageLogDeletion(DB.WithContext(context.Background()), *log); err == nil {
+		return true
+	}
+	return logArchivedUsageProofCovers(*log, boundary)
+}
+
 // logArchivedUsageProofCovers reports whether an archived hour already carries
 // the totals of a billing row whose usage_events detail row was folded away.
 func logArchivedUsageProofCovers(candidate Log, boundary int64) bool {
