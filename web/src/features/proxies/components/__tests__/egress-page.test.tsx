@@ -454,14 +454,39 @@ test('the node table scrolls inside its own card instead of the page', () => {
       />
     </ProxySessionContext.Provider>
   )
+  // The panel keeps its own height inside the scrolling column: min-h-0 and
+  // overflow-hidden made flex shrink the panel and clip the rows instead.
   const section = container.querySelector('section')
   expect(section?.className).toContain('min-w-0')
-  expect(section?.className).toContain('overflow-hidden')
-  const scroller = container.querySelector('[data-slot="table-container"]')
-  expect(scroller?.className).toContain('overflow-x-auto')
-  expect(container.querySelector('table')?.className).toContain(
-    'min-w-[1080px]'
+  expect(section?.className).toContain('shrink-0')
+  expect(section?.className).not.toContain('min-h-0')
+  expect(section?.className).not.toContain('overflow-hidden')
+  expect(section?.className).not.toContain('overflow-y-auto')
+  // The column itself is the single vertical scroller.
+  const scroller = Array.from(
+    container.querySelectorAll('div.overflow-y-auto')
+  )[0]
+  expect(scroller).not.toBeUndefined()
+})
+
+test('with thirty nodes the last row is laid out below the fold, not clipped', () => {
+  const many = Array.from({ length: 30 }, (_, index) =>
+    node({ id: String(100 + index), source_key: `n-${index}`, name: `n-${index}` })
   )
+  render(
+    <ProxySessionContext.Provider value={session()}>
+      <EgressEndpointsPanel
+        endpoints={many}
+        isPending={false}
+        isError={false}
+        loaded
+        onRetry={() => undefined}
+      />
+    </ProxySessionContext.Provider>
+  )
+  // Every row stays in the panel; the column scrolls rather than the panel
+  // shrinking to the viewport height.
+  expect(screen.getAllByRole('row')).toHaveLength(31)
 })
 
 test('region groups render as a responsive card grid below the node table', async () => {
