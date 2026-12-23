@@ -42,6 +42,7 @@ import {
   getProxySubscriptions,
 } from '../api'
 import {
+  getEgressEndpoints,
   getEgressGroups,
   selectEgressGroupMember,
 } from '../egress-api'
@@ -879,10 +880,119 @@ function GroupView(props: {
                   </DropdownMenu>
                 </div>
               )}
+              <GroupMembers
+                groupId={group.id}
+                nodes={props.nodes}
+                selectable={group.kind === 'select'}
+                selected={group.direct ? '' : group.selected || ''}
+                onSelect={(member) =>
+                  selectMember.mutate({
+                    groupId: group.id,
+                    member,
+                    direct: member === 'DIRECT',
+                  })
+                }
+              />
             </article>
           )
         })}
       </div>
+    </div>
+  )
+}
+
+function GroupMembers(props: {
+  groupId: string
+  nodes: ProxyNode[]
+  selectable: boolean
+  selected: string
+  onSelect: (member: string) => void
+}) {
+  const { t, i18n } = useTranslation()
+  const session = useProxySession()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) ?? 'en'
+  const nodeNames = useMemo(() => {
+    const names = new Map<string, string>()
+    for (const node of props.nodes) names.set(String(node.id), node.name)
+    return names
+  }, [props.nodes])
+  const [open, setOpen] = useState(false)
+  const members = useQuery({
+    queryKey: [...session.queryKey, 'egress-group-members', props.groupId],
+    queryFn: async ({ signal }) => {
+      const request = session.beginRequest(signal)
+      try {
+        const result = await getEgressEndpoints(
+          { p: 1, page_size: 100, group_id: props.groupId },
+          request.signal
+        )
+        if (!session.isCurrent()) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        return result
+      } finally {
+        request.finish()
+      }
+    },
+    enabled: open,
+    gcTime: 0,
+  })
+  return (
+    <div className='mt-2 space-y-1'>
+      <Button
+        size='sm'
+        variant='ghost'
+        className='px-1'
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {t('Members')}
+        <ChevronDown
+          className={`size-4 transition-transform ${open ? 'rotate-180' : ''}`}
+          aria-hidden='true'
+        />
+      </Button>
+      {open && members.isPending && (
+        <LoadingState inline message={t('Loading...')} />
+      )}
+      {open && members.isError && (
+        <ErrorState
+          title={t('Failed to load group members')}
+          onRetry={() => void members.refetch()}
+        />
+      )}
+      {open && members.data && members.data.items.length === 0 && (
+        <p className='text-muted-foreground text-xs'>{t('None')}</p>
+      )}
+      {open && members.data && members.data.items.length > 0 && (
+        <ul className='space-y-1 text-sm'>
+          {members.data.items.map((member) => {
+            const label = nodeNames.get(member.source_key) ?? member.name
+            const active = props.selected === label
+            return (
+              <li key={member.id} className='flex items-center gap-2'>
+                {props.selectable ? (
+                  <Button
+                    size='sm'
+                    variant={active ? 'secondary' : 'ghost'}
+                    className='min-w-0 flex-1 justify-start'
+                    onClick={() => props.onSelect(label)}
+                  >
+                    <span className='truncate'>{label}</span>
+                  </Button>
+                ) : (
+                  <span className='min-w-0 flex-1 truncate'>{label}</span>
+                )}
+                <span className='text-muted-foreground text-xs'>
+                  {member.latency_ms != null
+                    ? `${formatNumber(member.latency_ms, locale)} ms`
+                    : ''}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </div>
   )
 }
