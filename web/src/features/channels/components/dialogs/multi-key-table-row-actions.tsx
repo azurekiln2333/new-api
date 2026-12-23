@@ -22,6 +22,7 @@ import {
   Power,
   PowerOff,
   RotateCcw,
+  Trash2,
   Wallet,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -31,6 +32,7 @@ import { Button } from '@/components/ui/button'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu'
 import {
   Tooltip,
@@ -94,9 +96,14 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
   if (keyStatus.user_id) {
     unbindLabel = t('Unbind')
   }
+  const quotaTitle =
+    noPermissionTitle ??
+    (props.quotaAvailable
+      ? t('Set Quota')
+      : t('Per-key budget is not available yet'))
 
   return (
-    <div className='flex flex-col flex-nowrap items-end justify-end gap-1.5 sm:flex-row sm:items-center'>
+    <div className='-ml-1.5 flex min-w-0 flex-nowrap items-center gap-1'>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -108,8 +115,8 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
               aria-label={isEnabled ? t('Disable') : t('Enable')}
               className={
                 isEnabled
-                  ? 'text-destructive hover:text-destructive'
-                  : 'text-success hover:text-success'
+                  ? 'shrink-0 text-destructive hover:text-destructive'
+                  : 'shrink-0 text-success hover:text-success'
               }
               onClick={() => {
                 if (!props.canOperate || props.isPowerPending) return
@@ -136,7 +143,7 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
           <Button
             variant='ghost'
             size='icon-sm'
-            className='data-popup-open:bg-muted'
+            className='shrink-0 data-popup-open:bg-muted'
           >
             <MoreHorizontal className='size-4' aria-hidden />
           </Button>
@@ -262,32 +269,55 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
             {unbindLabel}
           </DropdownMenuItem>
         </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuItem
+            variant='destructive'
+            disabled={!props.canManage}
+            title={noPermissionTitle}
+            onClick={() => {
+              if (!props.canManage) return
+              props.onAction({
+                type: 'delete',
+                keyIndex: keyStatus.index,
+                keyEntryId: keyStatus.id,
+                expectedRev: keyStatus.rev,
+              })
+            }}
+          >
+            {t('Delete')}
+            <Trash2 className='size-4' aria-hidden />
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
       </DataTableRowActionMenu>
-      <Button
-        variant='ghost'
-        size='icon-sm'
-        onClick={() => {
-          if (!props.canManage || !canInspectQuota) return
-          props.onEditQuota(keyStatus)
-        }}
-        disabled={!props.canManage || !canInspectQuota}
-        title={
-          noPermissionTitle ??
-          (props.quotaAvailable
-            ? t('Set Quota')
-            : t('Per-key budget is not available yet'))
-        }
-        aria-label={t('Set Quota')}
-      >
-        <Wallet className='size-4' aria-hidden />
-      </Button>
       <Tooltip>
         <TooltipTrigger
           render={
             <Button
               variant='ghost'
               size='icon-sm'
-              className='aria-disabled:opacity-50'
+              className='shrink-0'
+              onClick={() => {
+                if (!props.canManage || !canInspectQuota) return
+                props.onEditQuota(keyStatus)
+              }}
+              disabled={!props.canManage || !canInspectQuota}
+              title={quotaTitle}
+              aria-label={t('Set Quota')}
+            >
+              <Wallet className='size-4' aria-hidden />
+            </Button>
+          }
+        />
+        <TooltipContent>{quotaTitle}</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant='ghost'
+              size='icon-sm'
+              className='shrink-0 aria-disabled:opacity-50'
               focusableWhenDisabled
               onClick={() => {
                 if (!canResetQuota) return
@@ -304,23 +334,6 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
         </TooltipTrigger>
         <TooltipContent role='tooltip'>{resetTitle}</TooltipContent>
       </Tooltip>
-      <Button
-        variant='destructive'
-        size='sm'
-        onClick={() => {
-          if (!props.canManage) return
-          props.onAction({
-            type: 'delete',
-            keyIndex: keyStatus.index,
-            keyEntryId: keyStatus.id,
-            expectedRev: keyStatus.rev,
-          })
-        }}
-        disabled={!props.canManage}
-        title={noPermissionTitle}
-      >
-        {t('Delete')}
-      </Button>
     </div>
   )
 }
