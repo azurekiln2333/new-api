@@ -196,22 +196,40 @@ func (client *CPAClient) ListCredentials(ctx context.Context) (*CPACredentialsRe
 		return nil, err
 	}
 	// Overlay persisted usage outside the display cache so a refresh on this or
-	// another node shows on the very next list. The legacy gate and its migrated
-	// source share one revision, so the overlay is a read-only lookup with no
-	// source migration or extra dispatch state.
-	settings, err := model.GetCPASettings(ctx, client.database())
-	if err != nil {
-		return nil, err
-	}
-	snapshots, err := model.GetCPAUsageSnapshotsByRevision(ctx, client.database(), settings.Revision)
+	// another node shows on the very next list. The legacy list has no source
+	// id on its rows, so every enabled source's current revision is looked up
+	// and matched by auth index; with multiple sources settings.Revision is no
+	// longer one source's revision, so a revision-only lookup would be empty.
+	sources, err := model.ListCPASources(ctx, client.database())
 	if err != nil {
 		common.SysError(common.LogText("failed to load CPA usage snapshots: %s", err.Error()))
-		snapshots = nil
+		return &result, nil
+	}
+	sourceIDs := make([]int, 0, len(sources))
+	for _, source := range sources {
+		if source.Enabled {
+			sourceIDs = append(sourceIDs, source.Id)
+		}
+	}
+	if len(sourceIDs) == 0 {
+		return &result, nil
+	}
+	// One lookup per enabled source's current revision. The legacy response has
+	// no source id on its items, so when two enabled sources both hold the same
+	// auth_index the earlier source in id order wins; rows from a superseded
+	// revision are never returned.
+	byRevision, err := model.GetCPAUsageSnapshotsByRevisions(ctx, client.database(), sourceIDs)
+	if err != nil {
+		common.SysError(common.LogText("failed to load CPA usage snapshots: %s", err.Error()))
+		return &result, nil
 	}
 	for index := range result.Items {
 		result.Items[index].UsageSupported = CPAUsageSupported(result.Items[index].Provider)
-		if row, ok := snapshots[result.Items[index].AuthIndex]; ok {
-			result.Items[index].UsageSnapshot = cpaUsageSnapshotView(row)
+		for _, sourceID := range sourceIDs {
+			if row := byRevision[sourceID][result.Items[index].AuthIndex]; row != nil {
+				result.Items[index].UsageSnapshot = cpaUsageSnapshotView(row)
+				break
+			}
 		}
 	}
 	return &result, nil

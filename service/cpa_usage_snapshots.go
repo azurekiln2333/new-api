@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -134,6 +135,12 @@ func (client *CPAClient) RefreshCredentialUsageWithSnapshot(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
+	if outcome.err != nil {
+		// The provider probe failed at the management/transport layer. The
+		// error class was still persisted so the row backs off, but the caller
+		// must see the real error instead of a silent success.
+		return cpaUsageSnapshotView(stored[authIndex]), outcome.err
+	}
 	return cpaUsageSnapshotView(stored[authIndex]), nil
 }
 
@@ -150,7 +157,10 @@ func (client *CPAClient) forgetUsageCache(sourceID int, authIndex string) {
 }
 
 // cpaUsageOutcome is one refresh result before persistence: either usage JSON
-// or a classified error, never both.
+// or a classified error, never both. errorCode covers both provider refusals
+// (auth, rate_limit, response) and management/transport failures (network,
+// timeout, uncertain, auth for a rejected management key, response for an
+// invalid management envelope) so every failure backs off.
 type cpaUsageOutcome struct {
 	usageJSON string
 	errorCode string
@@ -160,8 +170,9 @@ type cpaUsageOutcome struct {
 
 // fetchUsageOutcome runs the provider probe and classifies the result. A
 // provider-level failure (auth, rate_limit, response) is persisted as an error
-// class that keeps the last good usage; only management/transport failures are
-// returned to the caller.
+// class that keeps the last good usage. A management or transport failure is
+// persisted under its own error class and still returned to the caller so the
+// cycle can count it as failed rather than refreshed work.
 func (client *CPAClient) fetchUsageOutcome(ctx context.Context, sourceID int, revision string, credential CPACredential) cpaUsageOutcome {
 	usage, class, err := client.fetchUsage(ctx, sourceID, revision, credential)
 	outcome := cpaUsageOutcome{errorCode: class, err: err, usage: usage}
@@ -169,6 +180,9 @@ func (client *CPAClient) fetchUsageOutcome(ctx context.Context, sourceID int, re
 		return outcome
 	}
 	if err != nil || usage == nil {
+		if err != nil && outcome.errorCode == "" {
+			outcome.errorCode = cpaUsageFailureClass(err)
+		}
 		return outcome
 	}
 	encoded, encodeErr := common.Marshal(usage)
@@ -178,6 +192,26 @@ func (client *CPAClient) fetchUsageOutcome(ctx context.Context, sourceID int, re
 	}
 	outcome.usageJSON = string(encoded)
 	return outcome
+}
+
+// cpaUsageFailureClass maps a management or transport failure to the fixed
+// error class stored on the snapshot. The class is also what the browser shows
+// through cpaErrorMessageKey, so it must stay within the documented set.
+func cpaUsageFailureClass(err error) string {
+	switch {
+	case errors.Is(err, ErrCPATimeout), errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, model.ErrCPAAuthFailed), errors.Is(err, ErrCPAUsageAuth):
+		return "auth"
+	case errors.Is(err, model.ErrCPAUncertain), errors.Is(err, model.ErrCPABusy):
+		return "uncertain"
+	case errors.Is(err, ErrCPAResponse), errors.Is(err, model.ErrCPASettingsInvalid), errors.Is(err, model.ErrCPANotConfigured):
+		return cpaUsageResponseError
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	default:
+		return "network"
+	}
 }
 
 // saveUsageOutcome persists one outcome under the given revision. A superseded

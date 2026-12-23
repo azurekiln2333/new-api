@@ -502,7 +502,7 @@ func refreshCPAUsageItems(c *gin.Context, targets []cpaUsageTarget) []gin.H {
 		if c.Request.Context().Err() != nil {
 			items = append(items, gin.H{
 				"kind": "cpa", "source_id": target.SourceID, "auth_index": target.AuthIndex,
-				"success": false, "message": "Failed to fetch account usage",
+				"success": false, "code": "CPA_TIMEOUT", "error_class": "timeout", "message": "Request failed",
 			})
 			continue
 		}

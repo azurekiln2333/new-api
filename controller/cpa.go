@@ -269,6 +269,10 @@ func CreateCPASource(c *gin.Context) {
 		writeCPAError(c, err)
 		return
 	}
+	// Pull usage once right away, without waiting for the 30-minute schedule.
+	if created.Enabled {
+		service.RefreshCPAUsageForNewSource(model.DB, created.Id)
+	}
 	markAuditLogged(c)
 	common.ApiSuccess(c, created)
 }
