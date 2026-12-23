@@ -1021,3 +1021,60 @@ func TestChannelEgressSameHostPathsOutsideBase(t *testing.T) {
 		})
 	}
 }
+
+// TestChannelEgressTaskPluginAllowedHosts proves a bound task plugin channel
+// may reach the hosts its plugin declares in allowedHosts. The receiver reads
+// the plugin from its own registry (its own database) and never from the
+// request; undeclared hosts, private addresses, plaintext and non-https forms
+// stay refused.
+func TestChannelEgressTaskPluginAllowedHosts(t *testing.T) {
+	const pluginKey = "egress-allowed-hosts-test"
+	source := `export const meta = {apiVersion: 1, key: "` + pluginKey + `", name: "Egress allowed hosts", version: "1.0.0", author: {name: "Test"},
+  models: ["provider-model"], allowedHosts: ["vidgen.example", "cdn.example:8443"],
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions"}]};`
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	require.Equal(t, []string{"vidgen.example", "cdn.example:8443"}, plugin.Meta.AllowedHosts)
+
+	baseURL := "https://api.openai.com"
+	makeDecision := func(taskPluginKey string) *nodeEgressDecision {
+		settings := dto.ChannelSettings{BaseURLs: []string{baseURL}, TaskPluginKey: taskPluginKey}
+		encoded, marshalErr := common.Marshal(settings)
+		require.NoError(t, marshalErr)
+		text := string(encoded)
+		return &nodeEgressDecision{
+			channel:  &model.Channel{Id: 7001, Type: constant.ChannelTypeTaskPlugin, BaseURL: &baseURL, Setting: &text},
+			settings: settings,
+		}
+	}
+	decision := makeDecision(pluginKey)
+	otherPlugin := makeDecision("not-the-declared-plugin")
+	plainChannel := makeDecision("")
+
+	for _, tc := range []struct {
+		name     string
+		decision *nodeEgressDecision
+		method   string
+		raw      string
+		allowed  bool
+	}{
+		{name: "declared allowed host", decision: decision, method: http.MethodGet, raw: "https://vidgen.example/v1/status", allowed: true},
+		{name: "declared allowed host with port", decision: decision, method: http.MethodPost, raw: "https://cdn.example:8443/upload", allowed: true},
+		{name: "channel base host", decision: decision, method: http.MethodPost, raw: "https://api.openai.com/v1/chat/completions", allowed: true},
+		{name: "undeclared host", decision: decision, method: http.MethodGet, raw: "https://attacker.example/v1/status"},
+		{name: "declared host on another port", decision: decision, method: http.MethodGet, raw: "https://cdn.example:9443/upload"},
+		{name: "declared host plaintext", decision: decision, method: http.MethodGet, raw: "http://vidgen.example/v1/status"},
+		{name: "declared host ws scheme", decision: decision, method: http.MethodGet, raw: "wss://vidgen.example/v1/status"},
+		{name: "private address never allowed", decision: decision, method: http.MethodGet, raw: "https://10.0.0.5/v1/status"},
+		{name: "loopback never allowed", decision: decision, method: http.MethodGet, raw: "https://127.0.0.1/v1/status"},
+		{name: "metadata address never allowed", decision: decision, method: http.MethodGet, raw: "https://169.254.169.254/latest/meta-data"},
+		{name: "localhost never allowed", decision: decision, method: http.MethodGet, raw: "https://localhost/v1/status"},
+		{name: "host belongs to another plugin only", decision: otherPlugin, method: http.MethodGet, raw: "https://vidgen.example/v1/status"},
+		{name: "no plugin binding", decision: plainChannel, method: http.MethodGet, raw: "https://vidgen.example/v1/status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.allowed, ChannelEgressAllowedDestination(tc.decision, ChannelEgressRelayRequest, tc.method, tc.raw, ""))
+		})
+	}
+}
