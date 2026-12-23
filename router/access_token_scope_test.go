@@ -1965,3 +1965,78 @@ func TestStatusInstancesIsViewerSafeAndAuthenticated(t *testing.T) {
 	assert.NotContains(t, body, "schema_version")
 	assert.NotContains(t, body, "hostname")
 }
+
+// A group-level AdminAuth on /api/data blocked the ordinary user's own
+// dashboard before its UserAuth route handlers ever ran. The two self routes
+// must stay reachable for ordinary users while the admin aggregate routes
+// remain guarded, with no-store headers on every denial.
+func TestUserDashboardSelfRoutesRemainAvailableToOrdinaryUsers(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, fixture.database.AutoMigrate(&model.QuotaData{}, &model.Token{}, &model.Log{}))
+	testutil.MigrateUsageStatisticsForTestDatabase(t, fixture.database)
+	const query = "?start_timestamp=1000&end_timestamp=2000"
+	require.NoError(t, fixture.database.Create(&model.QuotaData{
+		UserID: fixture.ordinaryId, Username: "surface-ordinary", ModelName: "ordinary-model",
+		UseGroup: "default", TokenID: 1, CreatedAt: 1500, Count: 1, Quota: 11, TokenUsed: 13,
+	}).Error)
+	require.NoError(t, fixture.database.Create(&model.QuotaData{
+		UserID: fixture.adminId, Username: "surface-admin", ModelName: "admin-model",
+		UseGroup: "default", TokenID: 2, CreatedAt: 1500, Count: 1, Quota: 29, TokenUsed: 31,
+	}).Error)
+
+	for _, path := range []string{"/api/data/self", "/api/data/flow/self"} {
+		t.Run(path, func(t *testing.T) {
+			anonymous := fixture.request(http.MethodGet, path+query, "", "")
+			assert.Equal(t, http.StatusUnauthorized, anonymous.Code, anonymous.Body.String())
+			assert.Contains(t, anonymous.Header().Get("Cache-Control"), "no-store")
+
+			ordinary := fixture.request(http.MethodGet, path+query, fixture.ordinarySession, "")
+			require.Equal(t, http.StatusOK, ordinary.Code, ordinary.Body.String())
+			assert.Contains(t, ordinary.Header().Get("Cache-Control"), "no-store")
+			assert.Contains(t, ordinary.Body.String(), `"ordinary-model"`)
+			assert.NotContains(t, ordinary.Body.String(), "admin-model")
+			assert.NotContains(t, ordinary.Body.String(), "surface-admin")
+
+			admin := fixture.request(http.MethodGet, path+query, fixture.adminSession, "")
+			require.Equal(t, http.StatusOK, admin.Code, admin.Body.String())
+		})
+	}
+
+	for _, path := range []string{"/api/data/", "/api/data/users", "/api/data/flow", "/api/data/perf-metrics/summary", "/api/data/site-summary"} {
+		t.Run("admin "+path, func(t *testing.T) {
+			denied := fixture.request(http.MethodGet, path+query, fixture.ordinarySession, "")
+			assert.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+			assert.Contains(t, denied.Header().Get("Cache-Control"), "no-store")
+		})
+	}
+}
+
+// Catch any future /self GET route accidentally mounted behind AdminAuth.
+func TestOrdinaryUserCanReachEverySelfGetRoute(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	allRoutes := newAccessTokenScopeTestEngine(t).Routes()
+	checked := 0
+	for _, route := range allRoutes {
+		if route.Method != http.MethodGet || !strings.HasPrefix(route.Path, "/api/") {
+			continue
+		}
+		if !strings.Contains(route.Path, "/self/") && !strings.HasSuffix(route.Path, "/self") {
+			continue
+		}
+		path := route.Path
+		for strings.Contains(path, ":") {
+			start := strings.Index(path, ":")
+			end := strings.Index(path[start:], "/")
+			if end < 0 {
+				path = path[:start] + "1"
+			} else {
+				path = path[:start] + "1" + path[start+end:]
+			}
+		}
+		checked++
+		response := fixture.request(http.MethodGet, path+"?start_timestamp=1000&end_timestamp=2000", fixture.ordinarySession, "")
+		assert.NotContains(t, response.Body.String(), "AUTH_INSUFFICIENT_PRIVILEGE",
+			"ordinary user rejected from self route %s: HTTP %d", route.Path, response.Code)
+	}
+	require.Greater(t, checked, 0)
+}
