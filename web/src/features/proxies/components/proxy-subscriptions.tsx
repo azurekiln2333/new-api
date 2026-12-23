@@ -9,6 +9,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import {
   Collapsible,
   CollapsibleContent,
@@ -191,6 +192,7 @@ function SubscriptionCard(props: {
   const [filterGroup, setFilterGroup] = useState('')
   const [filterStatus, setFilterStatus] = useState('')
   const [filterType, setFilterType] = useState('')
+  const [keyword, setKeyword] = useState('')
   const [showGroups, setShowGroups] = useState(false)
   const cluster = useQuery({
     queryKey: [...session.queryKey, 'proxy-cluster'],
@@ -271,9 +273,11 @@ function SubscriptionCard(props: {
         if (filterType && node.type !== filterType) return false
         if (filterStatus && (node.engine_status ?? 'disabled') !== filterStatus) return false
         if (filterGroup && !(node.group_names ?? []).includes(filterGroup)) return false
+        if (keyword.trim() && !node.name.toLowerCase().includes(keyword.trim().toLowerCase()))
+          return false
         return true
       }),
-    [allNodes, filterType, filterStatus, filterGroup]
+    [allNodes, filterType, filterStatus, filterGroup, keyword]
   )
   const enabledNodes = visibleNodes.filter((node) => node.supported)
   const allSelected =
@@ -441,6 +445,47 @@ function SubscriptionCard(props: {
               ]}
               onChange={setFilterStatus}
             />
+            <Input
+              value={keyword}
+              onChange={(event) => setKeyword(event.target.value)}
+              placeholder={t('Search by name')}
+              aria-label={t('Filter nodes by name')}
+              className='h-8 max-w-[200px] min-w-0 flex-1'
+            />
+            <div className='ms-auto flex flex-wrap items-center gap-2'>
+              {selected.size > 0 && (
+                <>
+                  <span className='text-muted-foreground text-xs'>
+                    {t('{{count}} selected', { count: selected.size })}
+                  </span>
+                  <Button
+                    size='sm'
+                    onClick={() => void runBatch(Array.from(selected), true)}
+                  >
+                    {t('Enable selected')}
+                  </Button>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    onClick={() => void runBatch(Array.from(selected), false)}
+                  >
+                    {t('Disable selected')}
+                  </Button>
+                </>
+              )}
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() =>
+                  void runBatch(
+                    visibleNodes.filter((node) => node.supported).map((node) => node.id),
+                    true
+                  )
+                }
+              >
+                {t('Enable all')}
+              </Button>
+            </div>
           </div>
           {actionNotice && (
             <p role='status' className='text-muted-foreground text-sm'>
@@ -540,26 +585,6 @@ function SubscriptionCard(props: {
               ))}
             </div>
           )}
-          {selected.size > 0 && (
-            <div className='flex flex-wrap items-center gap-2'>
-              <span className='text-sm'>
-                {t('{{count}} selected', { count: selected.size })}
-              </span>
-              <Button
-                size='sm'
-                onClick={() => void runBatch(Array.from(selected), true)}
-              >
-                {t('Enable selected')}
-              </Button>
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={() => void runBatch(Array.from(selected), false)}
-              >
-                {t('Disable selected')}
-              </Button>
-            </div>
-          )}
           {nodes.data && nodes.data.total > 100 && (
             <div className='flex justify-end gap-2'>
               <Button
@@ -572,36 +597,9 @@ function SubscriptionCard(props: {
               <Button
                 variant='outline'
                 disabled={page * 100 >= nodes.data.total}
-                onClick={() => {
-                  void runBatch(
-                    visibleNodes.filter((node) => node.supported).map((node) => node.id),
-                    true
-                  )
-                }}
-              >
-                {t('Enable all')}
-              </Button>
-              <Button
-                variant='outline'
-                disabled={page * 100 >= nodes.data.total}
                 onClick={() => setPage((value) => value + 1)}
               >
                 {t('Next')}
-              </Button>
-            </div>
-          )}
-          {nodes.data && nodes.data.total <= 100 && (
-            <div className='flex justify-end'>
-              <Button
-                variant='outline'
-                onClick={() =>
-                  void runBatch(
-                    visibleNodes.filter((node) => node.supported).map((node) => node.id),
-                    true
-                  )
-                }
-              >
-                {t('Enable all')}
               </Button>
             </div>
           )}
