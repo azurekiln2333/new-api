@@ -465,6 +465,7 @@ test('the node table scrolls inside its own card instead of the page', () => {
 })
 
 test('region groups render as a responsive card grid below the node table', async () => {
+  const user = userEvent.setup()
   mockCatalog()
   render(
     <QueryClientProvider client={client()}>
@@ -481,8 +482,9 @@ test('region groups render as a responsive card grid below the node table', asyn
   expect(
     screen.getByRole('button', { name: 'Edit group Hong Kong' })
   ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
   expect(
-    screen.getByRole('button', { name: 'Delete group Hong Kong' })
+    await screen.findByRole('menuitem', { name: 'Delete group Hong Kong' })
   ).toBeVisible()
 })
 
@@ -682,7 +684,10 @@ test('deleting a group still requires its single-use proof', async () => {
     </QueryClientProvider>
   )
   await user.click(
-    await screen.findByRole('button', { name: 'Delete group Hong Kong' })
+    await screen.findByRole('button', { name: 'Open menu' })
+  )
+  await user.click(
+    await screen.findByRole('menuitem', { name: 'Delete group Hong Kong' })
   )
   const dialog = await screen.findByRole('alertdialog')
   await user.click(within(dialog).getByRole('button', { name: 'Delete' }))

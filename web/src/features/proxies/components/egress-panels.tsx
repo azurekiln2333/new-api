@@ -17,8 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useRef, useState } from 'react'
+import { Pencil, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { RowIconActions } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -520,24 +522,26 @@ export function EgressGroupsPanel(props: {
                   )}
                 </div>
                 <div className='flex shrink-0 items-center gap-1'>
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    aria-label={t('Edit group {{name}}', { name: group.name })}
-                    onClick={() => props.onEdit(group)}
-                  >
-                    {t('Edit')}
-                  </Button>
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    aria-label={t('Delete group {{name}}', {
-                      name: group.name,
-                    })}
-                    onClick={() => props.onDelete(group)}
-                  >
-                    {t('Delete')}
-                  </Button>
+                  <RowIconActions
+                    menuLabel={t('Open menu')}
+                    actions={[
+                      {
+                        id: 'edit',
+                        label: t('Edit group {{name}}', { name: group.name }),
+                        icon: <Pencil className='size-4' aria-hidden />,
+                        onSelect: () => props.onEdit(group),
+                      },
+                      {
+                        id: 'delete',
+                        label: t('Delete group {{name}}', {
+                          name: group.name,
+                        }),
+                        icon: <Trash2 className='size-4' aria-hidden />,
+                        destructive: true,
+                        onSelect: () => props.onDelete(group),
+                      },
+                    ]}
+                  />
                 </div>
               </div>
               <dl className='grid grid-cols-2 gap-2 text-xs'>
