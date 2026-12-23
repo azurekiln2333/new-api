@@ -5,10 +5,15 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -139,7 +144,7 @@ func TestChannelCheckinSiteAdapterChecksBoundNewAPIAndKeepsClaimSingleShot(t *te
 	claimCount := 0
 	claimSucceeded := false
 	adapter := &channelCheckinSiteAdapter{
-		client: &http.Client{Transport: channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			var body string
 			if request.Body != nil {
 				encoded, readErr := io.ReadAll(request.Body)
@@ -177,11 +182,11 @@ func TestChannelCheckinSiteAdapterChecksBoundNewAPIAndKeepsClaimSingleShot(t *te
 			default:
 				return channelCheckinResponse(http.StatusNotFound, `{"success":false}`), nil
 			}
-		})},
+		})) },
 		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
 		validateURL:    func(string) error { return nil },
-		loadCredentials: func(context.Context, ChannelCheckinTarget) (channelCheckinCredentials, error) {
-			return channelCheckinCredentials{AccessToken: "synthetic-newapi-access", UserID: "42"}, nil
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-newapi-access", UserID: "42"}, nil
 		},
 	}
 	target := ChannelCheckinTarget{ChannelID: 8, SiteType: "newapi", AccountID: 27, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid/subpath"}
@@ -211,16 +216,16 @@ func TestChannelCheckinSiteAdapterChecksBoundNewAPIAndKeepsClaimSingleShot(t *te
 func TestChannelCheckinSiteAdapterRequiresHumanForStatusChallenge(t *testing.T) {
 	claimCount := 0
 	adapter := &channelCheckinSiteAdapter{
-		client: &http.Client{Transport: channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			if request.Method == http.MethodPost {
 				claimCount++
 			}
 			return channelCheckinResponse(http.StatusOK, `{"success":true,"data":{"enabled":true,"captcha_enabled":true,"stats":{"checked_in_today":false}}}`), nil
-		})},
+		})) },
 		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
 		validateURL:    func(string) error { return nil },
-		loadCredentials: func(context.Context, ChannelCheckinTarget) (channelCheckinCredentials, error) {
-			return channelCheckinCredentials{AccessToken: "synthetic-token", UserID: "42"}, nil
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-token", UserID: "42"}, nil
 		},
 	}
 	target := ChannelCheckinTarget{ChannelID: 2, SiteType: "newapi", AccountID: 4, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
@@ -239,17 +244,17 @@ func TestChannelCheckinSiteAdapterRequiresHumanForStatusChallenge(t *testing.T) 
 func TestChannelCheckinSiteAdapterUsesSub2APISafeReadVariant(t *testing.T) {
 	var paths []string
 	adapter := &channelCheckinSiteAdapter{
-		client: &http.Client{Transport: channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			paths = append(paths, request.URL.Path)
 			if request.URL.Path == "/api/checkin/status" {
 				return channelCheckinResponse(http.StatusNotFound, `{"message":"synthetic route absent"}`), nil
 			}
 			return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"enabled":true,"checked_in_today":false,"balance":"11","balance_unit":"credits","check_in_date":"2026-12-16"}}`), nil
-		})},
+		})) },
 		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
 		validateURL:    func(string) error { return nil },
-		loadCredentials: func(context.Context, ChannelCheckinTarget) (channelCheckinCredentials, error) {
-			return channelCheckinCredentials{AccessToken: "synthetic-sub2api-access"}, nil
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-sub2api-access"}, nil
 		},
 	}
 	target := ChannelCheckinTarget{ChannelID: 3, SiteType: "sub2api", AccountID: 5, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
@@ -263,7 +268,7 @@ func TestChannelCheckinSiteAdapterUsesSub2APISafeReadVariant(t *testing.T) {
 func TestChannelCheckinSiteAdapterMapsClaimChallengeToHumanWithoutRetry(t *testing.T) {
 	postCount := 0
 	adapter := &channelCheckinSiteAdapter{
-		client: &http.Client{Transport: channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			if request.Method == http.MethodPost {
 				postCount++
 				return channelCheckinResponse(http.StatusBadRequest, `{"success":false,"message":"Turnstile verification required"}`), nil
@@ -275,11 +280,11 @@ func TestChannelCheckinSiteAdapterMapsClaimChallengeToHumanWithoutRetry(t *testi
 				return channelCheckinResponse(http.StatusOK, `{"success":true,"data":{"quota_per_unit":500000}}`), nil
 			}
 			return channelCheckinResponse(http.StatusOK, `{"success":true,"data":{"quota":100}}`), nil
-		})},
+		})) },
 		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
 		validateURL:    func(string) error { return nil },
-		loadCredentials: func(context.Context, ChannelCheckinTarget) (channelCheckinCredentials, error) {
-			return channelCheckinCredentials{AccessToken: "synthetic-token", UserID: "42"}, nil
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-token", UserID: "42"}, nil
 		},
 	}
 	target := ChannelCheckinTarget{ChannelID: 1, SiteType: "newapi", AccountID: 2, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
@@ -295,14 +300,14 @@ func TestChannelCheckinSiteAdapterMapsClaimChallengeToHumanWithoutRetry(t *testi
 func TestChannelCheckinSiteAdapterFailsClosedForBindingMismatchAndCanceledContext(t *testing.T) {
 	called := false
 	adapter := &channelCheckinSiteAdapter{
-		client: &http.Client{Transport: channelCheckinRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			called = true
 			return channelCheckinResponse(http.StatusOK, `{}`), nil
-		})},
+		})) },
 		validateTarget: func(context.Context, ChannelCheckinTarget) error { return errors.New("synthetic binding mismatch") },
 		validateURL:    func(string) error { return nil },
-		loadCredentials: func(context.Context, ChannelCheckinTarget) (channelCheckinCredentials, error) {
-			return channelCheckinCredentials{AccessToken: "synthetic-token"}, nil
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-token"}, nil
 		},
 	}
 	target := ChannelCheckinTarget{ChannelID: 7, SiteType: "newapi", AccountID: 9, BindingID: "old-binding", SiteURL: "https://site.example.invalid"}
@@ -315,4 +320,266 @@ func TestChannelCheckinSiteAdapterFailsClosedForBindingMismatchAndCanceledContex
 	_, err = adapter.CheckStatus(ctx, target)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.False(t, called)
+}
+
+type channelCheckinSiteSynthetic struct {
+	mu       sync.Mutex
+	writeErr error
+	calls    []string
+	base     string
+	now      time.Time
+}
+
+func (site *channelCheckinSiteSynthetic) record(call string) {
+	site.mu.Lock()
+	defer site.mu.Unlock()
+	site.calls = append(site.calls, call)
+}
+
+func (site *channelCheckinSiteSynthetic) recorded() []string {
+	site.mu.Lock()
+	defer site.mu.Unlock()
+	return slices.Clone(site.calls)
+}
+
+func channelCheckinSiteSyntheticSession(t *testing.T, site *channelCheckinSiteSynthetic) channelCheckinSessionSource {
+	return channelCheckinSessionSource{
+		Now: func() time.Time { return site.now },
+		Load: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-expired", RefreshToken: "synthetic-refresh-1", ExpiresAt: site.now.Add(-time.Minute).Unix()}, nil
+		},
+		Save: func(context.Context, ChannelCheckinTarget, channelCheckinSession) error {
+			site.record("save")
+			site.mu.Lock()
+			defer site.mu.Unlock()
+			return site.writeErr
+		},
+	}
+}
+
+func TestChannelCheckinSiteAdapterRenewsWithRefreshTokenAndPersistsRotation(t *testing.T) {
+	site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
+	var received []string
+	adapter := &channelCheckinSiteAdapter{
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+					switch request.Method + " " + request.URL.Path {
+			case "POST /api/v1/auth/refresh":
+				body, _ := io.ReadAll(request.Body)
+				received = append(received, string(body))
+				return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"access_token":"synthetic-access-2","refresh_token":"synthetic-refresh-2","expires_in":3600}}`), nil
+			case "GET /api/checkin/status":
+				if request.Header.Get("Authorization") != "Bearer synthetic-access-2" {
+					return channelCheckinResponse(http.StatusUnauthorized, `{"message":"unauthorized"}`), nil
+				}
+				return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"enabled":true,"checked_in":false,"can_checkin":true,"balance":"3","period_key":"2027-01-15"}}`), nil
+			default:
+				return channelCheckinResponse(http.StatusNotFound, `{}`), nil
+			}
+		})) },
+		validateTarget:  func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:     func(string) error { return nil },
+		loadSession:     channelCheckinSiteSyntheticSession(t, site).Load,
+		saveSession:     channelCheckinSiteSyntheticSession(t, site).Save,
+		now:             func() time.Time { return site.now },
+	}
+	target := ChannelCheckinTarget{ChannelID: 4, SiteType: "sub2api", AccountID: 6, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+
+	status, err := adapter.CheckStatus(t.Context(), target)
+	require.NoError(t, err)
+	assert.Equal(t, "eligible", status.Result)
+	assert.Equal(t, []string{`{"refresh_token":"synthetic-refresh-1"}`}, received, "refresh sends the stored refresh token")
+	assert.Equal(t, []string{"save"}, site.recorded(), "the rotated token pair is written back once")
+}
+
+func TestChannelCheckinSiteAdapterFallsBackToPasswordLoginWithTOTP(t *testing.T) {
+	site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
+	var twoFactorCode string
+	adapter := &channelCheckinSiteAdapter{
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+					switch request.Method + " " + request.URL.Path {
+			case "POST /api/v1/auth/refresh":
+				return channelCheckinResponse(http.StatusUnauthorized, `{"code":401,"message":"refresh token expired"}`), nil
+			case "POST /api/v1/auth/login":
+				body, _ := io.ReadAll(request.Body)
+				assert.Equal(t, `{"email":"synthetic@example.invalid","password":"synthetic-password"}`, string(body))
+				return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"requires_2fa":true,"temp_token":"synthetic-temp"}}`), nil
+			case "POST /api/v1/auth/login/2fa":
+				var payload struct {
+					TempToken string `json:"temp_token"`
+					TOTPCode  string `json:"totp_code"`
+				}
+				body, _ := io.ReadAll(request.Body)
+				require.NoError(t, common.Unmarshal(body, &payload))
+				assert.Equal(t, "synthetic-temp", payload.TempToken)
+				twoFactorCode = payload.TOTPCode
+				return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"access_token":"synthetic-access","refresh_token":"synthetic-refresh-new","expires_in":3600}}`), nil
+			case "GET /api/checkin/status":
+				assert.Equal(t, "Bearer synthetic-access", request.Header.Get("Authorization"))
+				return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"enabled":true,"checked_in":true,"can_checkin":false,"balance":"3","period_key":"2027-01-15"}}`), nil
+			default:
+				return channelCheckinResponse(http.StatusNotFound, `{}`), nil
+			}
+		})) },
+		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:    func(string) error { return nil },
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-expired", RefreshToken: "synthetic-refresh-1", ExpiresAt: site.now.Add(-time.Minute).Unix(),
+				Username: "synthetic@example.invalid", Password: "synthetic-password", TOTP: "JBSWY3DPEHPK3PXP"}, nil
+		},
+		saveSession: channelCheckinSiteSyntheticSession(t, site).Save,
+		now:         func() time.Time { return site.now },
+	}
+	target := ChannelCheckinTarget{ChannelID: 4, SiteType: "sub2api", AccountID: 6, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+
+	status, err := adapter.CheckStatus(t.Context(), target)
+	require.NoError(t, err)
+	assert.Equal(t, "checked_in", status.Result)
+	assert.Equal(t, "282760", twoFactorCode, "RFC 6238 code for the fixed clock")
+	assert.Equal(t, []string{"save"}, site.recorded())
+}
+
+func TestChannelCheckinSiteAdapterNewAPIRefreshRenewsExpiredAccessToken(t *testing.T) {
+	site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
+	adapter := &channelCheckinSiteAdapter{
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+					switch request.Method + " " + request.URL.Path {
+			case "POST /api/user/auth/refresh":
+				assert.Equal(t, "synthetic-refresh-1", request.Header.Get("X-Auth-Session"))
+				return channelCheckinResponse(http.StatusOK, `{"success":true,"data":{"access_token":"synthetic-access-2","access_expires_at":1800003600,"session":{"sid":"synthetic-refresh-1"},"user":{"id":42}}}`), nil
+			case "GET /api/user/checkin":
+				assert.Equal(t, "Bearer synthetic-access-2", request.Header.Get("Authorization"))
+				assert.Equal(t, "42", request.Header.Get("New-Api-User"))
+				return channelCheckinResponse(http.StatusOK, `{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":false}}}`), nil
+			case "GET /api/user/self":
+				return channelCheckinResponse(http.StatusOK, `{"success":true,"data":{"quota":0}}`), nil
+			case "GET /api/status":
+				return channelCheckinResponse(http.StatusOK, `{"success":true,"data":{"quota_per_unit":500000}}`), nil
+			default:
+				return channelCheckinResponse(http.StatusNotFound, `{}`), nil
+			}
+		})) },
+		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:    func(string) error { return nil },
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-expired", RefreshToken: "synthetic-refresh-1", UserID: "42", ExpiresAt: site.now.Add(-time.Minute).Unix()}, nil
+		},
+		saveSession: channelCheckinSiteSyntheticSession(t, site).Save,
+		now:         func() time.Time { return site.now },
+	}
+	target := ChannelCheckinTarget{ChannelID: 8, SiteType: "newapi", AccountID: 27, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+
+	status, err := adapter.CheckStatus(t.Context(), target)
+	require.NoError(t, err)
+	assert.True(t, status.Eligible)
+	assert.Equal(t, []string{"save"}, site.recorded())
+}
+
+func TestChannelCheckinSiteAdapterStopsAtHumanChallengeDuringRenewal(t *testing.T) {
+	site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
+	loginCount := 0
+	adapter := &channelCheckinSiteAdapter{
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+					switch request.Method + " " + request.URL.Path {
+			case "POST /api/v1/auth/refresh":
+				return channelCheckinResponse(http.StatusUnauthorized, `{"code":401}`), nil
+			case "POST /api/v1/auth/login":
+				loginCount++
+				return channelCheckinResponse(http.StatusForbidden, `{"code":403,"message":"Turnstile verification required"}`), nil
+			default:
+				return channelCheckinResponse(http.StatusNotFound, `{}`), nil
+			}
+		})) },
+		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:    func(string) error { return nil },
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-expired", RefreshToken: "synthetic-refresh-1", ExpiresAt: site.now.Add(-time.Minute).Unix(),
+				Username: "synthetic@example.invalid", Password: "synthetic-password"}, nil
+		},
+		saveSession: channelCheckinSiteSyntheticSession(t, site).Save,
+		now:         func() time.Time { return site.now },
+	}
+	target := ChannelCheckinTarget{ChannelID: 4, SiteType: "sub2api", AccountID: 6, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+
+	status, err := adapter.CheckStatus(t.Context(), target)
+	require.ErrorIs(t, err, ErrChannelCheckinRequiresHuman)
+	assert.True(t, status.RequiresHuman)
+	assert.Equal(t, "requires_human", status.Result)
+	assert.Equal(t, 1, loginCount, "a human challenge is never retried or bypassed")
+	assert.Empty(t, site.recorded(), "a failed renewal never writes credentials")
+}
+
+func TestChannelCheckinSiteAdapterSerializesRenewalPerAccount(t *testing.T) {
+	site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
+	var mu sync.Mutex
+	refreshCount := 0
+	firstRefreshEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	adapter := &channelCheckinSiteAdapter{
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			if request.Method+" "+request.URL.Path == "POST /api/v1/auth/refresh" {
+				mu.Lock()
+				refreshCount++
+				count := refreshCount
+				mu.Unlock()
+				if count == 1 {
+					close(firstRefreshEntered)
+					<-releaseFirst
+					return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"access_token":"synthetic-access-2","refresh_token":"synthetic-refresh-2","expires_in":3600}}`), nil
+				}
+				return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"access_token":"synthetic-access-3","refresh_token":"synthetic-refresh-3","expires_in":3600}}`), nil
+			}
+			return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"enabled":true,"checked_in":false,"can_checkin":true}}`), nil
+		})) },
+		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:    func(string) error { return nil },
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-expired", RefreshToken: "synthetic-refresh-1", ExpiresAt: site.now.Add(-time.Minute).Unix()}, nil
+		},
+		saveSession: channelCheckinSiteSyntheticSession(t, site).Save,
+		now:         func() time.Time { return site.now },
+	}
+	target := ChannelCheckinTarget{ChannelID: 4, SiteType: "sub2api", AccountID: 6, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+
+	errs := make(chan error, 2)
+	go func() {
+		_, err := adapter.CheckStatus(t.Context(), target)
+		errs <- err
+	}()
+	<-firstRefreshEntered
+	go func() {
+		_, err := adapter.CheckStatus(t.Context(), target)
+		errs <- err
+	}()
+	select {
+	case <-time.After(100 * time.Millisecond):
+	case <-errs:
+		t.Fatal("second renewal overlapped the first one for the same account")
+	}
+	close(releaseFirst)
+	require.NoError(t, <-errs)
+	require.NoError(t, <-errs)
+	assert.Equal(t, 1, refreshCount, "with the rotated token persisted, the second call must not refresh again")
+}
+
+func TestChannelCheckinSiteAdapterAppliesBoundEgressToEverySiteRequest(t *testing.T) {
+	requests := 0
+	adapter := &channelCheckinSiteAdapter{
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) { return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			requests++
+			return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"enabled":true,"checked_in":false,"can_checkin":true}}`), nil
+		})) },
+		validateTarget:  func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:     func(string) error { return nil },
+		egress:          func(context.Context, ChannelCheckinTarget) (*model.Proxy, error) { return &model.Proxy{Id: 3, Protocol: "socks5", Host: "127.0.0.1", Port: 1}, nil },
+		loadSession:     channelCheckinSiteSyntheticSession(t, &channelCheckinSiteSynthetic{now: time.Now()}).Load,
+		usingDirectHTTP: func() { t.Error("a channel with a bound egress must never fall back to the direct client") },
+	}
+	target := ChannelCheckinTarget{ChannelID: 4, SiteType: "sub2api", AccountID: 6, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+	_, _ = adapter.CheckStatus(t.Context(), target)
+	assert.Zero(t, requests, "an unavailable egress fails closed without a direct connection")
+
+	adapter.egress = func(context.Context, ChannelCheckinTarget) (*model.Proxy, error) { return nil, errors.New("synthetic egress lookup failure") }
+	_, err := adapter.CheckStatus(t.Context(), target)
+	require.ErrorIs(t, err, ErrChannelCheckinSiteRequest)
+	assert.Zero(t, requests)
 }
