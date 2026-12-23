@@ -132,7 +132,7 @@ type ProxyManagementContext struct {
 // no longer accept a proxy.manage proof, so they are absent here.
 var proxyManagementActions = []string{
 	"create", "update", "delete", "batch_create", "batch_delete",
-	"import", "export", "subscription_import", "node_enable",
+	"import", "export", "subscription_import", "node_enable", "node_enable_batch",
 	"mihomo_settings", "mihomo_deploy", "egress_group_delete",
 }
 
