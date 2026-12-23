@@ -3795,6 +3795,7 @@
     "Failed to update the alert rule": "Échec de la mise à jour de la règle d'alerte",
     "Failed to update the fingerprint reference bank": "Échec de la mise à jour de la banque de référence",
     "Failed to update the fingerprint reference bank: {{reason}}": "Échec de la mise à jour de la banque de référence : {{reason}}",
+    "Started updating the fingerprint reference bank": "Mise à jour de la banque de référence démarrée",
     "Failed to update user": "Échec de la mise à jour de l'utilisateur",
     "Failure keywords": "Mots-clés d'échec",
     "Failure reason": "Motif de l’échec",

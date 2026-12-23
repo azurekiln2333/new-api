@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -176,6 +177,21 @@ var FingerprintBankAuditWrite = func(draft model.AuditEventDraft) error {
 	return err
 }
 
+// fingerprintBankAuditContent renders the English baseline sentence for the
+// bank update audit actions, mirroring the controller's template table so a
+// task-side event carries the same readable content as a request-side one.
+func fingerprintBankAuditContent(action string, params map[string]any) string {
+	switch action {
+	case "fingerprint_bank.update":
+		return fmt.Sprintf("Updated the fingerprint reference bank to %v (%v models)", params["built_at"], params["model_count"])
+	case "fingerprint_bank.update_started":
+		return "Started updating the fingerprint reference bank"
+	case "fingerprint_bank.update_failed":
+		return fmt.Sprintf("Failed to update the fingerprint reference bank: %v", params["reason"])
+	}
+	return action
+}
+
 // RecordFingerprintBankTaskAudit writes one operator-owned audit event from the
 // background task. The actor is the one captured when the update was queued;
 // the runner has no *gin.Context of its own.
@@ -191,7 +207,7 @@ func RecordFingerprintBankTaskAudit(action string, actorID int, params map[strin
 		ActorUserId:   actorID,
 		ActorUsername: username,
 		Success:       action != "fingerprint_bank.update_failed",
-		Content:       action,
+		Content:       fingerprintBankAuditContent(action, params),
 	}
 	if encoded, err := common.Marshal(params); err == nil {
 		draft.ParamsJson = string(encoded)

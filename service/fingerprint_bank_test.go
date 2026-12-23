@@ -668,6 +668,13 @@ func TestFingerprintBankBackgroundUpdateRunsOnce(t *testing.T) {
 	// The committed bank is active and the audit trail names the operator.
 	assertEqualsOfficialBank(t, FingerprintBankStatusSnapshot(), latest)
 	assert.Equal(t, []string{"fingerprint_bank.update_started", "fingerprint_bank.update"}, storedAuditActions(t))
+	var auditRows []model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("action LIKE ?", "fingerprint_bank.%").Order("id").Find(&auditRows).Error)
+	require.Len(t, auditRows, 2)
+	assert.Equal(t, "Started updating the fingerprint reference bank", auditRows[0].Content)
+	assert.Equal(t, 7, auditRows[0].UserId)
+	assert.Contains(t, auditRows[1].Content, "Updated the fingerprint reference bank to ")
+	assert.Equal(t, 7, auditRows[1].UserId)
 
 	// Once finished a new update can start again.
 	_, created = startFingerprintBankTask(t, "", 7)

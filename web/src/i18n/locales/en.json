@@ -3795,6 +3795,7 @@
     "Failed to update the alert rule": "Failed to update the alert rule",
     "Failed to update the fingerprint reference bank": "Failed to update the fingerprint reference bank",
     "Failed to update the fingerprint reference bank: {{reason}}": "Failed to update the fingerprint reference bank: {{reason}}",
+    "Started updating the fingerprint reference bank": "Started updating the fingerprint reference bank",
     "Failed to update user": "Failed to update user",
     "Failure keywords": "Failure keywords",
     "Failure reason": "Failure reason",

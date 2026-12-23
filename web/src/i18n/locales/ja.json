@@ -3795,6 +3795,7 @@
     "Failed to update the alert rule": "アラートルールの更新に失敗しました",
     "Failed to update the fingerprint reference bank": "フィンガープリント参照バンクの更新に失敗しました",
     "Failed to update the fingerprint reference bank: {{reason}}": "フィンガープリント参照バンクの更新に失敗しました：{{reason}}",
+    "Started updating the fingerprint reference bank": "フィンガープリント参照バンクの更新を開始しました",
     "Failed to update user": "ユーザーの更新に失敗しました",
     "Failure keywords": "失敗キーワード",
     "Failure reason": "失敗理由",

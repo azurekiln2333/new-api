@@ -3795,6 +3795,7 @@
     "Failed to update the alert rule": "更新告警規則失敗",
     "Failed to update the fingerprint reference bank": "更新指紋參考庫失敗",
     "Failed to update the fingerprint reference bank: {{reason}}": "更新指紋參考庫失敗：{{reason}}",
+    "Started updating the fingerprint reference bank": "已開始更新指紋參考庫",
     "Failed to update user": "更新用戶失敗",
     "Failure keywords": "失敗關鍵詞",
     "Failure reason": "失敗原因",

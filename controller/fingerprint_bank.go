@@ -81,9 +81,10 @@ func UpdateFingerprintBank(c *gin.Context) {
 		},
 		Created: created,
 	}
-	// The queued request itself is audited here; the final outcome is written by
-	// the task runner through the same durable audit path the reset uses.
-	recordManageAudit(c, "fingerprint_bank.update_started", map[string]any{"task_id": task.TaskID})
+	// The service records the start event (with the actor) when it queues a new
+	// task, so the request marks the audit as handled to keep the generic
+	// fallback from logging a second event.
+	markAuditLogged(c)
 	common.ApiSuccess(c, response)
 }
 
