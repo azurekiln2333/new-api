@@ -829,3 +829,12 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - 全站界面排查（p5C）：只出问题清单和截图，不改代码。
 - mihomo 集群引擎（p4Z，`fix/mihomo-engine-20261224`，紧急）：修启动配置错误，用真实 mihomo 测试；启用改为后台执行，逐台显示进度和失败原因；弹窗分页，默认隐藏失联实例。
 - 订阅导入（p4K，`feat/subscription-nodes-20261224`）：YAML 分组生成出口分组，导入后可全部启用，批量启停，按名称自然排序并可切换，节点状态按实例真实上报显示。
+
+## 2026-12-24: credentials and proxies page redesign
+
+- Credentials and proxies are designed as whole pages; screenshots at 1440 and 390 px are reviewed before merge.
+- Row actions match the API keys page: one horizontal row of icon buttons with tooltips, never mixed with text buttons.
+- Egress status uses the heartbeat first, then the instance domain. "Not checked" is no longer shown; offline nodes are hidden by default.
+- The egress tab scrolls. The master instance sorts first in the instance list and the egress tab.
+- Neither page asks for second verification, except when clear passwords or tokens are shown or exported. The user requested this. Root session, audit and revision checks stay.
+- Subscriptions support front and landing nodes through `dialer-proxy`, proxy groups, and proxy providers. A failed front node must not fall back to a direct connection.
