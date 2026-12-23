@@ -17,7 +17,14 @@ async function openRowMore(
   row: ReturnType<Page['getByRole']>,
   name: string
 ): Promise<void> {
-  await row.getByRole('button', { name: `More actions for ${name}`, exact: true }).click()
+  // Design 12-24 rule 4: row actions match the API Keys page — a horizontal
+  // row of ghost icon-sm buttons with tooltips and aria-label. `More actions
+  // for <name>` is the current label; `Open menu` is the label the API Keys
+  // row uses and the agreed fallback if the menu trigger is renamed.
+  const more = row.getByRole('button', { name: `More actions for ${name}`, exact: true })
+  const openMenu = row.getByRole('button', { name: 'Open menu', exact: true })
+  await expect(more.or(openMenu)).toBeVisible()
+  await (await more.count() ? more : openMenu).click()
 }
 
 // A step-up inside the server's reuse window resolves from the login session:
@@ -100,8 +107,17 @@ for (const width of [1440, 390]) {
         expect(created).toBeDefined()
         ids.push(created!.id)
         expect(created!.credentials_masked.access_token).toBe('set')
+        // Design 12-24 rule 9: at 390 the rows are single-column cards with
+        // no table header; rule 4: row actions are icon-only, named by
+        // aria-label (Edit / Refresh usage for <name> / More actions for <name>).
+        if (width === 390) {
+          await expect(page.getByRole('columnheader')).toHaveCount(0)
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+        }
         const row = page.getByRole(width === 390 ? 'group' : 'row', { name: `Details #${created!.id}: ${name}`, exact: true })
         await expect(row).toBeVisible()
+        await expect(row.getByRole('button', { name: 'Edit', exact: true })).toHaveAttribute('aria-label', 'Edit')
+        await expect(row.getByRole('button', { name: `Refresh usage for ${name}`, exact: true })).toHaveAttribute('aria-label', `Refresh usage for ${name}`)
         await row.getByRole('button', { name: 'Edit', exact: true }).click()
         const cancelled = page.getByRole('dialog', { name: 'Edit account', exact: true })
         await cancelled.getByLabel('Access token', { exact: true }).fill('synthetic-cancelled-access')
@@ -131,6 +147,11 @@ for (const width of [1440, 390]) {
         await row.getByRole('button', { name: `Refresh usage for ${name}`, exact: true }).click()
         await expect(row.getByRole('progressbar', { name: '5h', exact: true })).toHaveAttribute('aria-valuenow', '14')
         await expect(row.getByRole('progressbar', { name: '7d', exact: true })).toHaveAttribute('aria-valuenow', '65')
+        // Design 12-24 header: [刷新用量] [添加凭证 ▾] [⋯]; the add-credential
+        // menu holds the local account, import and CPA node entries.
+        await expect(page.getByRole('button', { name: 'Refresh usage', exact: true })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Create account', exact: true })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'More', exact: true }).first()).toBeVisible()
         await openHeaderMore(page)
         await page.getByRole('menuitem', { name: 'Import accounts', exact: true }).click()
         const importDialog = page.getByRole('dialog', { name: 'Import accounts', exact: true })
