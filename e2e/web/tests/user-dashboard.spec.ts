@@ -23,6 +23,11 @@ test.describe('ordinary user dashboard and theme switch', () => {
     test(`ordinary user opens personal dashboard and switches theme at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1000 })
       await loginAsRoot(page)
+      const options = await apiRequest<{ key: string; value: string }[]>(
+        page,
+        '/api/option/'
+      )
+      const originalTheme = options.data?.find((item) => item.key === 'ThemeSettings')?.value ?? ''
       await apiRequest(page, '/api/option/', {
         method: 'PUT',
         data: {
@@ -80,6 +85,10 @@ test.describe('ordinary user dashboard and theme switch', () => {
         await expect(userPage.locator('html')).toHaveClass(/\bdark\b/)
       } finally {
         await userPage.close()
+        await apiRequest(page, '/api/option/', {
+          method: 'PUT',
+          data: { key: 'ThemeSettings', value: originalTheme },
+        })
       }
     })
   }
