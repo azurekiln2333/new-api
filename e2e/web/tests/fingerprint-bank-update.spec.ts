@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
@@ -22,6 +23,15 @@ type BankCheck = BankStatus & {
   added_models: number
   removed_models: number
   latest?: BankStatus
+}
+
+type BankTask = {
+  task_id: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed'
+  active: boolean
+  error?: string
+  created?: boolean
+  bank_status?: BankStatus
 }
 
 const builtin: BankStatus = {
@@ -52,7 +62,8 @@ function localStamp(iso: string): string {
 /**
  * The official release is stubbed at the browser boundary: the gateway's own
  * download, checksum and SDK load run in the backend tests. Here the console's
- * button, dialog, diff and refresh behavior is what gets exercised.
+ * button, popover, dialog, diff and background-task polling are what get
+ * exercised.
  */
 async function stubBankApi(
   page: Page,
@@ -60,10 +71,13 @@ async function stubBankApi(
 ) {
   let current: BankStatus = options.initial ?? builtin
   const calls = { check: 0, update: 0, reset: 0 }
+  let task: BankTask | null = null
+  let taskPolls = 0
   await page.route('**/api/option/fingerprint_bank**', async (route) => {
     const request = route.request()
-    const path = new URL(request.url()).pathname
-    if (path === '/api/option/fingerprint_bank' && request.method() === 'GET') {
+    const pathname = new URL(request.url()).pathname
+    const method = request.method()
+    if (pathname === '/api/option/fingerprint_bank' && method === 'GET') {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -72,8 +86,8 @@ async function stubBankApi(
       return
     }
     if (
-      path === '/api/option/fingerprint_bank/check' &&
-      request.method() === 'POST'
+      pathname === '/api/option/fingerprint_bank/check' &&
+      method === 'POST'
     ) {
       calls.check += 1
       const check: BankCheck = {
@@ -91,8 +105,8 @@ async function stubBankApi(
       return
     }
     if (
-      path === '/api/option/fingerprint_bank/update' &&
-      request.method() === 'POST'
+      pathname === '/api/option/fingerprint_bank/update' &&
+      method === 'POST'
     ) {
       calls.update += 1
       if (
@@ -109,17 +123,62 @@ async function stubBankApi(
         })
         return
       }
-      current = official
+      // The queue answers at once; the download continues on the server.
+      task = {
+        task_id: 'task-1',
+        status: 'running',
+        active: true,
+        created: true,
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ success: true, data: current }),
+        body: JSON.stringify({ success: true, data: task }),
       })
       return
     }
     if (
-      path === '/api/option/fingerprint_bank/reset' &&
-      request.method() === 'POST'
+      pathname === '/api/option/fingerprint_bank/update' &&
+      method === 'GET'
+    ) {
+      taskPolls += 1
+      if (task === null) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: null }),
+        })
+        return
+      }
+      if (!task.active) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: task }),
+        })
+        return
+      }
+      // The first poll after the queue still sees it running; the next finds
+      // it finished and the bank switched.
+      if (taskPolls >= 2 && calls.update > 0) {
+        current = official
+        task = {
+          task_id: 'task-1',
+          status: 'succeeded',
+          active: false,
+          bank_status: current,
+        }
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: task }),
+      })
+      return
+    }
+    if (
+      pathname === '/api/option/fingerprint_bank/reset' &&
+      method === 'POST'
     ) {
       calls.reset += 1
       current = builtin
@@ -152,6 +211,12 @@ async function layoutBox(locator: Locator, label: string) {
   return box
 }
 
+/** Screenshots land in the handoff directory when one is configured. */
+function screenshotPath(testInfo: { outputPath: (name: string) => string }, name: string) {
+  const dir = process.env.E2E_FINGERPRINT_BANK_SHOT_DIR
+  return dir ? path.join(dir, name) : testInfo.outputPath(name)
+}
+
 for (const viewport of [
   { name: 'desktop', width: 1440, height: 1000 },
   { name: 'mobile', width: 390, height: 844 },
@@ -159,38 +224,59 @@ for (const viewport of [
   test.describe(`fingerprint bank update ${viewport.name}`, () => {
     test.use({ viewport: { width: viewport.width, height: viewport.height } })
 
-    test('shows the active bank, confirms the published diff and keeps every control inside the viewport', async ({
+    test('shows the active bank in the popover, confirms the diff and finishes the background update after leaving the page', async ({
       page,
     }, testInfo) => {
       await loginAsRoot(page)
       const calls = await stubBankApi(page, { upToDate: false })
       await page.goto('/service-status/fingerprint')
 
+      // The header row shows the bank once as a popover trigger, next to the
+      // update button; nothing else repeats the build time or checksum there.
+      const trigger = pageAction(page, 'Reference bank: Built-in')
       const update = pageAction(page, 'Update fingerprint bank')
+      await expect(trigger).toBeVisible()
+      await expect(trigger).toBeEnabled()
       await expect(update).toBeVisible()
       await expect(update).toBeEnabled()
-      // The panel renders the summary as a paragraph; its definition list is
-      // the nearest one, which stays unique even if a result card appears.
-      const summary = page.getByText(/^Reference bank · Built-in · /)
-      await expect(summary).toBeVisible()
-      const facts = summary.locator('xpath=..').locator('dl')
-      await expect(
-        facts.locator('dt').filter({ hasText: 'Reference bank built' })
-      ).toBeVisible()
-      await expect(
-        facts.locator('dt').filter({ hasText: 'Reference models' })
-      ).toBeVisible()
+      await expect(page.getByText(/^Reference bank · Built-in · /)).toHaveCount(0)
+      await expect(page.getByText(builtin.bank_sha256.slice(0, 12))).toHaveCount(
+        0
+      )
 
+      await trigger.click()
+      const popover = page.getByRole('dialog')
+      await expect(popover).toBeVisible()
+      await expect(
+        popover.locator('dt').filter({ hasText: 'Reference bank built' })
+      ).toBeVisible()
+      await expect(
+        popover.locator('dt').filter({ hasText: 'Reference models' })
+      ).toBeVisible()
+      await expect(
+        popover.locator('dt').filter({ hasText: 'Bank checksum' })
+      ).toBeVisible()
+      await expect(
+        popover.getByText(builtin.bank_sha256.slice(0, 12), { exact: true })
+      ).toBeVisible()
+      await expect(
+        popover.getByText(
+          'Results are ranked against the reference bank active when they were scored.',
+          { exact: true }
+        )
+      ).toBeVisible()
+      const triggerBox = await layoutBox(trigger, 'the bank trigger')
       const updateBox = await layoutBox(update, 'the update control')
       expect(updateBox.x + updateBox.width).toBeLessThanOrEqual(
         viewport.width + 1
       )
+      expect(triggerBox.x).toBeGreaterThanOrEqual(0)
+      await page.keyboard.press('Escape')
+      await expect(popover).toHaveCount(0)
 
       await update.click()
       const dialog = page.getByRole('alertdialog')
       await expect(dialog).toBeVisible()
-      // The page behind the dialog keeps its own definition list, so the diff
-      // values are scoped to the dialog.
       const diffTerms = dialog.locator('dt')
       await expect(diffTerms.filter({ hasText: 'Added models' })).toBeVisible()
       await expect(
@@ -199,14 +285,13 @@ for (const viewport of [
       const diffValues = dialog.locator('dd')
       await expect(diffValues.getByText('7', { exact: true })).toBeVisible()
       await expect(diffValues.getByText('2', { exact: true })).toBeVisible()
-
       const dialogBox = await layoutBox(dialog, 'the confirmation dialog')
       expect(dialogBox.x).toBeGreaterThanOrEqual(0)
       expect(dialogBox.x + dialogBox.width).toBeLessThanOrEqual(
         viewport.width + 1
       )
 
-      const updated = page.waitForResponse(
+      const queued = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname ===
             '/api/option/fingerprint_bank/update' &&
@@ -215,21 +300,48 @@ for (const viewport of [
       await dialog
         .getByRole('button', { name: 'Update fingerprint bank', exact: true })
         .click()
-      const answered = await updated
+      const answered = await queued
       expect(answered.ok()).toBe(true)
       expect(calls.update).toBe(1)
       expect(calls.check).toBe(1)
+      // The dialog is gone at once and the button reports the running task.
       await expect(dialog).toHaveCount(0)
+      await expect(pageAction(page, 'Updating…')).toBeDisabled()
+
+      // Leaving the page and coming back still shows the running task and its
+      // finished outcome, because the state lives on the server.
+      await page.goto('/service-status')
+      await page.goto('/service-status/fingerprint')
+      await expect(pageAction(page, 'Reference bank: Official')).toBeVisible({
+        timeout: 15_000,
+      })
       await expect(
-        page.getByText(
-          `Reference bank · Official · ${localStamp(official.built_at)} · 80 models`,
-          { exact: true }
-        )
+        page.getByText('Fingerprint reference bank updated', { exact: true })
       ).toBeVisible()
-      await expect(pageAction(page, 'Use built-in bank')).toBeVisible()
+
+      await pageAction(page, 'Reference bank: Official').click()
+      const officialPopover = page.getByRole('dialog')
+      await expect(
+        officialPopover.locator('dt').filter({ hasText: 'Reference bank' })
+      ).toBeVisible()
+      await expect(
+        officialPopover.getByText('Official', { exact: true })
+      ).toBeVisible()
+      await expect(
+        officialPopover.getByText(localStamp(official.built_at), {
+          exact: true,
+        })
+      ).toBeVisible()
+      await expect(
+        officialPopover.getByText('80', { exact: true })
+      ).toBeVisible()
+      await expect(
+        officialPopover.getByRole('button', { name: 'Use built-in bank', exact: true })
+      ).toBeVisible()
+      await page.keyboard.press('Escape')
 
       await page.screenshot({
-        path: testInfo.outputPath(`fingerprint-bank-${viewport.width}.png`),
+        path: screenshotPath(testInfo, `fingerprint-bank-${viewport.width}.png`),
         fullPage: true,
       })
     })
@@ -253,7 +365,11 @@ for (const viewport of [
       await expect(page.getByRole('alertdialog')).toHaveCount(0)
       expect(calls.update).toBe(0)
 
-      await pageAction(page, 'Use built-in bank').click()
+      await pageAction(page, 'Reference bank: Official').click()
+      const popover = page.getByRole('dialog')
+      await popover
+        .getByRole('button', { name: 'Use built-in bank', exact: true })
+        .click()
       const resetDialog = page.getByRole('alertdialog')
       await expect(resetDialog).toBeVisible()
       await resetDialog
@@ -264,7 +380,7 @@ for (const viewport of [
           exact: true,
         })
       ).toBeVisible()
-      await expect(pageAction(page, 'Use built-in bank')).toHaveCount(0)
+      await expect(pageAction(page, 'Reference bank: Built-in')).toBeVisible()
       expect(calls.reset).toBe(1)
     })
   })
@@ -323,7 +439,7 @@ test('an administrator without system_setting write neither sees nor can call th
       viewer.getByRole('heading', { name: 'Channel fingerprint', exact: true })
     ).toBeVisible()
     await expect(pageAction(viewer, 'Update fingerprint bank')).toHaveCount(0)
-    await expect(pageAction(viewer, 'Use built-in bank')).toHaveCount(0)
+    await expect(pageAction(viewer, 'Reference bank: Built-in')).toHaveCount(0)
 
     // Real server authorization: the same account is refused by the endpoint.
     for (const path of [
