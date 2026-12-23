@@ -20,12 +20,7 @@ import type { Row } from '@tanstack/react-table'
 import { Pencil, Power, PowerOff, RotateCcw, Ticket } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+import { RowIconActions } from '@/components/data-table'
 
 import type { PlanRecord } from '../types'
 import { useSubscriptions } from './subscriptions-provider'
@@ -56,81 +51,46 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   return (
-    <div className='-ml-1.5 flex items-center gap-1'>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              disabled={!complianceConfirmed || !isEnabled}
-              aria-label={t('Generate codes')}
-              onClick={() => {
-                setCurrentRow(row.original)
-                setOpen('generate-codes')
-              }}
-            />
-          }
-        >
-          <Ticket />
-        </TooltipTrigger>
-        <TooltipContent>{t('Generate codes')}</TooltipContent>
-      </Tooltip>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              disabled={!complianceConfirmed}
-              onClick={handleEdit}
-              aria-label={t('Edit')}
-            />
-          }
-        >
-          <Pencil />
-        </TooltipTrigger>
-        <TooltipContent>{t('Edit')}</TooltipContent>
-      </Tooltip>
-
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              disabled={!complianceConfirmed}
-              onClick={handleResetSubscriptions}
-              aria-label={t('Reset subscription quota')}
-            />
-          }
-        >
-          <RotateCcw />
-        </TooltipTrigger>
-        <TooltipContent>{t('Reset subscription quota')}</TooltipContent>
-      </Tooltip>
-
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              disabled={!complianceConfirmed}
-              onClick={handleToggleStatus}
-              aria-label={toggleLabel}
-              className={
-                isEnabled
-                  ? 'text-destructive hover:text-destructive'
-                  : 'text-success hover:text-success'
-              }
-            />
-          }
-        >
-          {isEnabled ? <PowerOff /> : <Power />}
-        </TooltipTrigger>
-        <TooltipContent>{toggleLabel}</TooltipContent>
-      </Tooltip>
-    </div>
+    <RowIconActions
+      menuLabel={t('Open menu')}
+      actions={[
+        {
+          id: 'generate-codes',
+          label: t('Generate codes'),
+          icon: <Ticket className='size-4' aria-hidden='true' />,
+          disabled: !complianceConfirmed || !isEnabled,
+          onSelect: () => {
+            setCurrentRow(row.original)
+            setOpen('generate-codes')
+          },
+        },
+        {
+          id: 'edit',
+          label: t('Edit'),
+          icon: <Pencil className='size-4' aria-hidden='true' />,
+          disabled: !complianceConfirmed,
+          onSelect: handleEdit,
+        },
+        {
+          id: 'reset-subscriptions',
+          label: t('Reset subscription quota'),
+          icon: <RotateCcw className='size-4' aria-hidden='true' />,
+          disabled: !complianceConfirmed,
+          onSelect: handleResetSubscriptions,
+        },
+        {
+          id: 'toggle-status',
+          label: toggleLabel,
+          icon: isEnabled ? (
+            <PowerOff className='size-4' aria-hidden='true' />
+          ) : (
+            <Power className='size-4' aria-hidden='true' />
+          ),
+          disabled: !complianceConfirmed,
+          destructive: isEnabled,
+          onSelect: handleToggleStatus,
+        },
+      ]}
+    />
   )
 }

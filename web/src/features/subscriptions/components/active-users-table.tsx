@@ -32,6 +32,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   DataTableBulkActions,
   DataTablePage,
+  RowIconActions,
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
@@ -349,18 +350,20 @@ function ActiveUsersHost(props: {
         enableSorting: false,
         enableHiding: false,
         cell: ({ row }) => (
-          <Button
-            variant='outline'
-            size='sm'
-            disabled={cancelling}
-            onClick={() => setCancelTargets([row.original])}
-            aria-label={t('Cancel subscription of {{name}}', {
-              name: row.original.username || `#${row.original.user_id}`,
-            })}
-          >
-            <Ban className='h-4 w-4' aria-hidden='true' />
-            {t('Cancel')}
-          </Button>
+          <RowIconActions
+            menuLabel={t('Open menu')}
+            actions={[
+              {
+                id: 'cancel',
+                label: t('Cancel subscription of {{name}}', {
+                  name: row.original.username || `#${row.original.user_id}`,
+                }),
+                icon: <Ban className='size-4' aria-hidden='true' />,
+                disabled: cancelling,
+                onSelect: () => setCancelTargets([row.original]),
+              },
+            ]}
+          />
         ),
       },
     ],
