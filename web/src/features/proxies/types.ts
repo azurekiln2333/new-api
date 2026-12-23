@@ -149,12 +149,38 @@ export interface MihomoSettings {
   listen_host: string
   port_base: number
 }
+export interface ClusterLocalMihomoReason {
+  code: string
+  detail?: string
+  node?: string
+  port?: number
+  exit?: string
+}
 export interface ClusterNode {
   name: string
   domain: string
   online: boolean
-  status: 'disabled' | 'pending' | 'ready' | 'failed' | 'unavailable'
+  status:
+    | 'disabled'
+    | 'pending'
+    | 'ready'
+    | 'failed'
+    | 'unavailable'
+    | 'unresponsive'
+  phase?: string
   applied: number
+  reason?: ClusterLocalMihomoReason
+}
+/** Overall row at the top of the subscription nodes tab. */
+export interface ClusterEngineSummary {
+  enabled: boolean
+  ready: number
+  total: number
+  pending: boolean
+  failed: number
+  failure?: ClusterLocalMihomoReason
+  /** True while the deployment request for the switch is in flight. */
+  deploying: boolean
 }
 export interface ProxyCluster {
   local_enabled: boolean

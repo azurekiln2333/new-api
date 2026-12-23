@@ -19,6 +19,7 @@ import { ProxyCheckDialog } from './components/proxy-check-dialog'
 import { ProxyDetailsDialog } from './components/proxy-details-dialog'
 import { ProxyImportDialog } from './components/proxy-import-dialog'
 import { ProxyMutateDrawer } from './components/proxy-mutate-drawer'
+import { ProxyClusterEngineRow } from './components/proxy-cluster-engine-row'
 import { ProxySubscriptions } from './components/proxy-subscriptions'
 import { ProxyTable } from './components/proxy-table'
 import { ProxySessionProvider } from './hooks/proxy-session-provider'
@@ -147,8 +148,9 @@ function ProxyManagementBody() {
               </TabsContent>
               <TabsContent
                 value='subscriptions'
-                className='min-h-0 overflow-y-auto'
+                className='flex min-h-0 flex-col gap-3 overflow-y-auto'
               >
+                <ProxyClusterEngineRow onOpen={() => setMihomoOpen(true)} />
                 <ProxySubscriptions />
               </TabsContent>
               <TabsContent

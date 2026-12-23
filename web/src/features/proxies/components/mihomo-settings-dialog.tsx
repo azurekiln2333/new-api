@@ -1,45 +1,34 @@
-import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
-import { PasswordInput } from '@/components/password-input'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { markServerErrorHandled } from '@/lib/handle-server-error'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import {
-  deployMihomo,
-  getMihomoSettings,
-  getProxyCluster,
-  saveMihomoSettings,
-  synchronizeMihomo,
-} from '../api'
+import { deployMihomo, getMihomoSettings, getProxyCluster } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
-import { clusterNodeStatusLabel, engineHostLabel } from '../lib/proxy-display'
-import type { MihomoSettings, ProxyCluster } from '../types'
+import { clusterEngineSummary } from '../lib/mihomo-engine-status'
+import type { ProxyCluster } from '../types'
+import {
+  ClusterEnginePanel,
+  MihomoExternalSettingsActions,
+  MihomoExternalSettingsFields,
+} from './mihomo-engine-parts'
+import { useMihomoExternalSettings } from './mihomo-external-settings'
 
-function clusterStatusVariant(
-  status: ProxyCluster['nodes'][number]['status']
-): 'default' | 'secondary' | 'destructive' | 'outline' {
-  switch (status) {
-    case 'ready':
-      return 'default'
-    case 'failed':
-      return 'destructive'
-    case 'disabled':
-      return 'outline'
-    default:
-      return 'secondary'
-  }
-}
+/** Poll interval used while a deployment is still settling. */
+const CLUSTER_POLL_INTERVAL_MS = 2000
 
+/**
+ * Engine settings dialog with two tabs:
+ * - 集群引擎 (default): one-click managed cluster deployment with per-instance
+ *   progress, failure reasons and retry.
+ * - 外部引擎: external controller form; its actions sit in the dialog footer.
+ */
 export function MihomoSettingsDialog(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -49,7 +38,11 @@ export function MihomoSettingsDialog(props: {
 }) {
   const { t } = useTranslation()
   const session = useProxySession()
+  const queryClient = useQueryClient()
+  const [tab, setTab] = useState<'cluster' | 'external'>('cluster')
   const [busy, setBusy] = useState(false)
+  const [action, setAction] = useState<'enable' | 'disable' | 'none'>('none')
+  const [deployError, setDeployError] = useState('')
   const settings = useQuery({
     queryKey: [...session.queryKey, 'mihomo-settings'],
     queryFn: async ({ signal }) => {
@@ -64,55 +57,8 @@ export function MihomoSettingsDialog(props: {
         request.finish()
       }
     },
+    enabled: props.open,
   })
-  return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(open) => {
-        if (!busy) props.onOpenChange(open)
-      }}
-      title={t('Proxy engine settings')}
-      description={t(
-        'Leave empty to manage ordinary proxies and cluster egress without an external engine.'
-      )}
-      contentClassName='sm:max-w-lg'
-    >
-      {settings.isPending && <LoadingState />}
-      {settings.isError && (
-        <ErrorState
-          title={t('Failed to load engine settings')}
-          onRetry={() => void settings.refetch()}
-        />
-      )}
-      {settings.data && (
-        <>
-          <MihomoSettingsForm
-            settings={settings.data}
-            busy={busy}
-            onBusyChange={setBusy}
-            onSaved={props.onSaved}
-            onCancel={() => props.onOpenChange(false)}
-          />
-          <ClusterEnginePanel
-            busy={busy}
-            onBusyChange={setBusy}
-            onDeployed={props.onChanged}
-          />
-        </>
-      )}
-    </Dialog>
-  )
-}
-
-/** One-click managed engine deployment and per-instance state. */
-function ClusterEnginePanel(props: {
-  busy: boolean
-  onBusyChange: (busy: boolean) => void
-  onDeployed?: () => void
-}) {
-  const { t } = useTranslation()
-  const session = useProxySession()
-  const [error, setError] = useState('')
   const cluster = useQuery({
     queryKey: [...session.queryKey, 'proxy-cluster'],
     queryFn: async ({ signal }) => {
@@ -127,314 +73,170 @@ function ClusterEnginePanel(props: {
         request.finish()
       }
     },
+    enabled: props.open,
+    refetchInterval: (query) => {
+      if (!props.open) return false
+      return clusterEngineSummary(query.state.data, false).pending
+        ? CLUSTER_POLL_INTERVAL_MS
+        : false
+    },
   })
-  const deploy = async (enabled: boolean) => {
-    if (props.busy) return
-    props.onBusyChange(true)
-    setError('')
+  const deploying = busy && action !== 'none'
+  const summary = clusterEngineSummary(cluster.data, deploying)
+  const enabled = cluster.data?.local_enabled ?? false
+  const refreshCluster = async () => {
+    await queryClient.invalidateQueries({
+      queryKey: [...session.queryKey, 'proxy-cluster'],
+    })
+  }
+  // While the switch request is in flight the dialog keeps it in view and the
+  // per-instance state is refreshed until every instance settles.
+  useEffect(() => {
+    if (!props.open || !deploying) return
+    const timer = window.setInterval(() => {
+      void queryClient.invalidateQueries({
+        queryKey: [...session.queryKey, 'proxy-cluster'],
+      })
+    }, CLUSTER_POLL_INTERVAL_MS)
+    return () => window.clearInterval(timer)
+  }, [props.open, deploying, queryClient, session])
+
+  const deploy = async (next: boolean) => {
+    if (busy) return
+    setBusy(true)
+    setAction(next ? 'enable' : 'disable')
+    setDeployError('')
     try {
       const authorized = await session.authorize('mihomo_deploy', [])
       if (!authorized) return
       try {
         if (!session.isCurrent()) return
-        await deployMihomo(enabled, authorized.proof, authorized.request.signal)
+        await deployMihomo(next, authorized.proof, authorized.request.signal)
         if (!session.isCurrent()) return
-        // Keep the dialog open so every instance's applied state stays in view.
-        await cluster.refetch()
-        if (session.isCurrent()) props.onDeployed?.()
+        await refreshCluster()
+        props.onChanged?.()
       } finally {
         authorized.request.finish()
       }
     } catch (failure) {
       if (session.isCurrent()) {
         markServerErrorHandled(failure)
-        setError(
+        setDeployError(
           getServerErrorMessage(failure, t('Failed to deploy the engine'))
         )
       }
     } finally {
-      if (session.isCurrent()) props.onBusyChange(false)
-    }
-  }
-  const data = cluster.data
-  const enabled = data?.local_enabled ?? false
-  return (
-    <section className='space-y-3 border-t pt-4'>
-      <div className='flex flex-wrap items-center justify-between gap-2'>
-        <div className='min-w-0'>
-          <p className='text-sm font-medium'>{t('Cluster engine')}</p>
-          <p className='text-muted-foreground text-xs'>
-            {t('Deploy the managed engine to every instance.')}
-          </p>
-        </div>
-        <Button
-          type='button'
-          variant={enabled ? 'outline' : 'default'}
-          disabled={props.busy || cluster.isPending}
-          onClick={() => void deploy(!enabled)}
-        >
-          {t(enabled ? 'Disable cluster engine' : 'Enable cluster engine')}
-        </Button>
-      </div>
-      <p className='text-muted-foreground text-xs'>
-        {enabled
-          ? t('Run the managed engine on this instance')
-          : t('Engine is not deployed on the cluster')}
-      </p>
-      {cluster.isPending && <LoadingState />}
-      {cluster.isError && (
-        <ErrorState
-          title={t('Failed to load cluster')}
-          onRetry={() => void cluster.refetch()}
-        />
-      )}
-      {data && data.nodes.length === 0 && (
-        <p className='text-muted-foreground text-xs'>
-          {t('No instances reported yet.')}
-        </p>
-      )}
-      {data && data.nodes.length > 0 && (
-        <div className='overflow-x-auto'>
-          <table className='w-full min-w-[420px] text-left text-xs'>
-            <thead className='text-muted-foreground'>
-              <tr>
-                <th className='p-2 font-medium'>{t('Name')}</th>
-                <th className='p-2 font-medium'>{t('Domain')}</th>
-                <th className='p-2 font-medium'>{t('Status')}</th>
-                <th className='p-2 font-medium'>{t('Applied')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.nodes.map((node) => (
-                <tr key={node.name} className='border-t' data-node={node.name}>
-                  <td className='p-2 break-all'>{node.name}</td>
-                  <td className='p-2 font-mono break-all'>
-                    {node.domain || '-'}
-                  </td>
-                  <td className='p-2'>
-                    <Badge variant={clusterStatusVariant(node.status)}>
-                      {t(clusterNodeStatusLabel(node.status))}
-                    </Badge>
-                  </td>
-                  <td className='p-2'>{node.applied}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {error && (
-        <p role='alert' className='text-destructive text-sm'>
-          {error}
-        </p>
-      )}
-    </section>
-  )
-}
-
-function MihomoSettingsForm(props: {
-  settings: MihomoSettings
-  busy: boolean
-  onBusyChange: (busy: boolean) => void
-  onSaved: () => void
-  onCancel: () => void
-}) {
-  const { t } = useTranslation()
-  const session = useProxySession()
-  const [controllerURL, setControllerURL] = useState(
-    props.settings.controller_url
-  )
-  const [secret, setSecret] = useState('')
-  const storedHostLabel = engineHostLabel(props.settings.listen_host)
-  const [listenHost, setListenHost] = useState(storedHostLabel)
-  const [portBase, setPortBase] = useState(String(props.settings.port_base))
-  const [clearSecret, setClearSecret] = useState(false)
-  const busy = props.busy
-  const [error, setError] = useState('')
-  const [syncApplied, setSyncApplied] = useState<number | null>(null)
-  // Unchanged fields (including the neutral default host) keep save disabled.
-  const changed =
-    controllerURL !== props.settings.controller_url ||
-    listenHost.trim() !== storedHostLabel.trim() ||
-    Number(portBase) !== props.settings.port_base ||
-    !!secret ||
-    clearSecret
-
-  const perform = async (sync: boolean) => {
-    if (busy) return
-    const port = Number(portBase)
-    if (
-      !sync &&
-      (!listenHost.trim() ||
-        !Number.isInteger(port) ||
-        port < 1024 ||
-        port > 65535)
-    ) {
-      setError(t('Invalid proxy data'))
-      return
-    }
-    props.onBusyChange(true)
-    setError('')
-    try {
-      const request = session.beginRequest()
-      try {
-        if (!session.isCurrent()) return
-        if (sync) {
-          const result = await synchronizeMihomo(request.signal)
-          if (session.isCurrent()) setSyncApplied(result.applied)
-          return
-        }
-        const authorized = await session.authorize('mihomo_settings', [])
-        if (!authorized) return
-        try {
-          await saveMihomoSettings(
-            {
-              controller_url: controllerURL.trim(),
-              listen_host: listenHost.trim(),
-              port_base: port,
-              ...(secret ? { secret } : {}),
-              ...(clearSecret ? { clear_secret: true } : {}),
-            },
-            authorized.proof,
-            authorized.request.signal
-          )
-          if (session.isCurrent()) {
-            setSecret('')
-            props.onSaved()
-          }
-        } finally {
-          authorized.request.finish()
-        }
-      } finally {
-        request.finish()
-      }
-    } catch (failure) {
       if (session.isCurrent()) {
-        markServerErrorHandled(failure)
-        setError(
-          getServerErrorMessage(
-            failure,
-            t(
-              sync
-                ? 'Failed to synchronize nodes'
-                : 'Failed to save engine settings'
-            )
-          )
-        )
+        setBusy(false)
+        setAction('none')
       }
-    } finally {
-      if (session.isCurrent()) props.onBusyChange(false)
     }
   }
+
+  const external = useMihomoExternalSettings(
+    settings.data,
+    busy,
+    setBusy,
+    props.onSaved
+  )
+
+  const footer =
+    tab === 'external' && settings.data ? (
+      <MihomoExternalSettingsActions
+        settings={settings.data}
+        busy={busy}
+        syncEnabled={
+          external.changed &&
+          !external.secret &&
+          !!settings.data.controller_url
+        }
+        onSave={() => void external.perform(false)}
+        onSync={() => void external.perform(true)}
+        onCancel={() => props.onOpenChange(false)}
+      />
+    ) : undefined
+
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault()
-        void perform(false)
-      }}
-      className='space-y-4'
+    <Dialog
+      open={props.open}
+      onOpenChange={(open) => props.onOpenChange(open)}
+      title={t('Proxy engine settings')}
+      description={t(
+        'Leave empty to manage ordinary proxies and cluster egress without an external engine.'
+      )}
+      contentClassName='sm:max-w-2xl'
+      footer={footer}
     >
-      <fieldset disabled={busy} className='space-y-4'>
-        <div className='space-y-2'>
-          <Label htmlFor='mihomo-controller'>{t('Controller URL')}</Label>
-          <Input
-            id='mihomo-controller'
-            type='url'
-            value={controllerURL}
-            onChange={(event) => setControllerURL(event.target.value)}
-            placeholder='http://127.0.0.1:9090'
-            maxLength={2048}
+      <Tabs
+        value={tab}
+        onValueChange={(value) => {
+          if (value === 'cluster' || value === 'external') setTab(value)
+        }}
+      >
+        <TabsList aria-label={t('Proxy engine settings')}>
+          <TabsTrigger value='cluster'>{t('Cluster engine')}</TabsTrigger>
+          <TabsTrigger value='external'>{t('External engine')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value='cluster' className='space-y-3 pt-3'>
+          <ClusterEnginePanel
+            busy={busy}
+            busyAction={action}
+            onDeploy={(next) => void deploy(next)}
+            cluster={cluster.data}
+            summary={summary}
+            isPending={cluster.isPending}
+            isError={cluster.isError}
+            onRetryLoad={() => void cluster.refetch()}
+            active={props.open}
+            onRefreshed={() => void refreshCluster()}
           />
-        </div>
-        <div className='space-y-2'>
-          <Label htmlFor='mihomo-secret'>{t('Controller secret')}</Label>
-          <PasswordInput
-            id='mihomo-secret'
-            value={secret}
-            onChange={(event) => setSecret(event.target.value)}
-            disabled={clearSecret}
-            autoComplete='new-password'
-            placeholder={
-              props.settings.secret_configured ? t('Configured') : ''
-            }
-            maxLength={8192}
-          />
-        </div>
-        <div className='grid gap-3 sm:grid-cols-2'>
-          <div className='space-y-2'>
-            <Label htmlFor='mihomo-host'>{t('Listener host')}</Label>
-            <Input
-              id='mihomo-host'
-              value={listenHost}
-              onChange={(event) => setListenHost(event.target.value)}
-              placeholder='127.0.0.1'
-              required
-              maxLength={255}
+          {deployError && (
+            <p role='alert' className='text-destructive text-sm'>
+              {deployError}
+            </p>
+          )}
+          {enabled && (
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Enabling the cluster engine overrides the saved external controller address. Disabling restores it.'
+              )}
+            </p>
+          )}
+        </TabsContent>
+        <TabsContent value='external' className='space-y-3 pt-3'>
+          {settings.isPending && <LoadingState />}
+          {settings.isError && (
+            <ErrorState
+              title={t('Failed to load engine settings')}
+              onRetry={() => void settings.refetch()}
             />
-          </div>
-          <div className='space-y-2'>
-            <Label htmlFor='mihomo-port'>{t('Listener port base')}</Label>
-            <Input
-              id='mihomo-port'
-              type='number'
-              min={1024}
-              max={65535}
-              step={1}
-              value={portBase}
-              onChange={(event) => setPortBase(event.target.value)}
-              required
+          )}
+          {settings.data && (
+            <MihomoExternalSettingsFields
+              settings={settings.data}
+              busy={busy}
+              onBusyChange={setBusy}
+              onSaved={props.onSaved}
+              secret={external.secret}
+              onSecretChange={external.setSecret}
+              clearSecret={external.clearSecret}
+              onClearSecretChange={external.setClearSecret}
+              controllerURL={external.controllerURL}
+              onControllerURLChange={external.setControllerURL}
+              listenHost={external.listenHost}
+              onListenHostChange={external.setListenHost}
+              portBase={external.portBase}
+              onPortBaseChange={external.setPortBase}
+              error={external.error}
+              syncApplied={external.syncApplied}
+              onSync={() => void external.perform(true)}
             />
-          </div>
-        </div>
-        {props.settings.secret_configured && (
-          <div className='flex items-center gap-2'>
-            <Checkbox
-              id='mihomo-clear-secret'
-              checked={clearSecret}
-              onCheckedChange={(value) => setClearSecret(value === true)}
-            />
-            <Label htmlFor='mihomo-clear-secret'>
-              {t('Clear saved controller secret')}
-            </Label>
-          </div>
-        )}
-      </fieldset>
-      <p className='text-muted-foreground text-xs'>
-        {t(
-          'The controller secret is write-only. Leave it blank to keep the saved secret.'
-        )}
-      </p>
-      {error && (
-        <p role='alert' className='text-destructive text-sm'>
-          {error}
-        </p>
-      )}
-      {syncApplied !== null && (
-        <p role='status' className='text-sm'>
-          {t('Synchronized {{count}} nodes', { count: syncApplied })}
-        </p>
-      )}
-      <div className='flex flex-wrap justify-end gap-2'>
-        <Button
-          type='button'
-          variant='outline'
-          disabled={busy || changed || !props.settings.controller_url}
-          onClick={() => void perform(true)}
-        >
-          {t('Sync nodes')}
-        </Button>
-        <Button
-          type='button'
-          variant='outline'
-          disabled={busy}
-          onClick={props.onCancel}
-        >
-          {t('Cancel')}
-        </Button>
-        <Button type='submit' disabled={busy}>
-          {t(busy ? 'Saving...' : 'Save settings')}
-        </Button>
-      </div>
-    </form>
+          )}
+        </TabsContent>
+      </Tabs>
+    </Dialog>
   )
 }
+
+/** Kept for callers that only need the cluster data type. */
+export type { ProxyCluster }
