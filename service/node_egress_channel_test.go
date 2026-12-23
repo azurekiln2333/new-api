@@ -249,7 +249,7 @@ func setupChannelEgressTwoInstances(t *testing.T, settingsMutate func(*dto.Chann
 	require.NotNil(t, snapshot)
 	fixture.decision, err = resolveNodeEgressPolicyForSnapshot(snapshot, fixture.channel.Id, settings, common.GetTimestamp(), false)
 	require.NoError(t, err)
-	targets := nodeEgressRelayTargets(fixture.decision, "node-a", common.GetTimestamp())
+	targets, _ := nodeEgressRelayTargetsForPurposeWithSupport(fixture.decision, "node-a", common.GetTimestamp(), ChannelEgressRelayRequest)
 	require.Len(t, targets, 1)
 	fixture.target = targets[0]
 	return fixture
@@ -309,7 +309,7 @@ func (fixture *channelEgressTwoInstances) rebaseChannel(t *testing.T, baseURL st
 	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, fixture.channel.Id, settings, common.GetTimestamp(), false)
 	require.NoError(t, err)
 	fixture.decision = decision
-	targets := nodeEgressRelayTargets(decision, "node-a", common.GetTimestamp())
+	targets, _ := nodeEgressRelayTargetsForPurposeWithSupport(decision, "node-a", common.GetTimestamp(), ChannelEgressRelayRequest)
 	require.Len(t, targets, 1)
 	fixture.target = targets[0]
 }
@@ -328,7 +328,7 @@ func (fixture *channelEgressTwoInstances) retypeChannel(t *testing.T, channelTyp
 	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, fixture.channel.Id, fixture.settings, common.GetTimestamp(), false)
 	require.NoError(t, err)
 	fixture.decision = decision
-	targets := nodeEgressRelayTargets(decision, "node-a", common.GetTimestamp())
+	targets, _ := nodeEgressRelayTargetsForPurposeWithSupport(decision, "node-a", common.GetTimestamp(), ChannelEgressRelayRequest)
 	require.Len(t, targets, 1)
 	fixture.target = targets[0]
 }
@@ -741,9 +741,10 @@ func TestChannelEgressRefusesOlderTargetNode(t *testing.T) {
 	}
 }
 
-// channelEgressBridgeServer serves node-b's WebSocket bridge on a plain local
-// listener. The bridge dialer is redirected here, and the receiving node's
-// upstream dial is pinned to a local echo server.
+// channelEgressBridgeServer pins the bound node's upstream WebSocket dial to
+// a local echo server and exposes the close hook for upstream-first tests.
+// The bridge itself is reached through the real domain tunnel and
+// NodeEgressHTTPHandler, never a substituted dial.
 func channelEgressBridgeServer(t *testing.T, fixture *channelEgressTwoInstances) string {
 	t.Helper()
 	upstreamConns := sync.Map{}
@@ -754,6 +755,7 @@ func channelEgressBridgeServer(t *testing.T, fixture *channelEgressTwoInstances)
 		}
 		defer conn.Close()
 		upstreamConns.Store(conn, conn)
+		defer upstreamConns.Delete(conn)
 		for {
 			messageType, payload, err := conn.ReadMessage()
 			if err != nil {
@@ -765,20 +767,6 @@ func channelEgressBridgeServer(t *testing.T, fixture *channelEgressTwoInstances)
 		}
 	}))
 	t.Cleanup(upstream.Close)
-
-	server := httptest.NewServer(nodeEgressWSHandlerForIdentity(fixture.target.origin, "node-b", common.StartTime+1, true))
-	t.Cleanup(server.Close)
-
-	previousBridge := dialNodeEgressBridgeURL
-	dialNodeEgressBridgeURL = func(dialer websocket.Dialer, _ string, control []byte) (*websocket.Conn, error) {
-		conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+NodeEgressWSInternalPath,
-			http.Header{nodeEgressWSControlHeader: []string{base64.RawURLEncoding.EncodeToString(control)}})
-		if response != nil && response.Body != nil {
-			_ = response.Body.Close()
-		}
-		return conn, err
-	}
-	previousUpstream := nodeEgressUpstreamWSDial
 	previousClose := nodeEgressUpstreamWSCloseAll
 	nodeEgressUpstreamWSCloseAll = func() {
 		upstreamConns.Range(func(_, value any) bool {
@@ -788,23 +776,20 @@ func channelEgressBridgeServer(t *testing.T, fixture *channelEgressTwoInstances)
 			return true
 		})
 	}
-	nodeEgressUpstreamWSDial = func(dialer websocket.Dialer, _ string, header http.Header) (*websocket.Conn, error) {
-		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(upstream.URL, "http"), header)
-		if err != nil {
-			return nil, err
+	previousUpstream := nodeEgressUpstreamWSDial
+	nodeEgressUpstreamWSDial = func(_ websocket.Dialer, _ string, header http.Header) (*websocket.Conn, error) {
+		dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: nodeEgressWSHandshake}
+		conn, resp, err := dialer.Dial("ws"+strings.TrimPrefix(upstream.URL, "http"), header)
+		if resp != nil {
+			_ = resp.Body.Close()
 		}
-		return conn, nil
+		return conn, err
 	}
 	t.Cleanup(func() {
-		dialNodeEgressBridgeURL = previousBridge
-		nodeEgressUpstreamWSDial = previousUpstream
 		nodeEgressUpstreamWSCloseAll = previousClose
+		nodeEgressUpstreamWSDial = previousUpstream
 	})
-
-	// A local test server substitutes for node-b's outer HTTPS domain listener:
-	// it pins the origin to the receiver's own domain and forwards the signed
-	// WebSocket bridge to the real handler.
-	return server.URL
+	return fixture.target.origin
 }
 
 // TestChannelEgressWebSocketBidirectional proves a channel-bound WebSocket is
@@ -817,7 +802,9 @@ func TestChannelEgressWebSocketBidirectional(t *testing.T) {
 		ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: ChannelEgressWebSocket,
 	}, "wss://api.openai.com/v1/realtime", http.Header{"Authorization": []string{"Bearer sk-test"}})
 	require.NoError(t, err)
+	defer conn.Close()
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("hello-upstream")))
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	_, message, err := conn.ReadMessage()
 	require.NoError(t, err)
 	assert.Equal(t, "hello-upstream", string(message), "the bound node must carry the client frame upstream and back")
@@ -871,8 +858,7 @@ func TestChannelEgressWebSocketClosesWithEitherSide(t *testing.T) {
 // the bridge has no bridge endpoint at all, so there is no older accepted form.
 func TestChannelEgressWebSocketVersionMatrix(t *testing.T) {
 	fixture := setupChannelEgressTwoInstances(t, nil)
-	bridgeURL := channelEgressBridgeServer(t, fixture)
-	bridgeWS := "ws" + strings.TrimPrefix(bridgeURL, "http") + NodeEgressWSInternalPath
+	bridgeWS := "wss://" + strings.TrimPrefix(channelEgressBridgeServer(t, fixture), "https://") + NodeEgressWSInternalPath
 
 	buildControl := func(digestVersion int) []byte {
 		now := common.GetTimestamp()
@@ -887,7 +873,14 @@ func TestChannelEgressWebSocketVersionMatrix(t *testing.T) {
 		return encoded
 	}
 	dial := func(encoded []byte) (*websocket.Conn, error) {
-		conn, response, err := websocket.DefaultDialer.Dial(bridgeWS,
+		client, clientErr := newNodeDomainClient("node-a", fixture.target.origin)
+		if clientErr != nil {
+			return nil, clientErr
+		}
+		transport := client.Transport.(*http.Transport)
+		dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: nodeEgressWSHandshake,
+			NetDialContext: transport.DialTLSContext, TLSClientConfig: nil}
+		conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(bridgeWS, "wss"),
 			http.Header{nodeEgressWSControlHeader: []string{base64.RawURLEncoding.EncodeToString(encoded)}})
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -923,8 +916,7 @@ func TestChannelEgressWebSocketVersionMatrix(t *testing.T) {
 // bridge keeps single-hop, replay and origin protection for WebSockets.
 func TestChannelEgressWebSocketRejectsReplaySecondHopAndUnknownOrigin(t *testing.T) {
 	fixture := setupChannelEgressTwoInstances(t, nil)
-	bridgeURL := channelEgressBridgeServer(t, fixture)
-	bridgeWS := "ws" + strings.TrimPrefix(bridgeURL, "http") + NodeEgressWSInternalPath
+	bridgeWS := "wss://" + strings.TrimPrefix(channelEgressBridgeServer(t, fixture), "https://") + NodeEgressWSInternalPath
 
 	buildControl := func(mutate func(*nodeEgressWSRequest)) []byte {
 		now := common.GetTimestamp()
@@ -942,7 +934,14 @@ func TestChannelEgressWebSocketRejectsReplaySecondHopAndUnknownOrigin(t *testing
 		return encoded
 	}
 	dial := func(encoded []byte) error {
-		conn, response, err := websocket.DefaultDialer.Dial(bridgeWS,
+		client, clientErr := newNodeDomainClient("node-a", fixture.target.origin)
+		if clientErr != nil {
+			return clientErr
+		}
+		transport := client.Transport.(*http.Transport)
+		dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: nodeEgressWSHandshake,
+			NetDialContext: transport.DialTLSContext, TLSClientConfig: nil}
+		conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(bridgeWS, "wss"),
 			http.Header{nodeEgressWSControlHeader: []string{base64.RawURLEncoding.EncodeToString(encoded)}})
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
@@ -1019,6 +1018,63 @@ func TestChannelEgressSameHostPathsOutsideBase(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.allowed, ChannelEgressAllowedDestination(decision, tc.purpose, tc.method, tc.raw, ""))
+		})
+	}
+}
+
+// TestChannelEgressTaskPluginAllowedHosts proves a bound task plugin channel
+// may reach the hosts its plugin declares in allowedHosts. The receiver reads
+// the plugin from its own registry (its own database) and never from the
+// request; undeclared hosts, private addresses, plaintext and non-https forms
+// stay refused.
+func TestChannelEgressTaskPluginAllowedHosts(t *testing.T) {
+	const pluginKey = "egress-allowed-hosts-test"
+	source := `export const meta = {apiVersion: 1, key: "` + pluginKey + `", name: "Egress allowed hosts", version: "1.0.0", author: {name: "Test"},
+  models: ["provider-model"], allowedHosts: ["vidgen.example", "cdn.example:8443"],
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/v1/chat/completions"}]};`
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	require.Equal(t, []string{"vidgen.example", "cdn.example:8443"}, plugin.Meta.AllowedHosts)
+
+	baseURL := "https://api.openai.com"
+	makeDecision := func(taskPluginKey string) *nodeEgressDecision {
+		settings := dto.ChannelSettings{BaseURLs: []string{baseURL}, TaskPluginKey: taskPluginKey}
+		encoded, marshalErr := common.Marshal(settings)
+		require.NoError(t, marshalErr)
+		text := string(encoded)
+		return &nodeEgressDecision{
+			channel:  &model.Channel{Id: 7001, Type: constant.ChannelTypeTaskPlugin, BaseURL: &baseURL, Setting: &text},
+			settings: settings,
+		}
+	}
+	decision := makeDecision(pluginKey)
+	otherPlugin := makeDecision("not-the-declared-plugin")
+	plainChannel := makeDecision("")
+
+	for _, tc := range []struct {
+		name     string
+		decision *nodeEgressDecision
+		method   string
+		raw      string
+		allowed  bool
+	}{
+		{name: "declared allowed host", decision: decision, method: http.MethodGet, raw: "https://vidgen.example/v1/status", allowed: true},
+		{name: "declared allowed host with port", decision: decision, method: http.MethodPost, raw: "https://cdn.example:8443/upload", allowed: true},
+		{name: "channel base host", decision: decision, method: http.MethodPost, raw: "https://api.openai.com/v1/chat/completions", allowed: true},
+		{name: "undeclared host", decision: decision, method: http.MethodGet, raw: "https://attacker.example/v1/status"},
+		{name: "declared host on another port", decision: decision, method: http.MethodGet, raw: "https://cdn.example:9443/upload"},
+		{name: "declared host plaintext", decision: decision, method: http.MethodGet, raw: "http://vidgen.example/v1/status"},
+		{name: "declared host ws scheme", decision: decision, method: http.MethodGet, raw: "wss://vidgen.example/v1/status"},
+		{name: "private address never allowed", decision: decision, method: http.MethodGet, raw: "https://10.0.0.5/v1/status"},
+		{name: "loopback never allowed", decision: decision, method: http.MethodGet, raw: "https://127.0.0.1/v1/status"},
+		{name: "metadata address never allowed", decision: decision, method: http.MethodGet, raw: "https://169.254.169.254/latest/meta-data"},
+		{name: "localhost never allowed", decision: decision, method: http.MethodGet, raw: "https://localhost/v1/status"},
+		{name: "host belongs to another plugin only", decision: otherPlugin, method: http.MethodGet, raw: "https://vidgen.example/v1/status"},
+		{name: "no plugin binding", decision: plainChannel, method: http.MethodGet, raw: "https://vidgen.example/v1/status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.allowed, ChannelEgressAllowedDestination(tc.decision, ChannelEgressRelayRequest, tc.method, tc.raw, ""))
 		})
 	}
 }

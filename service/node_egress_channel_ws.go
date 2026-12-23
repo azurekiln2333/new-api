@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -24,11 +25,10 @@ import (
 const (
 	// NodeEgressWSInternalPath is the dedicated internal endpoint that carries a
 	// channel-bound upstream WebSocket through a bound egress node.
-	NodeEgressWSInternalPath    = "/api/internal/node-egress-ws"
-	nodeEgressWSControlHeader   = "X-New-Api-Node-Egress-Ws"
-	nodeEgressWSSubprotocol     = "new-api.node-egress.ws.v1"
-	nodeEgressWSHandshake       = 20 * time.Second
-	nodeEgressWSUpgradeDeadline = 5 * time.Second
+	NodeEgressWSInternalPath  = "/api/internal/node-egress-ws"
+	nodeEgressWSControlHeader = "X-New-Api-Node-Egress-Ws"
+	nodeEgressWSSubprotocol   = "new-api.node-egress.ws.v1"
+	nodeEgressWSHandshake     = 20 * time.Second
 )
 
 // nodeEgressWSRequest is the signed control of one bridged WebSocket. It names
@@ -76,21 +76,6 @@ type nodeEgressRelayTarget struct {
 	domainMode bool
 }
 
-// nodeEgressRelayTargets lists the nodes a decision allows, other than the
-// source itself, whose published application state matches this snapshot and
-// whose last probe succeeded.
-func nodeEgressRelayTargets(decision *nodeEgressDecision, sourceName string, now int64) []nodeEgressRelayTarget {
-	return nodeEgressRelayTargetsForPurpose(decision, sourceName, now, ChannelEgressRelayRequest)
-}
-
-// nodeEgressRelayTargetsForPurpose filters candidates by what each target
-// advertises. A relay request stays on the old format; other purposes are only
-// sent to a target that can decode the purpose field.
-func nodeEgressRelayTargetsForPurpose(decision *nodeEgressDecision, sourceName string, now int64, purpose ChannelEgressPurpose) []nodeEgressRelayTarget {
-	targets, _ := nodeEgressRelayTargetsForPurposeWithSupport(decision, sourceName, now, purpose)
-	return targets
-}
-
 // DialChannelEgressWebSocket returns a channel-bound upstream WebSocket. A
 // channel policy that allows the local node dials directly; otherwise a bound
 // node is opened and bridged. A policy that cannot be honored returns an error
@@ -111,9 +96,12 @@ func DialChannelEgressWebSocket(request ChannelEgressRequest, targetURL string, 
 	if err != nil {
 		return nil, channelEgressReasonError(channelEgressReasonRefused)
 	}
-	targets := nodeEgressRelayTargetsForPurpose(decision, common.GetNodeIdentity().Name, now, request.Purpose)
+	targets, unsupported := nodeEgressRelayTargetsForPurposeWithSupport(decision, common.GetNodeIdentity().Name, now, request.Purpose)
 	if len(targets) == 0 {
-		return nil, channelEgressTooOldError()
+		if unsupported {
+			return nil, channelEgressTooOldError()
+		}
+		return nil, channelEgressReasonError(channelEgressReasonNodeOffline)
 	}
 	var lastErr error
 	for range min(2, len(targets)) {
@@ -192,10 +180,18 @@ func dialNodeEgressBridge(target nodeEgressRelayTarget, control nodeEgressWSRequ
 	if err != nil {
 		return nil, channelEgressReasonError(channelEgressReasonUnreachable)
 	}
-	if transport, ok := client.Transport.(*http.Transport); ok {
-		dialer.NetDialContext = transport.DialContext
-		dialer.TLSClientConfig = transport.TLSClientConfig
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		return nil, channelEgressReasonError(channelEgressReasonUnreachable)
 	}
+	if target.domainMode && transport.DialTLSContext != nil {
+		// The domain tunnel's DialTLSContext performs outer TLS plus inner mTLS;
+		// carry the WebSocket handshake inside that verified connection so the
+		// receiving http.Server can hijack it like a normal upgrade.
+		return dialNodeEgressBridgeOverTunnel(dialer, transport.DialTLSContext, target.origin+NodeEgressWSInternalPath, encoded)
+	}
+	dialer.NetDialContext = transport.DialContext
+	dialer.TLSClientConfig = transport.TLSClientConfig
 	conn, err := dialNodeEgressBridgeURL(dialer, target.origin+NodeEgressWSInternalPath, encoded)
 	if err != nil {
 		return nil, channelEgressReasonError(channelEgressReasonUnreachable)
@@ -206,8 +202,43 @@ func dialNodeEgressBridge(target nodeEgressRelayTarget, control nodeEgressWSRequ
 // dialNodeEgressBridgeURL is the single WebSocket dial of the bridge; tests
 // replace it only to trust a loopback test certificate.
 var dialNodeEgressBridgeURL = func(dialer websocket.Dialer, rawURL string, control []byte) (*websocket.Conn, error) {
-	wsURL := "wss://" + strings.TrimPrefix(strings.TrimPrefix(rawURL, "https://"), "http://")
-	conn, response, err := dialer.Dial(wsURL, http.Header{nodeEgressWSControlHeader: []string{base64.RawURLEncoding.EncodeToString(control)}})
+	return dialNodeEgressBridgeDial(dialer, rawURL, control)
+}
+
+// dialNodeEgressBridgeDial performs the WebSocket handshake with an already
+// configured dialer.
+var dialNodeEgressBridgeDial = func(dialer websocket.Dialer, rawURL string, control []byte) (*websocket.Conn, error) {
+	wsURL := rawURL
+	if strings.HasPrefix(rawURL, "https://") || strings.HasPrefix(rawURL, "http://") {
+		wsURL = "wss://" + strings.TrimPrefix(strings.TrimPrefix(rawURL, "https://"), "http://")
+	}
+	header := http.Header{nodeEgressWSControlHeader: []string{base64.RawURLEncoding.EncodeToString(control)}}
+	conn, response, err := dialer.Dial(wsURL, header)
+	if response != nil && response.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1024))
+		_ = response.Body.Close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+// dialNodeEgressBridgeOverTunnel performs one WebSocket handshake inside the
+// already verified domain-tunnel connection (outer TLS plus inner mTLS).
+var dialNodeEgressBridgeOverTunnel = func(dialer websocket.Dialer, dialTLS func(context.Context, string, string) (net.Conn, error), rawURL string, control []byte) (*websocket.Conn, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	dialer.HandshakeTimeout = time.Duration(nodeEgressWSTunnelHandshake.Load())
+	dialer.Proxy = nil
+	dialer.NetDialContext = dialTLS
+	dialer.NetDialTLSContext = nil
+	dialer.TLSClientConfig = nil
+	conn, response, err := dialer.Dial("ws://"+parsed.Host+parsed.Path, http.Header{
+		nodeEgressWSControlHeader: []string{base64.RawURLEncoding.EncodeToString(control)},
+	})
 	if response != nil && response.Body != nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1024))
 		_ = response.Body.Close()
@@ -231,7 +262,11 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 		Subprotocols: []string{nodeEgressWSSubprotocol},
 		CheckOrigin:  func(*http.Request) bool { return true }}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != NodeEgressWSInternalPath || r.URL.RawQuery != "" || r.URL.ForceQuery || !websocket.IsWebSocketUpgrade(r) {
+		if !websocket.IsWebSocketUpgrade(r) {
+			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path != NodeEgressWSInternalPath || r.URL.RawQuery != "" || r.URL.ForceQuery {
 			http.NotFound(w, r)
 			return
 		}
@@ -277,7 +312,7 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 		}
 		canonical, marshalErr := common.Marshal(control)
 		now := common.GetTimestamp()
-		if marshalErr != nil || !hmac.Equal(canonical, encoded) || !domainMode && !nodeEgressPeerMatches(r, control.Source) ||
+		if marshalErr != nil || !hmac.Equal(canonical, encoded) || !nodeEgressPeerMatches(r, control.Source) ||
 			control.Version != NodeEgressProtocolVersion || control.Action != "relay-ws" || control.Hop != 1 ||
 			control.Purpose != string(ChannelEgressWebSocket) || control.Target != localName || control.Source == "" || control.Source == control.Target ||
 			len(control.Source) > 128 || control.StartedAt != localStart || control.SourceStartedAt <= 0 || len(control.Nonce) < 20 || len(control.Nonce) > 64 ||
@@ -287,13 +322,9 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 			return
 		}
 		snapshot := nodeEgressSnapshotWait(r.Context())
-		if !nodeEgressSnapshotIsCurrent(snapshot) {
-			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		source := nodeEgressInstance(snapshot, control.Source, now)
-		target := nodeEgressInstance(snapshot, control.Target, now)
-		if source == nil || target == nil || source.StartedAt != control.SourceStartedAt || target.StartedAt != localStart {
+		source := nodeEgressActiveInstance(snapshot, control.Source, now)
+		target := nodeEgressActiveInstance(snapshot, control.Target, now)
+		if !nodeEgressSnapshotFresh(snapshot, now) || !nodeEgressSnapshotIsCurrent(snapshot) || source == nil || target == nil || source.StartedAt != control.SourceStartedAt || target.StartedAt != localStart {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -345,6 +376,8 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 			_ = upstream.Close()
 			return
 		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		bridgeNodeEgressWebSockets(client, upstream)
 	})
 }
@@ -353,19 +386,47 @@ func nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName string, localS
 // receiving node is already at its hop, so it dials the upstream exactly once
 // and never consults an egress policy again.
 func dialNodeEgressUpstreamWebSocket(decision *nodeEgressDecision, targetURL string, header http.Header, settings dto.ChannelSettings) (*websocket.Conn, error) {
-	if _, err := url.Parse(targetURL); err != nil {
+	target, err := url.Parse(targetURL)
+	if err != nil || target.Hostname() == "" {
 		return nil, channelEgressReasonError(channelEgressReasonRefused)
 	}
 	dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: nodeEgressWSHandshake, ReadBufferSize: 32 << 10, WriteBufferSize: 32 << 10}
-	if settings.Proxy != "" {
-		proxyURL, _, proxyErr := common.ParseProxyURLRuntime(settings.Proxy)
-		if proxyErr != nil || proxyURL == nil {
+	tlsConfig := nodeEgressUpstreamTLSConfig(target)
+	if settings.TLSInsecureSkipVerify {
+		tlsConfig.InsecureSkipVerify = true
+	}
+	if strings.TrimSpace(settings.Proxy) != "" {
+		proxyURL, _, proxyErr := common.ParseProxyURLRuntime(strings.TrimSpace(settings.Proxy))
+		if proxyErr != nil || proxyURL == nil || !nodeEgressProxyDestinationAllowed(target) {
 			return nil, channelEgressReasonError(channelEgressReasonInvalidPolicy)
 		}
 		dialer.Proxy = http.ProxyURL(proxyURL)
-	}
-	if settings.TLSInsecureSkipVerify {
-		dialer.TLSClientConfig = common.InsecureTLSConfig
+		dialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, network, address)
+		}
+		dialer.TLSClientConfig = tlsConfig
+	} else {
+		// Resolve and validate every candidate IP before dialing, then pin the
+		// socket to the validated address the way the HTTP upstream client does.
+		dialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, splitErr := net.SplitHostPort(address)
+			if splitErr != nil || !strings.EqualFold(host, target.Hostname()) {
+				return nil, ErrNodeEgressUnavailable
+			}
+			addresses, lookupErr := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if lookupErr != nil || len(addresses) == 0 {
+				return nil, ErrNodeEgressUnavailable
+			}
+			protection := common.SSRFProtection{}
+			for _, entry := range addresses {
+				ip := entry.IP
+				if protection.ValidateResolvedIP(host, ip) != nil || ip.To4() == nil && strings.HasPrefix(ip.String(), "64:ff9b:1:") {
+					return nil, ErrNodeEgressUnavailable
+				}
+			}
+			return (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, network, net.JoinHostPort(addresses[0].IP.String(), port))
+		}
+		dialer.TLSClientConfig = tlsConfig
 	}
 	clean := header.Clone()
 	clean.Del(nodeEgressWSControlHeader)

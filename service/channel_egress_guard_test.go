@@ -3,6 +3,8 @@ package service
 import (
 	"bufio"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,7 +37,8 @@ var nodeEgressUngovernedClients = map[string]string{
 	"service/http_client.go|NewProxyHttpClient|GetHttpClientWithProxy(":                               "client factory: managed-proxy control-plane client",
 	"service/http_client.go|getOrCreateDirectClient|GetHttpClient()":                                  "client factory: direct client cache",
 	"service/http_client.go|getOrCreateDirectClient|http.DefaultClient":                               "client factory: direct client cache fallback",
-	"service/http_client.go|newRelayHTTPClient|&http.Client{":                                         "client factory: relay client constructor",
+
+	"service/http_client.go|newRelayHTTPClient|&http.Client{": "client factory: relay client constructor",
 
 	// The egress machinery itself: these build the transport that carries a
 	// channel request to its bound node, they are not channel requests.
@@ -43,17 +46,28 @@ var nodeEgressUngovernedClients = map[string]string{
 	"service/node_egress.go|newNodeEgressClient|&http.Client{":                                            "egress transport: mTLS client to a bound egress node",
 	"service/node_egress.go|withNodeEgressRequestTransport|GetHttpClientWithProxySettings(":               "egress transport: direct channel keeps its proxy client",
 	"service/node_egress.go|nodeEgressFailingClient|&http.Client{":                                        "egress transport: fails closed when the bound channel cannot build an upstream client",
+	"service/node_egress.go|newNodeEgressClient|&net.Dialer{":                                             "egress transport: mTLS client to a bound egress node",
+	"service/node_egress.go|newNodeEgressUpstreamClient|&net.Dialer{":                                     "egress transport: validates and pins every upstream IP",
+	"service/node_egress.go|newNodeEgressUpstreamClient|&http.Transport{":                                 "egress transport: bound node's upstream HTTP transport",
 	"service/node_egress_channel_artifact.go|ChannelEgressArtifactClient|&http.Client{":                   "egress entry point: task-owned artifact client on a bound channel",
 	"service/node_egress_channel_artifact.go|ChannelEgressArtifactClient|GetHttpClientWithProxySettings(": "egress entry point: an unbound channel keeps its proxy client for artifacts",
-	"service/node_egress_channel_testseam.go|SetNodeEgressWSDialForTest|websocket.Dialer":                 "test seam: replaces the bridge dial, never a channel request",
-	"service/node_egress_channel_testseam.go|SetNodeEgressUpstreamWSDialForTest|websocket.Dialer":         "test seam: replaces the bound node's upstream WebSocket dial, never a channel request",
 	"service/node_egress_channel.go|ChannelEgressClient|&http.Client{":                                    "egress entry point: wraps the resolved transport",
 	"service/node_egress_channel.go|ChannelEgressClient|GetHttpClientWithProxySettings(":                  "egress entry point: an unbound channel keeps its proxy client",
 	"service/node_egress_channel.go|ChannelEgressTransport|GetHttpClientWithProxySettings(":               "egress entry point: unbound channel keeps its proxy client",
 	"service/node_egress_channel_ws.go|dialNodeEgressBridge|websocket.Dialer":                             "egress WebSocket: dials the bound node, not a channel upstream",
 	"service/node_egress_channel_ws.go|dialNodeEgressUpstreamWebSocket|websocket.Dialer":                  "egress WebSocket: the bound node dials the upstream once, at its hop",
+	"service/node_egress_channel_ws.go|dialNodeEgressUpstreamWebSocket|&net.Dialer{":                      "egress WebSocket: the bound node pins and validates the upstream IP",
+	"service/node_egress_domain.go|nodeDomainDialOuter|&net.Dialer{":                                      "egress domain tunnel: validates the outer IP",
 	"service/node_egress_domain.go|newNodeDomainClient|&http.Client{":                                     "egress domain tunnel: client to a bound node",
 	"service/node_egress_domain.go|newNodeDomainClient|websocket.Dialer":                                  "egress domain tunnel: WebSocket client to a bound node",
+
+	// Additional outbound construction forms in router/, middleware/ and pkg/.
+	// None of these are channel upstream requests; a bound channel's upstream
+	// calls go through ChannelEgressClient, ChannelEgressTransport or
+	// DialChannelEgressWebSocket.
+	"middleware/console_forward.go|newConsoleForwardTransport|&net.Dialer{": "console forward transport: dials the site's own master console",
+	"middleware/turnstile-check.go|TurnstileCheck|http.PostForm(":           "Turnstile login verification against Cloudflare, not a channel upstream",
+	"pkg/ionet/client.go|NewDefaultHTTPClient|&http.Client{":                "IONET platform client, site-owned",
 
 	// Relay main path: the client is created here and wrapped with the channel
 	// egress transport below, so the call site itself is the wrapper.
@@ -76,29 +90,72 @@ var nodeEgressUngovernedClients = map[string]string{
 
 	// Site-owned traffic: not a channel upstream request, therefore outside a
 	// channel's proxy and egress policy.
-	"controller/custom_oauth.go|FetchCustomOAuthDiscovery|&http.Client{":                   "site login OAuth discovery, no channel involved",
-	"controller/model_sync.go|newHTTPClient|&http.Client{":                                 "site model catalog sync against configured catalog sources",
-	"controller/task_plugin.go|postCommunityPluginInstall|http.DefaultClient":              "plugin marketplace install, not a channel upstream",
-	"controller/topup_creem.go|genCreemLink|&http.Client{":                                 "payment provider link, not a channel upstream",
-	"controller/uptime_kuma.go|GetUptimeKumaStatus|&http.Client{":                          "site uptime monitor, not a channel upstream",
-	"service/account_cnb.go|CNBRegistrationRateLimit|&http.Client{":                        "account registration rate limit probe, not a channel upstream",
-	"service/account_usage.go|accountUsageErrorMessage|&http.Client{":                      "error message text for an account usage probe; no channel request",
-	"service/cloudflare_dns.go|newCloudflareDNS|&http.Client{":                             "Cloudflare DNS control plane, not a channel upstream",
-	"service/cpa_client.go||&http.Client{":                                                 "CPA pool control plane client, not a channel upstream request",
-	"service/download.go|DoWorkerRequest|GetHttpClient()":                                  "release artifact download from the project's own worker",
-	"service/edgeworker/client.go|httpClient|&http.Client{":                                "edge worker control plane client",
-	"service/instance_health.go|watchInstanceAddress|&http.Client{":                        "cluster instance health probe",
-	"service/mihomo_process.go|waitControllerReady|&http.Client{":                          "mihomo controller readiness probe",
-	"service/node_update_task.go|postNodeUpdateWebhook|&http.Client{":                      "node update webhook to the operator's own endpoint",
-	"service/official_status.go||&http.Client{":                                            "public status page fetch, site-owned",
-	"service/ops_monitor.go|EvaluateOpsAlertRules|&http.Client{":                           "ops alert webhook, site-owned",
+	"controller/custom_oauth.go|FetchCustomOAuthDiscovery|&http.Client{":      "site login OAuth discovery, no channel involved",
+	"controller/model_sync.go|newHTTPClient|&http.Client{":                    "site model catalog sync against configured catalog sources",
+	"controller/task_plugin.go|postCommunityPluginInstall|http.DefaultClient": "plugin marketplace install, not a channel upstream",
+	"controller/topup_creem.go|genCreemLink|&http.Client{":                    "payment provider link, not a channel upstream",
+	"controller/uptime_kuma.go|GetUptimeKumaStatus|&http.Client{":             "site uptime monitor, not a channel upstream",
+	"service/account_cnb.go|CNBRegistrationRateLimit|&http.Client{":           "account registration rate limit probe, not a channel upstream",
+
+	"service/account_usage.go|accountUsageErrorMessage|&http.Client{": "error message text for an account usage probe; no channel request",
+	"service/cloudflare_dns.go|newCloudflareDNS|&http.Client{":        "Cloudflare DNS control plane, not a channel upstream",
+	"service/cpa_client.go||&http.Client{":                            "CPA pool control plane client, not a channel upstream request",
+	"service/cpa_client.go||&net.Dialer{":                             "CPA pool control plane client dialer, not a channel upstream",
+	"service/download.go|DoWorkerRequest|GetHttpClient()":             "release artifact download from the project's own worker",
+	"service/edgeworker/client.go|httpClient|&http.Client{":           "edge worker control plane client",
+	"service/instance_health.go|watchInstanceAddress|&net.Dialer{":    "cluster instance health probe",
+	"service/instance_health.go|watchInstanceAddress|&http.Client{":   "cluster instance health probe",
+	"service/mihomo_process.go|waitControllerReady|&net.Dialer{":      "mihomo controller readiness probe",
+	"service/node_update_task.go|postNodeUpdateWebhook|&http.Client{": "node update webhook to the operator's own endpoint",
+	"service/official_status.go||&http.Client{":                       "public status page fetch, site-owned",
+
+	"service/protected_fetch_client.go|newProtectedFetchHTTPClientWithProxy|&net.Dialer{":  "SSRF-protected fetch client constructor",
 	"service/protected_fetch_client.go|newProtectedFetchHTTPClientWithProxy|&http.Client{": "SSRF-protected fetch client constructor",
-	"service/provider_plugin.go|RequestPluginFetcher|GetHttpClientWithProxySettings(":      "request-processing plugin service host, explicitly not a channel upstream",
 	"service/proxy_clash.go|FetchClashSubscription|&http.Client{":                          "Clash subscription fetch for managed proxy configuration",
+	"service/proxy_clash.go|FetchClashSubscription|&net.Dialer{":                           "Clash subscription fetch for managed proxy configuration",
+	"service/proxy_clash.go|FetchClashSubscription|&http.Transport{":                       "Clash subscription fetch for managed proxy configuration",
 	"service/proxy_mihomo.go|Sync|&http.Client{":                                           "mihomo control plane sync",
+	"service/proxy_mihomo.go|Sync|&net.Dialer{":                                            "mihomo control plane sync",
+	"service/proxy_mihomo_local.go||&net.Dialer{":                                          "local mihomo process control plane",
 	"service/proxy_mihomo_local.go||&http.Client{":                                         "local mihomo process control plane",
 	"service/proxy_probe.go|NewManagedProxyHTTPClient|&http.Client{":                       "managed proxy probe client",
-	"service/public_key_usage.go||&http.Client{":                                           "public key usage fetch for site statistics",
+	"service/proxy_probe.go|NewManagedProxyHTTPClient|&net.Dialer{":                        "managed proxy probe client",
+
+	"service/public_key_usage.go||&http.Client{":                                      "public key usage fetch for site statistics",
+	"service/public_key_usage.go||&http.Transport{":                                   "public key usage fetch for site statistics",
+	"service/public_key_usage.go||&net.Dialer{":                                       "public key usage fetch for site statistics",
+	"service/provider_plugin.go|RequestPluginFetcher|GetHttpClientWithProxySettings(": "request-processing plugin service host, explicitly not a channel upstream",
+
+	// Expanded pattern sites: none of these are channel upstream requests.
+	"controller/model_sync.go|newHTTPClient|&http.Transport{":                                     "site model catalog sync against configured catalog sources",
+	"controller/model_sync.go|newHTTPClient|&net.Dialer{":                                         "site model catalog sync against configured catalog sources",
+	"middleware/console_forward.go|newConsoleForwardTransport|&http.Transport{":                   "console forward transport: dials the site's own master console",
+	"service/account_cnb.go|CNBRegistrationRateLimit|&http.Transport{":                            "account registration rate limit probe, not a channel upstream",
+	"service/account_cnb.go|CNBRegistrationRateLimit|&net.Dialer{":                                "account registration rate limit probe, not a channel upstream",
+	"service/account_oauth.go|NewAccountOAuthEngine|http.DefaultTransport":                        "account OAuth client without a channel row",
+	"service/account_pool_refresh.go|exchange|http.DefaultTransport":                              "account pool refresh client without a channel row",
+	"service/account_usage.go|accountUsageErrorMessage|&http.Transport{":                          "error message text for an account usage probe; no channel request",
+	"service/account_usage.go|accountUsageErrorMessage|&net.Dialer{":                              "error message text for an account usage probe; no channel request",
+	"service/cpa_client.go||&http.Transport{":                                                     "CPA pool control plane client, not a channel upstream",
+	"service/http_client.go|configureProxyTransport|&net.Dialer{":                                 "client factory: deployment-wide proxy transport dialer",
+	"service/http_client.go|newRelayHTTPTransport|&http.Transport{":                               "client factory: relay HTTP transport constructor",
+	"service/http_client.go|newRelayHTTPTransport|&net.Dialer{":                                   "client factory: relay HTTP transport dialer",
+	"service/http_client.go|newRelayHTTPTransport|http.DefaultTransport":                          "client factory: relay HTTP transport default",
+	"service/instance_health.go|probeInstance|&http.Transport{":                                   "cluster instance health probe",
+	"service/instance_health.go|watchInstanceAddress|&http.Transport{":                            "cluster instance health probe",
+	"service/mihomo_process.go|waitControllerReady|&http.Client{":                                 "mihomo controller readiness probe",
+	"service/mihomo_process.go|waitControllerReady|&http.Transport{":                              "mihomo controller readiness probe",
+	"service/node_egress.go|newNodeEgressClient|&http.Transport{":                                 "egress transport: mTLS client to a bound egress node",
+	"service/node_egress_channel_testseam.go|SetNodeEgressUpstreamWSDialForTest|websocket.Dialer": "test seam: replaces the bound node's upstream WebSocket dial, never a channel request",
+	"service/node_egress_channel_testseam.go|SetNodeEgressWSDialForTest|websocket.Dialer":         "test seam: replaces the bridge dial, never a channel request",
+	"service/node_egress_domain.go|newNodeDomainClient|&http.Transport{":                          "egress domain tunnel: client to a bound node",
+	"service/ops_monitor.go|EvaluateOpsAlertRules|&http.Client{":                                  "ops alert webhook, site-owned",
+	"service/protected_fetch_client.go|newTransport|&http.Transport{":                             "SSRF-protected fetch client constructor",
+	"service/proxy_mihomo.go|CheckMihomoListener|&net.Dialer{":                                    "mihomo control plane readiness check",
+	"service/proxy_mihomo.go|Sync|&http.Transport{":                                               "mihomo control plane sync",
+	"service/proxy_mihomo_local.go||&http.Transport{":                                             "local mihomo process control plane",
+	"service/proxy_probe.go|NewManagedProxyHTTPClient|&http.Transport{":                           "managed proxy probe client",
+	"service/proxy_transport.go|dial|&net.Dialer{":                                                "managed proxy control plane dial",
 }
 
 var nodeEgressClientPatterns = []*regexp.Regexp{
@@ -106,7 +163,13 @@ var nodeEgressClientPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bGetHttpClientWithProxy(?:Settings)?\(`),
 	regexp.MustCompile(`\bGetRelayHttpClient(?:WithProxySettings|ForContext)?\(`),
 	regexp.MustCompile(`\bhttp\.DefaultClient\b`),
+	regexp.MustCompile(`\bhttp\.DefaultTransport\b`),
+	regexp.MustCompile(`\bhttp\.(?:Get|Post|PostForm|Head)\(`),
 	regexp.MustCompile(`&http\.Client\{`),
+	regexp.MustCompile(`&http\.Transport\{`),
+	regexp.MustCompile(`\bnet\.Dial\(`),
+	regexp.MustCompile(`&net\.Dialer\{`),
+	regexp.MustCompile(`\btls\.Dial\(`),
 	regexp.MustCompile(`\bwebsocket\.Dialer\b`),
 	regexp.MustCompile(`\bwebsocket\.DefaultDialer\b`),
 }
@@ -182,7 +245,7 @@ func nodeEgressGuardFunctionName(declaration string) string {
 // channel upstream call that skips ChannelEgressClient turns CI red.
 func TestNoUngovernedChannelOutboundClient(t *testing.T) {
 	root := ".."
-	sites := nodeEgressOutboundClientSites(t, root, []string{"relay", "controller", "service"})
+	sites := nodeEgressOutboundClientSites(t, root, []string{"relay", "controller", "service", "router", "middleware", "pkg"})
 	require.NotEmpty(t, sites)
 
 	var ungoverned []string
@@ -202,6 +265,40 @@ func TestNoUngovernedChannelOutboundClient(t *testing.T) {
 	}
 	sort.Strings(stale)
 	assert.Empty(t, stale, "allowlist entries no longer present, remove them:\n%s", strings.Join(stale, "\n"))
+}
+
+// TestNodeEgressInternalPathsReachProductionHandler proves every internal path
+// constant in the receiver is wired into the public entry point used by main.go,
+// and into the domain tunnel and mTLS listener that dispatch it. A new internal
+// endpoint that forgets the route fails here. It also checks the source for
+// path declarations so an unreferenced constant cannot slip in.
+func TestNodeEgressInternalPathsReachProductionHandler(t *testing.T) {
+	var declared []string
+	pattern := regexp.MustCompile(`^\s*(?:NodeEgress|nodeEgress)[A-Za-z]*Path\s*=\s*"(/[^"]+)"`)
+	for _, file := range []string{"service/node_egress.go", "service/node_egress_channel_artifact.go", "service/node_egress_channel_ws.go"} {
+		source, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(file)))
+		require.NoError(t, err, file)
+		for line := range strings.SplitSeq(string(source), "\n") {
+			if match := pattern.FindStringSubmatch(line); match != nil {
+				declared = append(declared, match[1])
+			}
+		}
+	}
+	require.Len(t, declared, 3, "all internal path constants must be discovered")
+
+	for _, path := range declared {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		recorder := httptest.NewRecorder()
+		NodeEgressHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTeapot)
+		})).ServeHTTP(recorder, request)
+		assert.NotEqual(t, http.StatusTeapot, recorder.Code, "%s must be routed to the node egress receiver", path)
+
+		request = httptest.NewRequest(http.MethodGet, path, nil)
+		recorder = httptest.NewRecorder()
+		NodeEgressRelayHandler().ServeHTTP(recorder, request)
+		assert.NotEqual(t, http.StatusNotFound, recorder.Code, "%s must be dispatched, not 404, by the internal mTLS listener", path)
+	}
 }
 
 // TestChannelEgressGuardCoversEveryChannelEntryPoint pins the entry points the

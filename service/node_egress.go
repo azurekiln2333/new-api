@@ -67,6 +67,12 @@ const (
 var (
 	nodeEgressSnapshotWaitWindow   = 2 * time.Second
 	nodeEgressSnapshotPollInterval = 50 * time.Millisecond
+	// nodeEgressWSReadLimit bounds the pre-upgrade HTTP handshake, never an
+	// established WebSocket bridge, which can stay idle far longer.
+	nodeEgressWSReadLimit atomic.Int64
+	// nodeEgressWSTunnelHandshake bounds the tunnel dial used to open a
+	// WebSocket bridge.
+	nodeEgressWSTunnelHandshake atomic.Int64
 )
 
 // Forwarding failure reasons. They name the concrete cause in the relay error
@@ -826,10 +832,15 @@ func refreshNodeEgressProbeTargetsWithLimits(ctx context.Context, targets []node
 	return started
 }
 
+func init() {
+	nodeEgressWSReadLimit.Store(int64(30 * time.Second))
+	nodeEgressWSTunnelHandshake.Store(int64(nodeEgressWSHandshake))
+}
+
 func NodeEgressHTTPHandler(next http.Handler) http.Handler {
 	domainHandler := NodeDomainRelayHandler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == NodeEgressInternalPath || r.URL.Path == NodeEgressArtifactInternalPath {
+		if r.URL.Path == NodeEgressInternalPath || r.URL.Path == NodeEgressArtifactInternalPath || r.URL.Path == NodeEgressWSInternalPath {
 			domainHandler.ServeHTTP(w, r)
 			return
 		}
@@ -837,6 +848,8 @@ func NodeEgressHTTPHandler(next http.Handler) http.Handler {
 	})
 }
 
+// NodeEgressRelayHandler serves the internal mTLS listener for HTTP, artifact
+// and WebSocket forwarding.
 func NodeEgressRelayHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !nodeEgressInternalRoute(w, r, "", false, common.GetNodeIdentity().Name, common.StartTime) {
@@ -849,23 +862,20 @@ func NodeEgressRelayHandler() http.Handler {
 // when the request is not an internal forwarding request at all.
 func nodeEgressInternalRoute(w http.ResponseWriter, r *http.Request, expectedOrigin string, domainMode bool, localNodeName string, localStartTime int64) bool {
 	switch r.URL.Path {
-	case NodeEgressInternalPath:
-		if r.URL.RawPath != "" && r.URL.RawPath != NodeEgressInternalPath {
+	case NodeEgressInternalPath, NodeEgressArtifactInternalPath, NodeEgressWSInternalPath:
+		if r.URL.RawPath != "" && r.URL.RawPath != r.URL.Path {
 			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
 			return true
 		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
-		defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-		handleNodeEgressRelayWithIdentity(w, r, expectedOrigin, domainMode, localNodeName, localStartTime)
-		return true
-	case NodeEgressArtifactInternalPath:
-		if r.URL.RawPath != "" && r.URL.RawPath != NodeEgressArtifactInternalPath {
-			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
-			return true
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(time.Duration(nodeEgressWSReadLimit.Load())))
+		switch r.URL.Path {
+		case NodeEgressInternalPath:
+			handleNodeEgressRelayWithIdentity(w, r, expectedOrigin, domainMode, localNodeName, localStartTime)
+		case NodeEgressArtifactInternalPath:
+			HandleNodeEgressArtifactRelay(w, r, expectedOrigin, domainMode, localNodeName, localStartTime)
+		case NodeEgressWSInternalPath:
+			nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName, localStartTime, domainMode).ServeHTTP(w, r)
 		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
-		defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-		HandleNodeEgressArtifactRelay(w, r, expectedOrigin, domainMode, localNodeName, localStartTime)
 		return true
 	}
 	return false
@@ -1807,12 +1817,6 @@ func WithNodeEgressTransport(ctx context.Context, channelID int, settings dto.Ch
 	return withNodeEgressRequestTransport(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressRelayRequest}, next)
 }
 
-// withNodeEgressPurposeTransport is the one egress entry point: every channel
-// outbound request, not only a relay call, resolves its client here.
-func withNodeEgressPurposeTransport(ctx context.Context, channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, next http.RoundTripper) (http.RoundTripper, error) {
-	return withNodeEgressRequestTransport(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: purpose}, next)
-}
-
 func withNodeEgressRequestTransport(ctx context.Context, request ChannelEgressRequest, next http.RoundTripper) (http.RoundTripper, error) {
 	channelID, settings, purpose := request.ChannelID, request.Settings, request.Purpose
 	allowDisabled := request.AllowDisabled && purpose == ChannelEgressRelayRequest
@@ -1844,10 +1848,6 @@ func withNodeEgressRequestTransport(ctx context.Context, request ChannelEgressRe
 		return nil, nodeEgressErrorf(nodeEgressPolicyFailureReason(snapshot, channelID, settings, now, channelTest), channelID, "")
 	}
 	return &nodeEgressTransport{next: next, channelID: channelID, settings: settings, purpose: purpose, channelTest: channelTest}, nil
-}
-
-func (transport *nodeEgressTransport) purposeAllowsDisabled() bool {
-	return transport.channelTest || transport.purpose == ChannelEgressDiagnostic
 }
 
 // nodeEgressPolicyFailureReason names why a policy could not be resolved for one

@@ -124,18 +124,34 @@ func NodeEgressRelayHandlerForTest(localNodeName string, localStartTime int64) h
 	})
 }
 
+// NodeEgressDomainRelayHandlerForTest pins the domain tunnel listener to one
+// node identity, so a fixture can serve the inner mTLS relay and artifact
+// endpoints at the node's bound domain.
+func NodeEgressDomainRelayHandlerForTest(localNodeName string, localStartTime int64) http.Handler {
+	requireTestProcess("NodeEgressDomainRelayHandlerForTest")
+	return nodeDomainRelayHandlerForIdentity(localNodeName, localStartTime)
+}
+
 // NodeEgressWSHandlerForTest pins the WebSocket bridge to one node identity.
 func NodeEgressWSHandlerForTest(expectedOrigin, localNodeName string, localStartTime int64, domainMode bool) http.Handler {
 	requireTestProcess("NodeEgressWSHandlerForTest")
 	return nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName, localStartTime, domainMode)
 }
 
-// NodeDomainRelayHandlerForTest pins the domain tunnel receiver to one node
-// identity, so a controller- or relay-level test can run the real inner mutual
-// TLS handshake against a loopback outer proxy.
-func NodeDomainRelayHandlerForTest(localNodeName string, localStartTime int64) http.Handler {
-	requireTestProcess("NodeDomainRelayHandlerForTest")
-	return nodeDomainRelayHandlerForIdentity(localNodeName, localStartTime)
+// NodeEgressWSUpgradeReadLimitForTest lets a test shorten the pre-upgrade read deadline.
+func NodeEgressWSUpgradeReadLimitForTest(limit time.Duration) func() {
+	requireTestProcess("NodeEgressWSUpgradeReadLimitForTest")
+	previous := nodeEgressWSReadLimit.Load()
+	nodeEgressWSReadLimit.Store(int64(limit))
+	return func() { nodeEgressWSReadLimit.Store(previous) }
+}
+
+// NodeEgressWSHandshakeForTest overrides the tunnel WebSocket handshake timeout.
+func NodeEgressWSHandshakeForTest(timeout time.Duration) func() {
+	requireTestProcess("NodeEgressWSHandshakeForTest")
+	previous := nodeEgressWSTunnelHandshake.Load()
+	nodeEgressWSTunnelHandshake.Store(int64(timeout))
+	return func() { nodeEgressWSTunnelHandshake.Store(previous) }
 }
 
 // NodeEgressWSControlHeaderForTest exposes the bridge control header name.
@@ -182,6 +198,39 @@ func SetNodeEgressUpstreamClientFactoryForTest(factory func(dto.ChannelSettings,
 	previous := nodeEgressUpstreamClientFactory
 	nodeEgressUpstreamClientFactory = factory
 	return func() { nodeEgressUpstreamClientFactory = previous }
+}
+
+// SetNodeEgressDomainDialForTest replaces the outer dial of the domain tunnel
+// for one test and returns the previous dialer. A fixture outside package
+// service uses it to reach its loopback reverse proxy without tripping the
+// local direct dialer installed to detect fallback.
+func SetNodeEgressDomainDialForTest(dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+	requireTestProcess("SetNodeEgressDomainDialForTest")
+	previous := nodeDomainDialContext
+	nodeDomainDialContext = dial
+	return previous
+}
+
+// SetNodeEgressDomainOuterTLSConfigForTest replaces the outer TLS client
+// configuration of the domain tunnel for one test and returns the previous
+// builder. A fixture uses it to present its own loopback reverse proxy's client
+// certificate instead of a cluster CA one.
+func SetNodeEgressDomainOuterTLSConfigForTest(config func(string) *tls.Config) func(string) *tls.Config {
+	requireTestProcess("SetNodeEgressDomainOuterTLSConfigForTest")
+	previous := nodeDomainOuterTLSConfig
+	nodeDomainOuterTLSConfig = config
+	return previous
+}
+
+// SetNodeEgressUpstreamClientFactoryForTest replaces the bound node's upstream
+// dialer for one test and returns the previous factory. A fixture outside
+// package service uses it to point the bound node at its own TLS listener
+// while keeping node-a's local dialer counted.
+func SetNodeEgressUpstreamClientFactoryForTest(factory func(dto.ChannelSettings, *url.URL) *http.Client) func(dto.ChannelSettings, *url.URL) *http.Client {
+	requireTestProcess("SetNodeEgressUpstreamClientFactoryForTest")
+	previous := nodeEgressUpstreamClientFactory
+	nodeEgressUpstreamClientFactory = factory
+	return previous
 }
 
 // GetHttpClientForTest returns the shared direct client a fixture replaces to

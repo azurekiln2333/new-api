@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -239,7 +241,6 @@ const (
 	// ChannelEgressDraftSaveFirstMessage is returned to the console when an
 	// unsaved or changed form asks a bound egress node to reach an upstream.
 	ChannelEgressDraftSaveFirstMessage = "Save the channel before fetching models through the selected egress node"
-	channelEgressReasonNoNode          = "no_egress_node"
 	channelEgressReasonUnknownNode     = "node_not_found"
 	channelEgressReasonNodeDisabled    = "node_disabled"
 	channelEgressReasonNodeOffline     = "node_offline"
@@ -276,7 +277,7 @@ func nodeEgressReasonOf(err error) string {
 		return ""
 	}
 	message := err.Error()
-	for _, reason := range []string{channelEgressReasonUnknownNode, channelEgressReasonNodeDisabled, channelEgressReasonNoNode, channelEgressReasonDraftChannel} {
+	for _, reason := range []string{channelEgressReasonUnknownNode, channelEgressReasonNodeDisabled, channelEgressReasonDraftChannel} {
 		if strings.Contains(message, reason) {
 			return reason
 		}
@@ -286,6 +287,8 @@ func nodeEgressReasonOf(err error) string {
 		return channelEgressReasonTargetTooOld
 	case strings.Contains(message, nodeEgressReasonDisabledChannel):
 		return channelEgressReasonNodeDisabled
+	case strings.Contains(message, nodeEgressReasonDisabledTarget):
+		return channelEgressReasonUnknownNode
 	case strings.Contains(message, nodeEgressReasonOffline), strings.Contains(message, nodeEgressReasonMissingRelayURL):
 		return channelEgressReasonNodeOffline
 	case strings.Contains(message, nodeEgressReasonNotConfigured), strings.Contains(message, nodeEgressReasonLocal):
@@ -297,74 +300,6 @@ func nodeEgressReasonOf(err error) string {
 		return channelEgressReasonSyncing
 	}
 	return channelEgressReasonUnreachable
-}
-
-// resolveNodeEgressRefs expands a channel's endpoint and group references into
-// the enabled cluster-node endpoint names, without touching runtime health.
-func resolveNodeEgressRefs(snapshot *model.EgressRuntimeSnapshot, settings dto.ChannelSettings) ([]string, error) {
-	if snapshot == nil {
-		return nil, ErrNodeEgressUnavailable
-	}
-	endpoints := make(map[int]model.EgressEndpoint, len(snapshot.Endpoints))
-	for _, endpoint := range snapshot.Endpoints {
-		endpoints[endpoint.Id] = endpoint
-	}
-	groups := make(map[int]model.EgressGroup, len(snapshot.Groups))
-	for _, group := range snapshot.Groups {
-		groups[group.Id] = group
-	}
-	selected := make(map[int]bool, len(settings.EgressNodeRefs))
-	for _, ref := range settings.EgressNodeRefs {
-		kind, rawID, _ := strings.Cut(ref, ":")
-		id, err := strconv.Atoi(rawID)
-		if err != nil {
-			return nil, errors.New(channelEgressReasonUnknownNode)
-		}
-		if kind == "member" {
-			selected[id] = true
-			continue
-		}
-		group, exists := groups[id]
-		if !exists {
-			return nil, errors.New(channelEgressReasonUnknownNode)
-		}
-		if !group.Enabled {
-			return nil, errors.New(channelEgressReasonNodeDisabled)
-		}
-		members := 0
-		for _, member := range snapshot.Members {
-			if member.GroupId == id {
-				selected[member.EndpointId] = true
-				members++
-			}
-		}
-		if members == 0 {
-			return nil, errors.New(channelEgressReasonUnknownNode)
-		}
-	}
-	names := make([]string, 0, len(selected))
-	for id := range selected {
-		endpoint, exists := endpoints[id]
-		if !exists || endpoint.Kind != model.EgressEndpointKindClusterNode {
-			return nil, errors.New(channelEgressReasonUnknownNode)
-		}
-		if !endpoint.Enabled {
-			return nil, errors.New(channelEgressReasonNodeDisabled)
-		}
-		if settings.EgressNodeMode == dto.EgressNodeModeInclude {
-			names = append(names, endpoint.SourceKey)
-		}
-	}
-	if settings.EgressNodeMode == dto.EgressNodeModeExclude {
-		for _, endpoint := range snapshot.Endpoints {
-			if endpoint.Kind != model.EgressEndpointKindClusterNode || !endpoint.Enabled || selected[endpoint.Id] {
-				continue
-			}
-			names = append(names, endpoint.SourceKey)
-		}
-	}
-	slices.Sort(names)
-	return names, nil
 }
 
 // ChannelEgressAllowedDestination reports whether one purpose may reach raw from
@@ -415,8 +350,56 @@ func ChannelEgressAllowedDestination(decision *nodeEgressDecision, purpose Chann
 	if purpose == ChannelEgressRelayRequest && channelEgressAllowsAWSBedrock(decision, target) {
 		return true
 	}
+	if purpose == ChannelEgressRelayRequest && channelEgressAllowsTaskPluginHost(decision, hostKey) {
+		return true
+	}
 	return slices.Contains(channelEgressOfficialHosts(decision.channel.Type, purpose), hostKey) ||
 		channelEgressDefaultHost(decision, purpose, target)
+}
+
+// channelEgressAllowsTaskPluginHost reports whether hostKey is one of the
+// allowedHosts a task plugin declares for the task plugin this channel is bound
+// to. The plugin list comes from the receiver's own registry (loaded from its
+// own database by the key stored in the channel's own snapshot), never from the
+// request, so a sender cannot widen it. Only a well-formed https host outside
+// private, loopback and link-local ranges is accepted; SSRF validation and
+// address pinning still run when the bound node dials.
+func channelEgressAllowsTaskPluginHost(decision *nodeEgressDecision, hostKey string) bool {
+	if decision == nil || decision.settings.TaskPluginKey == "" {
+		return false
+	}
+	if decision.channel.Type != constant.ChannelTypeTaskPlugin && decision.channel.Type != constant.ChannelTypeNewAPI {
+		return false
+	}
+	plugin, ok := jsplugin.DefaultRegistry.Get(decision.settings.TaskPluginKey)
+	if !ok || plugin == nil || len(plugin.Meta.AllowedHosts) == 0 {
+		return false
+	}
+	host, port, err := net.SplitHostPort(hostKey)
+	if err != nil || host == "" || port == "" {
+		return false
+	}
+	if net.ParseIP(host) != nil || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+		return false
+	}
+	for _, allowed := range plugin.Meta.AllowedHosts {
+		allowedHost, allowedPort := allowed, "443"
+		if splitHost, splitPort, splitErr := net.SplitHostPort(allowed); splitErr == nil {
+			allowedHost, allowedPort = splitHost, splitPort
+		} else if strings.HasPrefix(allowed, "[") && strings.HasSuffix(allowed, "]") {
+			allowedHost = allowed[1 : len(allowed)-1]
+		}
+		if allowedHost == "" || net.ParseIP(allowedHost) != nil {
+			continue
+		}
+		if _, portErr := strconv.Atoi(allowedPort); portErr != nil {
+			continue
+		}
+		if strings.EqualFold(allowedHost, host) && allowedPort == port {
+			return true
+		}
+	}
+	return false
 }
 
 // channelEgressPathUnderBase limits a media request on the channel's own host
