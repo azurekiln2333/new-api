@@ -1,6 +1,8 @@
 package relay
 
 import (
+	"bytes"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/egresstest"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -283,4 +286,86 @@ func assertAllowed(t *testing.T, channelID int, settings dto.ChannelSettings, pu
 	parsed, err := url.Parse(raw)
 	require.NoError(t, err)
 	assert.Truef(t, service.NodeEgressAllowedDestinationForTest(channelID, settings, purpose, "POST", raw, parsed.Host), msg+": %s", append([]any{raw}, args...)...)
+}
+
+// TestChannelEgressAWSRegionsFollowCurrentKeys proves that republishing the
+// runtime snapshot always derives Bedrock regions from the database: clearing
+// the key or switching regions immediately revokes the old host.
+func TestChannelEgressAWSRegionsFollowCurrentKeys(t *testing.T) {
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{
+		ChannelType: constant.ChannelTypeAws,
+		NoBaseURL:   true,
+		Key:         "first-key|first-secret|us-west-2",
+	})
+	usWest := "https://bedrock-runtime.us-west-2.amazonaws.com/model/us.anthropic.claude-3-5-sonnet-20240620-v1%3A0/invoke"
+	euCentral := "https://bedrock-runtime.eu-central-1.amazonaws.com/model/us.anthropic.claude-3-5-sonnet-20240620-v1%3A0/invoke"
+	mantleUS := "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1/messages"
+	mantleEU := "https://bedrock-mantle.eu-central-1.api.aws/anthropic/v1/messages"
+	check := func(t *testing.T, wantUS, wantEU bool) {
+		t.Helper()
+		assertAllowedWithExpected(t, fixture.Channel.Id, fixture.Settings, service.ChannelEgressRelayRequest, usWest, wantUS)
+		assertAllowedWithExpected(t, fixture.Channel.Id, fixture.Settings, service.ChannelEgressRelayRequest, euCentral, wantEU)
+		assertAllowedWithExpected(t, fixture.Channel.Id, fixture.Settings, service.ChannelEgressRelayRequest, mantleUS, wantUS)
+		assertAllowedWithExpected(t, fixture.Channel.Id, fixture.Settings, service.ChannelEgressRelayRequest, mantleEU, wantEU)
+	}
+	check(t, true, false)
+
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.Channel.Id).Update("key", "second-key|second-secret|eu-central-1").Error)
+	require.NoError(t, service.NodeEgressRepublishForTest(t.Context()))
+	check(t, false, true)
+
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.Channel.Id).Update("key", "").Error)
+	require.NoError(t, service.NodeEgressRepublishForTest(t.Context()))
+	check(t, false, false)
+}
+
+func assertAllowedWithExpected(t *testing.T, channelID int, settings dto.ChannelSettings, purpose service.ChannelEgressPurpose, raw string, want bool) {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	require.NoError(t, err)
+	assert.Equal(t, want, service.NodeEgressAllowedDestinationForTest(channelID, settings, purpose, "POST", raw, parsed.Host), raw)
+}
+
+// TestChannelEgressRoundTripDoesNotMutateCallerRequest proves the sender copies
+// a body-less-GetBody request and rejects an oversized body before the bound
+// node makes any upstream call.
+func TestChannelEgressRoundTripDoesNotMutateCallerRequest(t *testing.T) {
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{
+		ChannelType: constant.ChannelTypeOpenAI,
+		BaseURL:     "https://api.openai.com",
+		Key:         "sk-egress",
+	})
+	build := func(body []byte) *http.Request {
+		req, err := http.NewRequest(http.MethodPost, "https://api.openai.com/v1/chat/completions", bytes.NewReader(body))
+		require.NoError(t, err)
+		req.GetBody = nil
+		req.ContentLength = int64(len(body))
+		return req
+	}
+
+	req := build([]byte(`{"model":"gpt-4.1","messages":[{"role":"user","content":"hi"}]}`))
+	resp, err := service.NodeEgressRoundTripForTest(fixture.Channel.Id, fixture.Settings, service.ChannelEgressRelayRequest, req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Nil(t, req.GetBody, "RoundTrip must not mutate the caller's GetBody")
+	assert.Contains(t, fixture.UpstreamBody.Load(), `"content":"hi"`)
+	fixture.RequireEgressSuccess()
+
+	fixture.UpstreamHits.Store(0)
+	fixture.LocalDirect.Store(0)
+	oversized := bytes.Repeat([]byte("x"), int(nodeEgressRequestLimitForTest())+1)
+	big := build(oversized)
+	_, err = service.NodeEgressRoundTripForTest(fixture.Channel.Id, fixture.Settings, service.ChannelEgressRelayRequest, big)
+	require.Error(t, err)
+	assert.Nil(t, big.GetBody)
+	assert.Zero(t, fixture.UpstreamHits.Load(), "an oversized body must not reach the bound node")
+	require.Zero(t, fixture.LocalDirect.Load())
+}
+
+func nodeEgressRequestLimitForTest() int64 {
+	mb := constant.MaxRequestBodyMB
+	if mb <= 0 {
+		return 16 << 20
+	}
+	return int64(min(mb, 16)) << 20
 }

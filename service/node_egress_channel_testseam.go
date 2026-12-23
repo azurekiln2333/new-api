@@ -199,6 +199,23 @@ func NodeEgressAllowedDestinationForTest(channelID int, settings dto.ChannelSett
 	return ChannelEgressAllowedDestination(decision, purpose, method, raw, host)
 }
 
+// NodeEgressRoundTripForTest drives the real bound-channel sender RoundTrip
+// with a caller-owned request, so a test can check that get-body-less requests
+// are copied rather than mutated and oversized bodies are rejected before the
+// bound node sends anything.
+func NodeEgressRoundTripForTest(channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, req *http.Request) (*http.Response, error) {
+	requireTestProcess("NodeEgressRoundTripForTest")
+	transport := &nodeEgressTransport{channelID: channelID, settings: settings, purpose: purpose}
+	return transport.RoundTrip(req)
+}
+
+// NodeEgressRepublishForTest republishes the current runtime snapshot so a test
+// can verify that key-derived regions always come from the database.
+func NodeEgressRepublishForTest(ctx context.Context) error {
+	requireTestProcess("NodeEgressRepublishForTest")
+	return PublishNodeEgressRuntimeSnapshot(ctx)
+}
+
 // nodeEgressRelayTargetsForPurposeWithSupport lists the targets that may carry
 // one purpose and reports whether any live target was skipped because it does
 // not advertise that purpose, so the caller can name the version gap.

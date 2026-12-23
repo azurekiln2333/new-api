@@ -659,12 +659,7 @@ func PublishNodeEgressRuntimeSnapshot(ctx context.Context) error {
 		}
 		if runtime.Revision == after[model.SyncTopicEgress] && before[model.SyncTopicEgress] == after[model.SyncTopicEgress] && before[model.SyncTopicChannels] == after[model.SyncTopicChannels] {
 			runtime.LoadedAt = time.Now().Unix()
-			channelRevision := after[model.SyncTopicChannels]
-			current := nodeEgressSnapshotPublication.Load()
-			if current != nil && current.channelRevision == channelRevision && len(awsRegions) == 0 {
-				awsRegions = current.awsRegions
-			}
-			nodeEgressSnapshotPublication.Store(&nodeEgressPublication{runtime: &runtime, channelRevision: channelRevision, awsRegions: awsRegions})
+			nodeEgressSnapshotPublication.Store(&nodeEgressPublication{runtime: &runtime, channelRevision: after[model.SyncTopicChannels], awsRegions: awsRegions})
 			return nil
 		}
 	}
@@ -2037,6 +2032,9 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 			if readErr != nil || int64(len(payload)) > nodeEgressRequestLimit() {
 				return nil, nodeEgressErrorf(nodeEgressReasonRejected, transport.channelID, "")
 			}
+			// http.RoundTripper must not mutate the caller's request; SDK retries
+			// reuse it. Work on a shallow copy and leave req.GetBody untouched.
+			req = req.Clone(req.Context())
 			req.Body = io.NopCloser(bytes.NewReader(payload))
 			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(payload)), nil }
 			req.ContentLength = int64(len(payload))
