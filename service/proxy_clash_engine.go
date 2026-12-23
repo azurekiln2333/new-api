@@ -226,7 +226,7 @@ func buildClashSubscriptionArtifacts(ctx context.Context, tx *gorm.DB, subscript
 			plan.Type = "select"
 		}
 		for _, provider := range artifacts.Providers {
-			if provider.Name == "" || len(provider.Names) == 0 {
+			if provider.Name == "" {
 				continue
 			}
 			if groupUsesProvider(official, group.SourceName, provider.Name) {
@@ -266,9 +266,13 @@ func buildClashSubscriptionArtifacts(ctx context.Context, tx *gorm.DB, subscript
 
 func groupUsesProvider(official []ClashProxyGroup, groupSource, provider string) bool {
 	for _, group := range official {
-		if group.Name == groupSource {
-			return slices.Contains(group.Use, provider)
+		if group.Name != groupSource {
+			continue
 		}
+		if group.IncludeAllProviders || group.IncludeAll {
+			return true
+		}
+		return slices.Contains(group.Use, provider)
 	}
 	return false
 }

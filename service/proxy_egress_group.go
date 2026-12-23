@@ -99,7 +99,7 @@ func flattenClashGroups(groups []ClashProxyGroup, subscriptionName string, exist
 		kind := normalizedGroupKind(group.Type)
 		entry := ClashGroupPlanEntry{Source: group.Name, Name: group.Name, Type: group.Type, Kind: kind}
 		collected := make([]string, 0)
-		usesProvider := len(group.Use) > 0
+		usesProvider := len(group.Use) > 0 || group.IncludeAllProviders || group.IncludeAll
 		visited := map[string]bool{group.Name: true}
 		cycle := false
 		var walk func(name string)
