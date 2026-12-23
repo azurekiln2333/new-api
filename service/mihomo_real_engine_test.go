@@ -3,12 +3,144 @@
 package service
 
 import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
-// Placeholder owned by p4V: the real mihomo CI smoke test lands here with
-// build tag mihomo_real_engine. Stages 1 and 2 only require this file to exist
-// so the tag compiles.
-func TestRealMihomoPlaceholder(t *testing.T) {
-	t.Skip("p4V owns the real-engine CI test")
+// Real-kernel verification, owned by p4V. CI downloads the upstream mihomo
+// release that matches the tag in the Dockerfile, verifies its SHA-256, exports
+// the binary path and runs these tests together with the untagged probe test in
+// mihomo_process_test.go. Helpers live in mihomo_real_engine_helpers_test.go.
+func realMihomoBinary(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the real kernel runs on Linux in CI")
+	}
+	path := os.Getenv("MIHOMO_REAL_BINARY")
+	if path == "" {
+		t.Skip("MIHOMO_REAL_BINARY is not set")
+	}
+	return path
+}
+
+// legacyMihomoBootDocument is the exact document the old string literal
+// produced. mihomo reads `rules: [MATCH,REJECT]` as two separate matchers, so
+// the second entry has no target and the configuration check refuses it.
+func legacyMihomoBootDocument(controller, secret string) string {
+	return strings.Join([]string{
+		"log-level: error",
+		"mode: rule",
+		"allow-lan: false",
+		"find-process-mode: off",
+		"external-controller: " + controller,
+		"secret: " + secret,
+		"profile: {store-selected: false, store-fake-ip: false}",
+		"rules: [MATCH,REJECT]",
+		"",
+	}, "\n")
+}
+
+// TestRealMihomoRejectsTheLegacyInlineRuleList proves the old document fails
+// `mihomo -t` while the document the product code generates passes it.
+func TestRealMihomoRejectsTheLegacyInlineRuleList(t *testing.T) {
+	binary := realMihomoBinary(t)
+	secret := strings.Repeat("s", managedMihomoSecretLength)
+
+	legacyDir := t.TempDir()
+	legacyController := unusedLocalControllerAddress(t)
+	legacyConfig := filepath.Join(legacyDir, "config.yaml")
+	require.NoError(t, os.WriteFile(legacyConfig, []byte(legacyMihomoBootDocument(legacyController, secret)), 0o600))
+	output, err := runMihomoCheck(context.Background(), binary, legacyDir, legacyConfig)
+	require.Error(t, err, "mihomo -t must reject the legacy inline rule list")
+	assert.NotContains(t, output, "test is successful", "mihomo -t must not accept the legacy document: %s", output)
+
+	// The same check accepts the document the product generates.
+	generatedWorkDir := restrictedWorkDir(t)
+	controllerStub, _ := stubMihomoController(t)
+	process := &ManagedMihomoProcess{BinaryPath: fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n"), WorkDir: generatedWorkDir, Controller: stubControllerAddress(t, controllerStub), Startup: 5 * time.Second}
+	_, _, err = process.Ensure(context.Background())
+	require.NoError(t, err)
+	process.Stop()
+	generatedConfig := filepath.Join(generatedWorkDir, "config.yaml")
+	output, err = runMihomoCheck(context.Background(), binary, generatedWorkDir, generatedConfig)
+	require.NoError(t, err, "mihomo -t must accept the generated boot config: %s", output)
+	assert.Contains(t, output, "test is successful")
+}
+
+// TestRealMihomoRunsTheGeneratedBootConfig starts the product's generated
+// document for real, checks the controller answers only with its own secret,
+// installs one socks5 listener and node over the authenticated controller with
+// the payload shape the product's sync uses, and sends one HTTP request through
+// the listener. The request ends at a local socks5 origin; nothing leaves
+// loopback.
+func TestRealMihomoRunsTheGeneratedBootConfig(t *testing.T) {
+	binary := realMihomoBinary(t)
+	controller := unusedLocalControllerAddress(t)
+	workDir := restrictedWorkDir(t)
+	process := &ManagedMihomoProcess{BinaryPath: binary, WorkDir: workDir, Controller: controller, Startup: 20 * time.Second}
+	t.Cleanup(process.Stop)
+
+	lifecycle, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	secret, restarted, err := process.Ensure(lifecycle)
+	require.NoError(t, err, "the generated boot config must start the real kernel")
+	require.True(t, restarted)
+	require.True(t, process.Running())
+
+	assert.Error(t, process.waitControllerReady(context.Background(), strings.Repeat("x", managedMihomoSecretLength)),
+		"a wrong secret must not reach the controller")
+
+	originAddress := localSocks5Origin(t)
+	originHost, originPortText, err := net.SplitHostPort(originAddress)
+	require.NoError(t, err)
+	originPort, err := net.LookupPort("tcp", originPortText)
+	require.NoError(t, err)
+
+	listenerPort := freeLoopbackPort(t)
+	payload, err := yaml.Marshal(struct {
+		AllowLAN        bool             `yaml:"allow-lan"`
+		LogLevel        string           `yaml:"log-level"`
+		Mode            string           `yaml:"mode"`
+		FindProcessMode string           `yaml:"find-process-mode"`
+		Proxies         []map[string]any `yaml:"proxies"`
+		Listeners       []mihomoListener `yaml:"listeners"`
+		Rules           []string         `yaml:"rules"`
+	}{
+		AllowLAN: true, LogLevel: "error", Mode: "rule", FindProcessMode: "off",
+		Proxies: []map[string]any{{
+			"name": "probe-leaf", "type": "socks5", "server": originHost, "port": originPort,
+			"username": "leaf-user", "password": "leaf-password",
+		}},
+		Listeners: []mihomoListener{{
+			Name: "probe-listener", Type: "socks", Listen: "127.0.0.1", Port: listenerPort, Proxy: "probe-leaf",
+			Users: []mihomoListenerUser{{Username: "probe-user", Password: "probe-password"}},
+		}},
+		Rules: []string{"MATCH,REJECT"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, putMihomoConfig(context.Background(), controller, secret, payload))
+
+	// The listener the product installs accepts an authenticated socks5 client
+	// and the probe reaches the origin through it. The product's own
+	// CheckMihomoListener also accepts the generated credential.
+	t.Setenv("CRYPTO_SECRET", "synthetic-mihomo-real-engine-key")
+	sealed, err := common.SealSecret([]byte("probe-password"), "proxies/password/1")
+	require.NoError(t, err)
+	nodeID := 1
+	listener := &model.Proxy{Id: 1, NodeId: &nodeID, Protocol: "socks5", Host: "127.0.0.1", Port: listenerPort, Username: "probe-user", Password: sealed}
+	require.NoError(t, CheckMihomoListener(context.Background(), listener))
+
+	assert.Equal(t, "mihomo-real-probe", socks5HTTPGet(t, "127.0.0.1", listenerPort, "probe-user", "probe-password", originHost, originPort))
 }

@@ -21,6 +21,7 @@ JOBS = {
     "frontend": "Frontend typecheck, test, and build",
     "e2e_web": "End-to-end (Playwright)",
     "db": "Relay policy, request logs, and database integration",
+    "mihomo_real_engine": "Real mihomo engine verification",
 }
 DB_PACKAGES = ["./common", "./controller", "./model", "./service"]
 CONTRACT_FILES = [
@@ -60,6 +61,14 @@ def classify(paths: list[str], backend_messages_changed: bool = False) -> dict:
             result = dict.fromkeys(JOBS, True)
             packages.update(DB_PACKAGES)
             full_database_matrix = True
+        elif filename == "Dockerfile":
+            # The pinned upstream kernel tag lives here; changing it must rerun
+            # the real-engine check against the matching binary.
+            result["mihomo_real_engine"] = True
+            result.update(backend=True)
+        elif path.name.startswith("mihomo_real_engine") and path.name.endswith("_test.go"):
+            # The real-kernel tests download and run the upstream binary.
+            result.update(backend=True, e2e_web=True, mihomo_real_engine=True)
         elif filename.startswith("web/"):
             result.update(frontend=True, e2e_web=True)
         elif filename.startswith("e2e/web/"):
@@ -328,11 +337,11 @@ def plan(base: str) -> None:
 
 def record() -> None:
     needs = json.loads(os.environ["CI_NEEDS"])
-    mapping = {"backend": "backend", "frontend": "frontend", "e2e_web": "e2e_web", "db": "relay_policy_integration"}
+    mapping = {"backend": "backend", "frontend": "frontend", "e2e_web": "e2e_web", "db": "relay_policy_integration", "mihomo_real_engine": "mihomo_real_engine"}
     planner = needs["scope"]["outputs"]
     completed = {}
     for key, job in mapping.items():
-        if needs[job]["result"] == "success" and planner[key] == "true":
+        if needs.get(job, {}).get("result") == "success" and planner[key] == "true":
             completed[key] = {
                 "packages": json.loads(planner["db_packages"]) if key == "db" else [],
                 "full": planner["db_full"] == "true" if key == "db" else True,

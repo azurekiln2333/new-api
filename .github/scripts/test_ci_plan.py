@@ -25,6 +25,9 @@ class ScopeTests(unittest.TestCase):
             ([".github/workflows/ci.yml"], set(ci_plan.JOBS)),
             (["unknown-build-input.json"], set(ci_plan.JOBS)),
             (["controller/user.go"], {"backend", "e2e_web", "db"}),
+            (["service/mihomo_real_engine_test.go"], {"backend", "e2e_web", "mihomo_real_engine"}),
+            (["Dockerfile"], {"backend", "mihomo_real_engine"}),
+            (["service/mihomo_process.go"], {"backend", "e2e_web", "db"}),
         ]
         for files, expected in cases:
             with self.subTest(files=files):
@@ -146,7 +149,7 @@ class ProofTests(unittest.TestCase):
     def test_changed_release_tree_reuses_only_unaffected_jobs(self):
         delta = ci_plan.classify(["web/src/home.tsx"])
         reused = ci_plan.choose_reuse(self.scope, self.proof, "different-tree", "contract", delta)
-        self.assertEqual(reused, {"backend", "db"})
+        self.assertEqual(reused, {"backend", "db", "mihomo_real_engine"})
 
     def test_partial_database_run_cannot_prove_main_full_matrix(self):
         partial = {**self.proof, "jobs": {"db": {"packages": ["./controller"], "full": False}}}
@@ -223,6 +226,7 @@ class ProofTests(unittest.TestCase):
             "frontend": "false",
             "e2e_web": "false",
             "db": "true",
+            "mihomo_real_engine": "false",
             "db_packages": json.dumps(ci_plan.DB_PACKAGES),
             "db_full": "true",
             "source_sha": self.source,
@@ -251,6 +255,41 @@ class ProofTests(unittest.TestCase):
                 proof = json.loads((Path(tmpdir) / "ci-validation-proof" / "proof.json").read_text(encoding="utf-8"))
                 self.assertEqual("db" in proof["jobs"], expect_db)
                 self.assertIn("backend", proof["jobs"])
+    def test_record_omits_mihomo_when_real_engine_job_fails_or_skips(self):
+        planner_outputs = {
+            "backend": "true",
+            "frontend": "false",
+            "e2e_web": "false",
+            "db": "false",
+            "mihomo_real_engine": "true",
+            "db_packages": json.dumps(ci_plan.DB_PACKAGES),
+            "db_full": "false",
+            "source_sha": self.source,
+            "tree": "tree",
+            "contract": "contract",
+        }
+        for real_result, expect_real in (("success", True), ("failure", False), ("skipped", False)):
+            with self.subTest(real_result=real_result), tempfile.TemporaryDirectory() as tmpdir:
+                needs = {
+                    "scope": {"outputs": planner_outputs},
+                    "backend": {"result": "success"},
+                    "frontend": {"result": "skipped"},
+                    "e2e_web": {"result": "skipped"},
+                    "relay_policy_integration": {"result": "skipped"},
+                    "mihomo_real_engine": {"result": real_result},
+                }
+                env = {
+                    **os.environ,
+                    "CI_NEEDS": json.dumps(needs),
+                    "GITHUB_REPOSITORY": self.repository,
+                    "GITHUB_RUN_ID": "42",
+                    "GITHUB_RUN_ATTEMPT": "1",
+                    "RUNNER_TEMP": tmpdir,
+                }
+                with patch.dict(os.environ, env, clear=True):
+                    ci_plan.record()
+                proof = json.loads((Path(tmpdir) / "ci-validation-proof" / "proof.json").read_text(encoding="utf-8"))
+                self.assertEqual("mihomo_real_engine" in proof["jobs"], expect_real)
 
 
 if __name__ == "__main__":
