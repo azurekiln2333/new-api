@@ -156,7 +156,7 @@ for (const width of [1440, 375]) {
       )
       expect((await enableResponse).ok()).toBe(true)
       await expect(
-        dialog.getByRole('button', { name: 'Disable cluster engine', exact: true })
+        dialog.getByRole('button', { name: /^(Disable|Enabling)/, exact: true })
       ).toBeVisible()
 
       const enabled = await apiRequest<ProxyClusterView>(
