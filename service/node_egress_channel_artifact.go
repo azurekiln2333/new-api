@@ -543,13 +543,9 @@ func HandleNodeEgressArtifactRelay(w http.ResponseWriter, r *http.Request, expec
 		return
 	}
 	snapshot := nodeEgressRuntimeSnapshot()
-	if !nodeEgressSnapshotIsCurrent(snapshot) {
-		writeNodeEgressRelayStatus(w, nodeEgressStatusSyncing)
-		return
-	}
 	source := nodeEgressActiveInstance(snapshot, control.Source, now)
 	target := nodeEgressActiveInstance(snapshot, control.Target, now)
-	if source == nil || target == nil || source.StartedAt != control.SourceStartedAt || target.StartedAt != localStartTime {
+	if !nodeEgressSnapshotFresh(snapshot, now) || source == nil || target == nil || source.StartedAt != control.SourceStartedAt || target.StartedAt != localStartTime {
 		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
 		return
 	}

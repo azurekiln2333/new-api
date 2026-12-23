@@ -212,6 +212,8 @@ func nodeEgressReasonOf(err error) string {
 		return channelEgressReasonTargetTooOld
 	case strings.Contains(message, nodeEgressReasonDisabledChannel):
 		return channelEgressReasonNodeDisabled
+	case strings.Contains(message, nodeEgressReasonDisabledTarget):
+		return channelEgressReasonUnknownNode
 	case strings.Contains(message, nodeEgressReasonOffline), strings.Contains(message, nodeEgressReasonMissingRelayURL):
 		return channelEgressReasonNodeOffline
 	case strings.Contains(message, nodeEgressReasonNotConfigured), strings.Contains(message, nodeEgressReasonLocal):
