@@ -10330,5 +10330,5 @@
   "Sort: Name": "並び替え：名前",
   "Sort: Latency": "並び替え：レイテンシ",
   "Sort: Bound accounts": "並び替え：バインド済みアカウント数",
-  "Connection test failed": "接続テストに失敗しました",
+  "Connection test failed": "接続テストに失敗しました"
 }

@@ -10330,5 +10330,5 @@
   "Sort: Name": "Trier : nom",
   "Sort: Latency": "Trier : latence",
   "Sort: Bound accounts": "Trier : comptes liés",
-  "Connection test failed": "Échec du test de connexion",
+  "Connection test failed": "Échec du test de connexion"
 }
