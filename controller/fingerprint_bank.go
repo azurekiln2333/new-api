@@ -17,6 +17,13 @@ type FingerprintBankStatusResponse struct {
 	Stored int `json:"stored,omitempty"`
 }
 
+// FingerprintBankTaskResponse is the queued background update the console polls
+// after confirming. A repeated click returns the same task while it runs.
+type FingerprintBankTaskResponse struct {
+	service.FingerprintBankTaskState
+	Created bool `json:"created,omitempty"`
+}
+
 // GetFingerprintBankStatus reports the reference bank in use.
 func GetFingerprintBankStatus(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
@@ -40,7 +47,10 @@ func CheckFingerprintBankUpdate(c *gin.Context) {
 	common.ApiSuccess(c, check)
 }
 
-// UpdateFingerprintBank adopts the published release after re-verifying it.
+// UpdateFingerprintBank queues the adoption of the published release after
+// re-verifying the confirmed detector and returns at once. The download,
+// checksum and activation run on the system task runner, so closing the page
+// does not cancel them and a reload finds the same task.
 func UpdateFingerprintBank(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	var request struct {
@@ -53,7 +63,7 @@ func UpdateFingerprintBank(c *gin.Context) {
 			return
 		}
 	}
-	status, err := service.UpdateFingerprintBank(c.Request.Context(), strings.ToLower(strings.TrimSpace(request.DetectorSHA256)), c.GetInt("id"))
+	task, created, err := service.StartFingerprintBankUpdateTask(strings.ToLower(strings.TrimSpace(request.DetectorSHA256)), c.GetInt("id"))
 	if err != nil {
 		statusCode := http.StatusInternalServerError
 		switch {
@@ -63,14 +73,35 @@ func UpdateFingerprintBank(c *gin.Context) {
 		common.ApiErrorStatus(c, statusCode, err)
 		return
 	}
-	params := map[string]any{"built_at": status.BuiltAt, "model_count": status.ModelCount}
-	if status.LastError != "" {
-		// The selection is committed and every instance will use it; this text is
-		// the reason this process has not loaded it yet.
-		params["local_activation_warning"] = status.LastError
+	response := FingerprintBankTaskResponse{
+		FingerprintBankTaskState: service.FingerprintBankTaskState{
+			TaskID: task.TaskID,
+			Status: task.Status,
+			Active: true,
+		},
+		Created: created,
 	}
-	recordManageAudit(c, "fingerprint_bank.update", params)
-	common.ApiSuccess(c, status)
+	// The queued request itself is audited here; the final outcome is written by
+	// the task runner through the same durable audit path the reset uses.
+	recordManageAudit(c, "fingerprint_bank.update_started", map[string]any{"task_id": task.TaskID})
+	common.ApiSuccess(c, response)
+}
+
+// GetFingerprintBankUpdateTask reports the newest bank update task so a
+// reloaded page or another instance sees an update already in progress or its
+// finished outcome.
+func GetFingerprintBankUpdateTask(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	state, err := service.FingerprintBankUpdateTaskSnapshot()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if state == nil {
+		common.ApiSuccess(c, nil)
+		return
+	}
+	common.ApiSuccess(c, FingerprintBankTaskResponse{FingerprintBankTaskState: *state})
 }
 
 // ResetFingerprintBank returns every instance to the built-in bank.

@@ -131,11 +131,14 @@ func newPublishedBankServer(t *testing.T, fixture *publishedBankFixture) *httpte
 func useFingerprintBankTestDB(t *testing.T) {
 	t.Helper()
 	database := useNodeSync(t)
-	require.NoError(t, database.AutoMigrate(&model.FingerprintBank{}, &model.FingerprintBankChunk{}))
+	require.NoError(t, database.AutoMigrate(&model.FingerprintBank{}, &model.FingerprintBankChunk{},
+		&model.SystemTask{}, &model.SystemTaskLock{}, &model.AuditEventOutbox{}, &model.AuditLog{}))
 	t.Cleanup(func() {
-		require.NoError(t, database.Migrator().DropTable(&model.FingerprintBank{}, &model.FingerprintBankChunk{}))
+		require.NoError(t, database.Migrator().DropTable(&model.FingerprintBank{}, &model.FingerprintBankChunk{},
+			&model.SystemTask{}, &model.SystemTaskLock{}, &model.AuditEventOutbox{}, &model.AuditLog{}))
 	})
 	resetFingerprintBankState()
+	t.Cleanup(resetFingerprintBankState)
 }
 
 func resetFingerprintBankState() {
@@ -546,4 +549,184 @@ func TestFingerprintBankFallsBackToBuiltinOnLoadError(t *testing.T) {
 	status := currentFingerprintBankStatus()
 	assert.Equal(t, "builtin", status.Source)
 	assert.NotEmpty(t, status.LastError)
+}
+
+// runNewestFingerprintBankUpdateTask claims the newest pending bank update task
+// the way the system task runner does, runs the handler on it and returns the
+// finished task row.
+func runNewestFingerprintBankUpdateTask(t *testing.T) *model.SystemTask {
+	t.Helper()
+	task, err := model.GetActiveSystemTask(model.SystemTaskTypeFingerprintBankUpdate)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	claimed, ok, err := model.ClaimSystemTask(task.ID, model.SystemTaskTypeFingerprintBankUpdate, "test-runner", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	require.True(t, ok)
+	fingerprintBankUpdateHandler{}.Run(context.Background(), claimed, "test-runner")
+	finished, err := model.GetSystemTaskByTaskID(claimed.TaskID)
+	require.NoError(t, err)
+	require.NotNil(t, finished)
+	return finished
+}
+
+// storedAuditActions lists the actions of the audit rows delivered for the bank
+// update.
+func storedAuditActions(t *testing.T) []string {
+	t.Helper()
+	model.DrainAuditOutbox(context.Background())
+	var rows []model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("action LIKE ?", "fingerprint_bank.%").Order("id").Find(&rows).Error)
+	actions := make([]string, 0, len(rows))
+	for _, row := range rows {
+		actions = append(actions, row.Action)
+	}
+	return actions
+}
+
+func bankDetectorSHA256(t *testing.T, fixture *publishedBankFixture) string {
+	t.Helper()
+	bundle, err := lmfp.ParseBundle(fixture.bundle)
+	require.NoError(t, err)
+	return bundle.Detector().SHA256
+}
+
+// stubFingerprintBankFetcher points the bank update at a local published server
+// for the rest of the test, the way the production fetcher is fixed to the two
+// official hosts.
+func stubFingerprintBankFetcher(t *testing.T, sources ...string) {
+	t.Helper()
+	previous := newFingerprintBankFetcherForUpdate
+	newFingerprintBankFetcherForUpdate = func() *fingerprintBankFetcher {
+		return testFetcher(sources...)
+	}
+	t.Cleanup(func() { newFingerprintBankFetcherForUpdate = previous })
+}
+
+func assertEqualsOfficialBank(t *testing.T, status FingerprintBankStatus, latest *publishedBankFixture) {
+	t.Helper()
+	assert.Equal(t, model.FingerprintBankSourceOfficial, status.Source)
+	assert.Equal(t, latest.builtAt, status.BuiltAt)
+	assert.Equal(t, fingerprintBankSHA256Hex(latest.bundle), status.BankSHA256)
+	assert.Equal(t, fingerprintBankSHA256Hex(latest.detector), status.DetectorSHA256)
+}
+
+func startFingerprintBankTask(t *testing.T, expectedDetector string, actorID int) (*model.SystemTask, bool) {
+	t.Helper()
+	task, created, err := StartFingerprintBankUpdateTask(expectedDetector, actorID)
+	require.NoError(t, err)
+	return task, created
+}
+
+func TestFingerprintBankBackgroundUpdateRunsOnce(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := newPublishedBankServer(t, latest)
+	stubFingerprintBankFetcher(t, server.URL+"/data/")
+
+	first, created := startFingerprintBankTask(t, bankDetectorSHA256(t, latest), 7)
+	require.True(t, created)
+	// A second click while the first update is still pending returns the same
+	// task instead of starting another download.
+	second, created := startFingerprintBankTask(t, "", 9)
+	assert.False(t, created)
+	assert.Equal(t, first.TaskID, second.TaskID)
+	var count int64
+	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("type = ?", model.SystemTaskTypeFingerprintBankUpdate).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+
+	finished := runNewestFingerprintBankUpdateTask(t)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+	var result FingerprintBankTaskResult
+	require.NoError(t, common.UnmarshalJsonStr(finished.Result, &result))
+	assertEqualsOfficialBank(t, result.Status, latest)
+
+	// The committed bank is active and the audit trail names the operator.
+	assertEqualsOfficialBank(t, FingerprintBankStatusSnapshot(), latest)
+	assert.Equal(t, []string{"fingerprint_bank.update_started", "fingerprint_bank.update"}, storedAuditActions(t))
+
+	// Once finished a new update can start again.
+	_, created = startFingerprintBankTask(t, "", 7)
+	assert.True(t, created)
+}
+
+func TestFingerprintBankBackgroundUpdateStatusReportsActiveAndOutcome(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := newPublishedBankServer(t, latest)
+	stubFingerprintBankFetcher(t, server.URL+"/data/")
+
+	// No task has ever run.
+	state, err := FingerprintBankUpdateTaskSnapshot()
+	require.NoError(t, err)
+	assert.Nil(t, state)
+
+	queued, _ := startFingerprintBankTask(t, "", 7)
+	state, err = FingerprintBankUpdateTaskSnapshot()
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.Equal(t, queued.TaskID, state.TaskID)
+	assert.True(t, state.Active)
+
+	runNewestFingerprintBankUpdateTask(t)
+	state, err = FingerprintBankUpdateTaskSnapshot()
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.False(t, state.Active)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, state.Status)
+	require.NotNil(t, state.BankStatus)
+	assertEqualsOfficialBank(t, *state.BankStatus, latest)
+}
+
+func TestFingerprintBankBackgroundUpdateKeepsOldBankOnFailure(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	require.NoError(t, fingerprintBankAdoptForTest(t, newPublishedBankFixture(t, "2026-12-22T02:55:47Z", nil)))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	stubFingerprintBankFetcher(t, server.URL+"/data/")
+
+	_, created := startFingerprintBankTask(t, "", 7)
+	require.True(t, created)
+	finished := runNewestFingerprintBankUpdateTask(t)
+	assert.Equal(t, model.SystemTaskStatusFailed, finished.Status)
+	assert.Contains(t, finished.Error, "HTTP 503")
+
+	// Scoring keeps using the bank that was active before the failed update.
+	status := FingerprintBankStatusSnapshot()
+	assert.Equal(t, model.FingerprintBankSourceOfficial, status.Source)
+	assert.Equal(t, "2026-12-22T02:55:47Z", status.BuiltAt)
+	assert.Equal(t, []string{"fingerprint_bank.update_started", "fingerprint_bank.update_failed"}, storedAuditActions(t))
+
+	state, err := FingerprintBankUpdateTaskSnapshot()
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	assert.False(t, state.Active)
+	assert.Contains(t, state.Error, "HTTP 503")
+
+	// A failed update leaves no active task, so the operator can retry.
+	_, created = startFingerprintBankTask(t, "", 7)
+	assert.True(t, created)
+}
+
+func TestFingerprintBankBackgroundUpdateRejectsDirectoryOverride(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	t.Setenv("FINGERPRINT_DATA_DIR", t.TempDir())
+	stubFingerprintBankFetcher(t, "https://example.invalid/data/")
+
+	_, _, err := StartFingerprintBankUpdateTask("", 7)
+	require.ErrorIs(t, err, ErrFingerprintBankDirectoryOverride)
+}
+
+func TestFingerprintBankBackgroundUpdateRejectsChangedRelease(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	latest := newPublishedBankFixture(t, "2026-12-23T00:00:00Z", nil)
+	server := newPublishedBankServer(t, latest)
+	stubFingerprintBankFetcher(t, server.URL+"/data/")
+
+	_, _, err := StartFingerprintBankUpdateTask(strings.Repeat("0", 64), 7)
+	require.ErrorIs(t, err, ErrFingerprintBankChanged)
+	var count int64
+	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("type = ?", model.SystemTaskTypeFingerprintBankUpdate).Count(&count).Error)
+	assert.Zero(t, count)
 }
