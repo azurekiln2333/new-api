@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -251,6 +252,30 @@ func TestFingerprintBankCheckHonoursDirectoryOverride(t *testing.T) {
 
 	_, err := fingerprintBankCheck(context.Background(), fetcher)
 	require.ErrorIs(t, err, ErrFingerprintBankDirectoryOverride)
+}
+
+func TestFingerprintBankCheckBoundsTheWholeCheck(t *testing.T) {
+	useFingerprintBankTestDB(t)
+	previous := fingerprintBankCheckTimeout
+	fingerprintBankCheckTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { fingerprintBankCheckTimeout = previous })
+
+	hang := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-hang:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(hang)
+		server.Close()
+	})
+	fetcher := testFetcher(server.URL+"/data/", server.URL+"/mirror/")
+
+	_, err := fingerprintBankCheck(context.Background(), fetcher)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "timed out after")
 }
 
 func TestFingerprintBankUpdateAdoptsAndPersists(t *testing.T) {
