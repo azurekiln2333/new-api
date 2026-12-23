@@ -20,7 +20,12 @@ import {
   readClusterShowOffline,
   writeClusterShowOffline,
 } from '../lib/mihomo-engine-status'
-import type { ClusterEngineSummary, MihomoSettings, ProxyCluster } from '../types'
+import type {
+  ClusterEngineSummary,
+  ClusterNode,
+  MihomoSettings,
+  ProxyCluster,
+} from '../types'
 
 /**
  * Managed cluster engine panel: one switch, a summary line, the per-instance
@@ -73,9 +78,15 @@ export function ClusterEnginePanel(props: {
   const enabled = data?.local_enabled ?? false
   const nodes = data?.nodes ?? []
   const offlineCount = nodes.filter(isClusterNodeOffline).length
+  // Master first, then local, then natural name order; the list sorts the same
+  // way as the system instances panel.
+  const sorted = [...nodes].sort((a, b) => {
+    const rank = (node: ClusterNode) => (node.is_master ? 0 : 1)
+    return rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true })
+  })
   const visible = showOffline
-    ? nodes
-    : nodes.filter((node) => !isClusterNodeOffline(node))
+    ? sorted
+    : sorted.filter((node) => !isClusterNodeOffline(node))
   const summary = props.summary
 
   const toggleOffline = (value: boolean) => {
@@ -173,6 +184,7 @@ export function ClusterEnginePanel(props: {
             <thead className='text-muted-foreground'>
               <tr>
                 <th className='p-2 text-start font-medium'>{t('Name')}</th>
+                <th className='p-2 text-start font-medium'>{t('Domain')}</th>
                 <th className='p-2 text-start font-medium'>{t('Status')}</th>
                 <th className='p-2 text-start font-medium'>{t('Applied')}</th>
               </tr>
@@ -181,6 +193,15 @@ export function ClusterEnginePanel(props: {
               {visible.map((node) => (
                 <tr key={node.name} className='border-t' data-node={node.name}>
                   <td className='p-2 break-all'>{node.name}</td>
+                  <td className='p-2 break-all'>
+                    {node.domain ? (
+                      node.domain
+                    ) : (
+                      <span className='text-muted-foreground'>
+                        {t('Not set')}
+                      </span>
+                    )}
+                  </td>
                   <td className='p-2'>
                     <Badge variant={clusterStatusVariant(node)}>
                       {clusterStatusText(node, t)}

@@ -183,6 +183,9 @@ test('cluster engine tab lists instances with reason and hides offline until tog
   })
   // Default tab is the cluster engine tab.
   await within(dialog).findByText('hk-1')
+  expect(within(dialog).getByText('hk-1.example.invalid')).toBeVisible()
+  // An instance without a domain shows the placeholder instead of a blank cell.
+  expect(within(dialog).getByText('Not set')).toBeVisible()
   expect(within(dialog).getByText('us-1')).toBeVisible()
   expect(within(dialog).queryByText('lost-1')).not.toBeInTheDocument()
   // Bounded failure reason and advice are visible for the failed instance.

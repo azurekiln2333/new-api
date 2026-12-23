@@ -160,6 +160,8 @@ export interface ClusterNode {
   name: string
   domain: string
   online: boolean
+  /** Master instances sort first (same rule as the system instances panel). */
+  is_master?: boolean
   status:
     | 'disabled'
     | 'pending'
