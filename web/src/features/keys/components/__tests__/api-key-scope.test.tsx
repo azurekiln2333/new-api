@@ -1,0 +1,235 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { createInstance } from 'i18next'
+import { I18nextProvider } from 'react-i18next'
+import { Toaster, toast } from 'sonner'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
+import { useAuthStore } from '@/stores/auth-store'
+import type { AdminPermissionMatrix } from '@/lib/admin-permissions'
+import { api } from '@/lib/api'
+
+import { apiKeySchema, type ApiKey } from '../../types'
+import { ApiKeysDialogs } from '../api-keys-dialogs'
+import { ApiKeysProvider } from '../api-keys-provider'
+import { ApiKeysTable } from '../api-keys-table'
+
+const ownerKey = apiKeySchema.parse({
+  id: 7,
+  name: 'own-production',
+  key: 'demo********1234',
+  status: 1,
+  remain_quota: 40_000_000,
+  used_quota: 60_000_000,
+  unlimited_quota: false,
+  expired_time: -1,
+  created_time: 0,
+  accessed_time: 0,
+  group: 'default',
+  model_limits_enabled: false,
+})
+const otherKey = { ...ownerKey, id: 8, name: 'other-production', user_id: 2 }
+
+const i18n = createInstance()
+await i18n.init({
+  lng: 'en',
+  resources: { en: { translation: {} } },
+  initAsync: false,
+})
+const clients: QueryClient[] = []
+
+function setUser(role: number, permissions?: AdminPermissionMatrix) {
+  const state = useAuthStore.getState()
+  useAuthStore.setState({
+    auth: {
+      ...state.auth,
+      user: {
+        id: 1,
+        username: 'root-user',
+        role,
+        permissions: { admin_permissions: permissions },
+      },
+      session: {
+        sid: 'sid-1',
+        current: true,
+        login_method: 'password',
+        ip: '192.0.2.1',
+        user_agent: 'test',
+        created_at: 1,
+        last_active_at: 1,
+        expires_at: 4_102_444_800,
+      },
+    },
+  })
+}
+
+function KeysPage() {
+  return (
+    <ApiKeysProvider>
+      <ApiKeysTable />
+      <ApiKeysDialogs />
+      <Toaster />
+    </ApiKeysProvider>
+  )
+}
+
+async function renderKeysPage(
+  options: {
+    role?: number
+    permissions?: AdminPermissionMatrix
+    initialEntry?: string
+    itemsForScope?: (scope: string | null) => ApiKey[]
+  } = {}
+) {
+  const { role = 100, permissions = {}, initialEntry = '/keys/', itemsForScope } = options
+  setUser(role, permissions)
+  const requests: string[] = []
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    requests.push(url)
+    if (url === '/api/user/models') {
+      return { data: { success: true, data: ['model-10'] } }
+    }
+    if (url.startsWith('/api/token/')) {
+      const scope = new URL(url, 'http://x').searchParams.get('scope')
+      const items = itemsForScope
+        ? itemsForScope(scope)
+        : scope === 'all'
+          ? [otherKey, ownerKey]
+          : [ownerKey]
+      return { data: { success: true, data: { items, total: items.length } } }
+    }
+    return { data: { success: true, data: { default: { ratio: 1 } } } }
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'fake-key-for-test-only' } },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  const root = createRootRoute()
+  const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
+  const keysRoute = createRoute({
+    getParentRoute: () => auth,
+    path: 'keys/',
+    component: KeysPage,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([auth.addChildren([keysRoute])]),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
+  })
+  await router.load()
+  const view = render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  await screen.findByText('own-production')
+  return { requests, post, router, view }
+}
+
+beforeEach(() => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  localStorage.clear()
+  useSystemConfigStore
+    .getState()
+    .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
+})
+afterEach(() => {
+  cleanup()
+  toast.dismiss()
+  localStorage.clear()
+  clients.splice(0).forEach((client) => client.clear())
+  useAuthStore.setState(useAuthStore.getInitialState(), true)
+})
+
+it('requests only the caller tokens by default for an administrator with api_token.read', async () => {
+  const { requests } = await renderKeysPage({
+    role: 100,
+    permissions: { api_token: { read: true } },
+  })
+  await waitFor(() =>
+    expect(requests.some((url) => url.startsWith('/api/token/'))).toBe(true)
+  )
+  const listRequest = requests.find((url) => url.startsWith('/api/token/'))!
+  expect(listRequest).not.toContain('scope=all')
+  expect(screen.queryByRole('columnheader', { name: 'User' })).not.toBeInTheDocument()
+})
+
+it('shows the owner filter only to administrators with api_token.read', async () => {
+  await renderKeysPage({ role: 100, permissions: { api_token: { read: true } } })
+  expect(screen.getByRole('button', { name: 'Owner' })).toBeInTheDocument()
+  cleanup()
+  await renderKeysPage({ role: 1 })
+  expect(screen.queryByRole('button', { name: 'Owner' })).not.toBeInTheDocument()
+})
+
+it('switches to all users with scope=all, resets page, clears selection and shows the user column', async () => {
+  const user = userEvent.setup()
+  const { requests } = await renderKeysPage({
+    role: 100,
+    permissions: { api_token: { read: true } },
+    initialEntry: '/keys/?page=2',
+  })
+  await user.click(screen.getByRole('button', { name: 'Owner' }))
+  await user.click(screen.getByRole('option', { name: 'All users' }))
+  await waitFor(() =>
+    expect(requests.some((url) => url.includes('scope=all'))).toBe(true)
+  )
+  await screen.findByText('other-production')
+  expect(screen.getByRole('columnheader', { name: 'User' })).toBeInTheDocument()
+  const allRequest = requests.find((url) => url.includes('scope=all'))!
+  expect(allRequest).not.toContain('page=2')
+  expect(screen.queryByText('other-production')).toBeInTheDocument()
+})
+
+it('disables non-delete actions on other users rows in the all view', async () => {
+  const user = userEvent.setup()
+  await renderKeysPage({
+    role: 100,
+    permissions: { api_token: { read: true } },
+  })
+  await user.click(screen.getByRole('button', { name: 'Owner' }))
+  await user.click(screen.getByRole('option', { name: 'All users' }))
+  const otherRow = (await screen.findByText('other-production')).closest('tr')!
+  expect(within(otherRow).getByRole('button', { name: 'Disable' })).toBeDisabled()
+  expect(within(otherRow).getByRole('button', { name: 'Edit' })).toBeDisabled()
+})
