@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -240,52 +239,4 @@ func SyncLocalMihomoClusterNow(ctx context.Context) (int, error) {
 	default:
 		return 0, ErrMihomoSync
 	}
-}
-
-// IsLocalNodeSelfEligible reports whether the local node can serve egress
-// directly without cross-node forwarding (used when no remote relay URL/domain
-// is configured and there are no other online cluster instances requiring hops).
-func IsLocalNodeSelfEligible(instances []*model.SystemInstance, localNodeName string, now int64) bool {
-	if localNodeName == "" {
-		return false
-	}
-	onlineCount := 0
-	localOnline := false
-	for _, instance := range instances {
-		if instance == nil {
-			continue
-		}
-		if instance.LastSeenAt > 0 && now >= instance.LastSeenAt && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds {
-			onlineCount++
-			if instance.NodeName == localNodeName {
-				localOnline = true
-			}
-		}
-	}
-	if !localOnline || onlineCount != 1 {
-		return false
-	}
-	publication := nodeEgressSnapshotPublication.Load()
-	if publication == nil || publication.runtime == nil || !nodeEgressSnapshotIsCurrent(publication.runtime) {
-		return false
-	}
-	return nodeEgressLocalApplied(publication.runtime.Revision) && nodeEgressLocalChannelsApplied(publication.channelRevision)
-}
-
-// LocalEgressSelfProbe verifies local-only readiness on a single-node deployment.
-func LocalEgressSelfProbe(instances []*model.SystemInstance, instance *model.SystemInstance) (NodeEgressProbeObservation, bool) {
-	now := common.GetTimestamp()
-	if instance == nil || instance.NodeName != common.GetNodeIdentity().Name {
-		return NodeEgressProbeObservation{}, false
-	}
-	if !IsLocalNodeSelfEligible(instances, instance.NodeName, now) {
-		return NodeEgressProbeObservation{}, false
-	}
-	zero := int64(0)
-	return NodeEgressProbeObservation{
-		Eligible:  true,
-		LatencyMs: &zero,
-		CheckedAt: &now,
-		Reason:    "",
-	}, true
 }

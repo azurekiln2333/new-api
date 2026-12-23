@@ -507,10 +507,12 @@ func newNodeDomainClient(targetNode, origin string) (*http.Client, error) {
 	wsURL := "wss://" + parsed.Host + NodeEgressInternalPath
 
 	transport := &http.Transport{
-		Proxy:                 nil,
-		DisableKeepAlives:     true,
-		DisableCompression:    true,
-		ResponseHeaderTimeout: nodeEgressProbeTimeout,
+		Proxy:              nil,
+		DisableKeepAlives:  true,
+		DisableCompression: true,
+		// The public domain path is slower than an internal hop. Forwarding
+		// replaces this timeout, so it only bounds a probe and its dial.
+		ResponseHeaderTimeout: nodeEgressDomainProbeTimeout,
 		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			dialer := websocket.Dialer{
 				Proxy:            nil,
@@ -544,7 +546,7 @@ func newNodeDomainClient(targetNode, origin string) (*http.Client, error) {
 	transport.DisableKeepAlives = true
 	return &http.Client{
 		Transport:     transport,
-		Timeout:       nodeEgressProbeTimeout,
+		Timeout:       nodeEgressDomainProbeTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }
