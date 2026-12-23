@@ -123,6 +123,22 @@ func NodeEgressWSHandlerForTest(expectedOrigin, localNodeName string, localStart
 	return nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName, localStartTime, domainMode)
 }
 
+// NodeEgressWSUpgradeReadLimitForTest lets a test shorten the pre-upgrade read deadline.
+func NodeEgressWSUpgradeReadLimitForTest(limit time.Duration) func() {
+	requireTestProcess("NodeEgressWSUpgradeReadLimitForTest")
+	previous := nodeEgressWSReadLimit.Load()
+	nodeEgressWSReadLimit.Store(int64(limit))
+	return func() { nodeEgressWSReadLimit.Store(previous) }
+}
+
+// NodeEgressWSHandshakeForTest overrides the tunnel WebSocket handshake timeout.
+func NodeEgressWSHandshakeForTest(timeout time.Duration) func() {
+	requireTestProcess("NodeEgressWSHandshakeForTest")
+	previous := nodeEgressWSTunnelHandshake.Load()
+	nodeEgressWSTunnelHandshake.Store(int64(timeout))
+	return func() { nodeEgressWSTunnelHandshake.Store(previous) }
+}
+
 // NodeEgressWSControlHeaderForTest exposes the bridge control header name.
 func NodeEgressWSControlHeaderForTest() string {
 	requireTestProcess("NodeEgressWSControlHeaderForTest")
