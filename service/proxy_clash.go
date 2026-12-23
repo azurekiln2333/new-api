@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -30,11 +31,15 @@ type ClashProxyGroup struct {
 	Name    string   `json:"name" yaml:"name"`
 	Type    string   `json:"type" yaml:"type"`
 	Proxies []string `json:"proxies" yaml:"proxies"`
+	Use     []string `json:"use,omitempty" yaml:"use,omitempty"`
 }
 
 type ClashSubscription struct {
 	Nodes  []model.ProxyNodeInput
 	Groups []ClashProxyGroup
+	// Providers are the source proxy-providers (remote node lists included)
+	// kept so the engine plan can expand them after a restart.
+	Providers []storedClashProvider
 }
 
 type ClashSubscriptionImport struct {
@@ -147,8 +152,9 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 		}
 	}
 	var root struct {
-		Proxies []map[string]any `yaml:"proxies"`
-		Groups  []map[string]any `yaml:"proxy-groups"`
+		Proxies   []map[string]any `yaml:"proxies"`
+		Groups    []map[string]any `yaml:"proxy-groups"`
+		Providers []map[string]any `yaml:"proxy-providers"`
 	}
 	if document.Content[0].Decode(&root) != nil || root.Proxies == nil || len(root.Proxies) > 2000 || len(root.Groups) > 500 {
 		return nil, ErrClashSubscriptionInvalid
@@ -161,6 +167,19 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 			return nil, ErrClashSubscriptionInvalid
 		}
 		group := ClashProxyGroup{Name: name, Type: kind, Proxies: []string{}}
+		if raw, present := mapping["use"]; present {
+			items, ok := raw.([]any)
+			if !ok || len(items) > 200 {
+				return nil, ErrClashSubscriptionInvalid
+			}
+			for _, item := range items {
+				providerName, ok := item.(string)
+				if !ok || !utf8.ValidString(providerName) || len(providerName) > 128 || strings.ContainsFunc(providerName, unicode.IsControl) {
+					return nil, ErrClashSubscriptionInvalid
+				}
+				group.Use = append(group.Use, providerName)
+			}
+		}
 		if raw, present := mapping["proxies"]; present {
 			items, ok := raw.([]any)
 			if !ok || len(items) > 2000 {
@@ -177,7 +196,11 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 		groups = append(groups, group)
 	}
 	parsed := &ClashSubscription{Nodes: make([]model.ProxyNodeInput, 0, len(root.Proxies)), Groups: groups}
+	if root.Proxies == nil {
+		root.Proxies = []map[string]any{}
+	}
 	names := make(map[string]bool, len(root.Proxies)+len(root.Groups))
+	dialerTargets := map[string][]string{}
 	for _, mapping := range root.Proxies {
 		name, nameOK := mapping["name"].(string)
 		kind, typeOK := mapping["type"].(string)
@@ -185,6 +208,9 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 			return nil, ErrClashSubscriptionInvalid
 		}
 		names[name] = true
+		if strings.EqualFold(kind, "direct") {
+			continue
+		}
 		server, _ := mapping["server"].(string)
 		port := 0
 		if raw, present := mapping["port"]; present {
@@ -215,6 +241,7 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 		}
 		node := model.ProxyNodeInput{Name: name, Type: kind, Server: server, Port: port, Config: config, Supported: supported, UnsupportedReason: reason}
 		parsed.Nodes = append(parsed.Nodes, node)
+		dialerTargets[name] = clashMappingDialers(mapping)
 	}
 	groupNames := map[string]bool{}
 	for _, group := range groups {
@@ -225,12 +252,182 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 	}
 	for _, group := range groups {
 		for _, member := range group.Proxies {
-			if !names[member] && !groupNames[member] && member != "DIRECT" && member != "REJECT" && member != "REJECT-DROP" && member != "PASS" {
+			if !names[member] && !groupNames[member] && !clashGroupTargetBuiltin(member) {
 				return nil, ErrClashSubscriptionInvalid
 			}
 		}
 	}
+	// dialer-proxy targets resolve against the parsed nodes and groups. A
+	// target that does not exist or a chain that loops back marks only that
+	// node unsupported, with the reason, instead of failing the import.
+	for i := range parsed.Nodes {
+		node := &parsed.Nodes[i]
+		if !node.Supported {
+			continue
+		}
+		if reason := clashNodeDialerReason(node.Name, dialerTargets, names, groupNames); reason != "" {
+			node.Supported, node.UnsupportedReason = false, reason
+		}
+	}
+	providers, err := parseClashProviders(root.Providers, names, groupNames)
+	if err != nil {
+		return nil, err
+	}
+	parsed.Providers = providers
 	return parsed, nil
+}
+
+// clashGroupTargetBuiltin reports the built-in group members Clash allows.
+func clashGroupTargetBuiltin(member string) bool {
+	switch member {
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL":
+		return true
+	}
+	return false
+}
+
+// clashNodeDialerReason validates dialer-proxy after the subscription's names
+// are known: a missing target, a built-in target or a chain that loops back
+// marks only that node unsupported, never the whole import.
+func clashNodeDialerReason(nodeName string, dialers map[string][]string, nodeNames, groupNames map[string]bool) string {
+	targets := dialers[nodeName]
+	if len(targets) == 0 {
+		return ""
+	}
+	for _, target := range targets {
+		if target == nodeName {
+			return "Proxy chain loops back to the node"
+		}
+		if clashBuiltinTargets[target] {
+			return "Proxy chain target is not a supported target"
+		}
+		if !nodeNames[target] && !groupNames[target] {
+			return "Proxy chain target does not exist"
+		}
+	}
+	// A node-to-node chain that reaches its own start is a loop; walking into
+	// a group ends the walk because the group resolves its own selection.
+	visited := map[string]bool{nodeName: true}
+	current := targets[0]
+	for steps := 0; steps < len(dialers)+1; steps++ {
+		if !nodeNames[current] {
+			return ""
+		}
+		if visited[current] {
+			return "Proxy chain loops back to the node"
+		}
+		visited[current] = true
+		next := dialers[current]
+		if len(next) == 0 {
+			return ""
+		}
+		current = next[0]
+	}
+	return "Proxy chain loops back to the node"
+}
+
+// parseClashProviders normalizes proxy-providers. Remote HTTP providers are
+// fetched through the subscription's own outbound restrictions; file providers
+// are kept as a hint that the file must be uploaded instead of read from disk.
+func parseClashProviders(entries []map[string]any, nodeNames, groupNames map[string]bool) ([]storedClashProvider, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	if len(entries) > 100 {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	providers := make([]storedClashProvider, 0, len(entries))
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		name, _ := entry["name"].(string)
+		kind, _ := entry["type"].(string)
+		if name == "" || kind == "" || utf8.RuneCountInString(name) > 128 || !utf8.ValidString(name+kind) || strings.ContainsFunc(name+kind, unicode.IsControl) || seen[name] {
+			return nil, ErrClashSubscriptionInvalid
+		}
+		if name == "" || (kind != "http" && kind != "file") {
+			return nil, ErrClashSubscriptionInvalid
+		}
+		seen[name] = true
+		provider := storedClashProvider{Name: name, Type: kind}
+		if value, ok := entry["url"].(string); ok && len(value) <= 8192 && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl) {
+			provider.URL = value
+		}
+		if value, ok := entry["path"].(string); ok && len(value) <= 1024 && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl) {
+			provider.Path = value
+		}
+		if value, ok := entry["filter"].(string); ok && len(value) <= 1024 {
+			if _, err := regexp.Compile(value); err != nil {
+				return nil, ErrClashSubscriptionInvalid
+			}
+			provider.Filter = value
+		}
+		if value, ok := entry["exclude-filter"].(string); ok && len(value) <= 1024 {
+			if _, err := regexp.Compile(value); err != nil {
+				return nil, ErrClashSubscriptionInvalid
+			}
+			provider.Exclude = value
+		}
+		if override, ok := entry["override"].(map[string]any); ok {
+			if dialer, ok := override["dialer-proxy"].(string); ok && validClashTarget(dialer) {
+				provider.Dialer = dialer
+			}
+		}
+		if dialer, ok := entry["dialer-proxy"].(string); ok && validClashTarget(dialer) {
+			provider.Dialer = dialer
+		}
+		if provider.Dialer != "" {
+			if !nodeNames[provider.Dialer] && !groupNames[provider.Dialer] {
+				provider.Dialer = ""
+				provider.Skipped = "Proxy chain target does not exist"
+			}
+		}
+		if kind == "file" || provider.URL == "" {
+			provider.NeedUpload = true
+			providers = append(providers, provider)
+			continue
+		}
+		lists, fetchErr := fetchClashProvider(provider.URL)
+		if fetchErr != nil {
+			provider.Skipped = "Provider could not be fetched"
+			providers = append(providers, provider)
+			continue
+		}
+		provider.Nodes = lists
+		providers = append(providers, provider)
+	}
+	return providers, nil
+}
+
+// fetchClashProvider downloads one HTTP proxy-provider with the same outbound
+// limits as a subscription fetch, and returns its decoded node list.
+func fetchClashProvider(rawURL string) ([]map[string]any, error) {
+	if rawURL == "" || len(rawURL) > 8192 {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || parsed.Opaque != "" {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	body, err := FetchClashSubscription(context.Background(), rawURL)
+	if err != nil {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	decoder := yaml.NewDecoder(strings.NewReader(string(body)))
+	var document yaml.Node
+	if decoder.Decode(&document) != nil || len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	var root struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if document.Content[0].Decode(&root) != nil || len(root.Proxies) > 2000 {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	return root.Proxies, nil
+}
+
+func validClashTarget(name string) bool {
+	return name != "" && utf8.RuneCountInString(name) <= 255 && utf8.ValidString(name) && !strings.ContainsFunc(name, unicode.IsControl)
 }
 
 // ClashNodeUnsupportedReason validates the self-contained node vocabulary
@@ -239,7 +436,7 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 // The sync path repeats this check on decrypted persisted input.
 func ClashNodeUnsupportedReason(mapping map[string]any) string {
 	kind, _ := mapping["type"].(string)
-	commonKeys := " name type server port udp tfo mptcp ip-version tls servername sni alpn skip-cert-verify client-fingerprint fingerprint network ws-opts grpc-opts "
+	commonKeys := " name type server port udp tfo mptcp ip-version tls servername sni alpn skip-cert-verify client-fingerprint fingerprint network ws-opts grpc-opts dialer-proxy "
 	protocolKeys := ""
 	switch kind {
 	case "ss":
@@ -270,7 +467,7 @@ func ClashNodeUnsupportedReason(mapping map[string]any) string {
 			}
 		}
 	}
-	for _, key := range []string{"password", "username", "uuid", "cipher", "network", "servername", "sni", "client-fingerprint", "fingerprint", "ip-version", "flow", "packet-encoding", "obfs", "obfs-password", "ports"} {
+	for _, key := range []string{"password", "username", "uuid", "cipher", "network", "servername", "sni", "client-fingerprint", "fingerprint", "ip-version", "flow", "packet-encoding", "obfs", "obfs-password", "ports", "dialer-proxy"} {
 		if value, present := mapping[key]; present {
 			text, ok := value.(string)
 			if !ok || len(text) > 8192 || strings.ContainsFunc(text, unicode.IsControl) {
@@ -407,9 +604,22 @@ func ImportClashSubscription(ctx context.Context, input ClashSubscriptionImport)
 	if parsed.Groups == nil {
 		groups = []byte("[]")
 	}
+	groupSource, err := common.Marshal(struct {
+		Groups []ClashProxyGroup `json:"groups"`
+	}{Groups: parsed.Groups})
+	if err != nil {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	providersJSON, err := common.Marshal(parsed.Providers)
+	if err != nil {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	if parsed.Providers == nil {
+		providersJSON = []byte("[]")
+	}
 	result := &ClashImportResult{Unsupported: make([]ClashUnsupportedNode, 0), Catalog: BuildClashSubscriptionCatalogWithMihomo(parsed, ClashMihomoSettingsEnabled(ctx))}
 	err = model.ProxyTransaction(ctx, func(tx *gorm.DB) error {
-		subscription, err := model.SaveProxySubscriptionTx(tx, input.SubscriptionID, model.ProxySubscriptionInput{Name: input.Name, Source: input.Source, URL: input.URL, Groups: string(groups)})
+		subscription, err := model.SaveProxySubscriptionTx(tx, input.SubscriptionID, model.ProxySubscriptionInput{Name: input.Name, Source: input.Source, URL: input.URL, Groups: string(groups), GroupSource: string(groupSource), ProvidersJson: string(providersJSON)})
 		if err != nil {
 			return err
 		}

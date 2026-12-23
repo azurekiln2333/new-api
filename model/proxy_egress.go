@@ -66,6 +66,8 @@ type EgressGroup struct {
 	Kind     string `gorm:"type:varchar(32);not null;default:''" json:"kind"`
 	Selected string `gorm:"type:varchar(255);not null;default:''" json:"selected"`
 	Direct   bool   `gorm:"not null;default:false" json:"direct"`
+	// Use lists the proxy-providers a synced group draws members from.
+	Use string `gorm:"type:text" json:"use"`
 }
 
 // EgressGroupMember is only the relationship. Endpoint identity and runtime

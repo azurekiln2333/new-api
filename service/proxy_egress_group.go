@@ -99,6 +99,7 @@ func flattenClashGroups(groups []ClashProxyGroup, subscriptionName string, exist
 		kind := normalizedGroupKind(group.Type)
 		entry := ClashGroupPlanEntry{Source: group.Name, Name: group.Name, Type: group.Type, Kind: kind}
 		collected := make([]string, 0)
+		usesProvider := len(group.Use) > 0
 		visited := map[string]bool{group.Name: true}
 		cycle := false
 		var walk func(name string)
@@ -128,6 +129,11 @@ func flattenClashGroups(groups []ClashProxyGroup, subscriptionName string, exist
 		walk(group.Name)
 		if cycle {
 			results = append(results, egressGroupFromSource{entry: entry, cycle: true})
+			continue
+		}
+		if usesProvider && len(collected) == 0 {
+			// A provider-only group has no literal members; it is still a group.
+			results = append(results, egressGroupFromSource{entry: entry})
 			continue
 		}
 		entry.MemberNames = collected
@@ -256,7 +262,7 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 				ids = append(ids, nodeID)
 			}
 		}
-		if len(ids) == 0 {
+		if len(ids) == 0 && len(parsedProviderUse(parsed.Groups, resultEntry.entry.Source)) == 0 {
 			result.UnsupportedGroups = append(result.UnsupportedGroups, ClashUnsupportedGroup{Name: resultEntry.entry.Source, Reason: "Group has no usable members"})
 			result.GroupsSkipped++
 			continue
@@ -289,6 +295,12 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 			if err := replaceSourceGroupMembersTx(tx, existingGroup.Id, endpointIDs, now); err != nil {
 				return nil, err
 			}
+			if use := parsedProviderUse(parsed.Groups, entry.Source); len(use) > 0 {
+				existingGroup.Use = strings.Join(use, ",")
+				if tx.Save(&existingGroup).Error != nil {
+					return nil, model.ErrProxyStorage
+				}
+			}
 			entry.Name = existingGroup.Name
 			entry.Renamed = false
 			result.GroupsUpdated++
@@ -302,10 +314,12 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 			entry.Renamed = true
 		}
 		existingNames[nameKey] = true
+		use := parsedProviderUse(parsed.Groups, entry.Source)
 		group := model.EgressGroup{
 			Name: entry.Name, NameKey: nameKey, Enabled: true, Revision: 1,
 			CreatedAt: now, UpdatedAt: now, SourceSubscriptionId: subscription.Id,
 			SourceName: entry.Source, SourceNameKey: sourceKey, Kind: entry.Kind,
+			Use: strings.Join(use, ","),
 		}
 		if tx.Create(&group).Error != nil {
 			return nil, model.ErrProxyStorage
@@ -341,6 +355,16 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 		}
 	}
 	return plan, nil
+}
+
+// parsedProviderUse lists the providers a parsed group draws members from.
+func parsedProviderUse(groups []ClashProxyGroup, source string) []string {
+	for _, group := range groups {
+		if group.Name == source {
+			return group.Use
+		}
+	}
+	return nil
 }
 
 func replaceSourceGroupMembersTx(tx *gorm.DB, groupID int, endpointIDs []int, now int64) error {

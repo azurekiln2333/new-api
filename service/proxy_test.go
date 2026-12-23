@@ -190,6 +190,7 @@ func managedProxyStoreFixture(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(&model.Proxy{}, &model.ProxySubscription{}, &model.ProxyNode{}))
+	require.NoError(t, db.AutoMigrate(&model.EgressEndpoint{}, &model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemTaskLock{}, &model.SystemInstance{}, &model.Channel{}))
 	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}, &model.AuditEventOutbox{}, &model.User{}, &model.UserSession{}))
 	return db
 }

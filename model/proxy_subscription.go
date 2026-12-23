@@ -17,6 +17,9 @@ import (
 
 // Subscription URLs often contain bearer tokens. Only the source kind and a
 // configured flag belong in management JSON; URL is an allocated-row envelope.
+// Groups is the display list; GroupSource keeps the parsed proxy-groups so the
+// engine group plan can be rebuilt after a restart. ProvidersJson keeps the
+// normalized proxy-providers (remote node lists are filled at import).
 type ProxySubscription struct {
 	Id            int            `gorm:"primaryKey" json:"id"`
 	Name          string         `gorm:"type:varchar(100);not null" json:"name"`
@@ -25,16 +28,20 @@ type ProxySubscription struct {
 	LastFetchedAt int64          `json:"last_fetched_at"`
 	NodeCount     int            `json:"node_count"`
 	Groups        string         `gorm:"type:text" json:"-"`
+	GroupSource   string         `gorm:"type:text" json:"-"`
+	ProvidersJson string         `gorm:"type:text" json:"-"`
 	CreatedTime   int64          `json:"created_time"`
 	UpdatedTime   int64          `json:"updated_time"`
 	DeletedAt     gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 type ProxySubscriptionInput struct {
-	Name   string
-	Source string
-	URL    string
-	Groups string
+	Name          string
+	Source        string
+	URL           string
+	Groups        string
+	GroupSource   string
+	ProvidersJson string
 }
 
 func (subscription *ProxySubscription) OpenURL() ([]byte, error) {
@@ -89,6 +96,9 @@ func SaveProxySubscriptionTx(tx *gorm.DB, id int, input ProxySubscriptionInput) 
 	if input.Groups == "" {
 		input.Groups = "[]"
 	}
+	if len(input.GroupSource) > 1<<20 || len(input.ProvidersJson) > 4<<20 {
+		return nil, ErrProxyInvalid
+	}
 	var groups []common.RawMessage
 	if len(input.Groups) > 40000 || common.UnmarshalJsonStr(input.Groups, &groups) != nil || groups == nil {
 		return nil, ErrProxyInvalid
@@ -106,6 +116,7 @@ func SaveProxySubscriptionTx(tx *gorm.DB, id int, input ProxySubscriptionInput) 
 		}
 	}
 	subscription.Name, subscription.Source, subscription.Groups = input.Name, input.Source, input.Groups
+	subscription.GroupSource, subscription.ProvidersJson = input.GroupSource, input.ProvidersJson
 	subscription.UpdatedTime = time.Now().Unix()
 	if id == 0 && tx.Create(subscription).Error != nil {
 		return nil, ErrProxyStorage
