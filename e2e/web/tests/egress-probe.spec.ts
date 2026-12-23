@@ -142,7 +142,9 @@ for (const width of [1440, 390]) {
     await testButton.click()
     // The isolated E2E server is a single instance without Redis, so the local
     // self check is reachable and the row stays online after a manual test.
-    await expect(page.getByRole('status')).toContainText('Endpoint reachable')
+    await expect(
+      page.getByText('Endpoint reachable', { exact: true })
+    ).toBeVisible()
     const manual = await readLocalEndpoint(page)
     expect(manual.eligible).toBe(true)
     expect(manual.probe_state).toBe('online')
