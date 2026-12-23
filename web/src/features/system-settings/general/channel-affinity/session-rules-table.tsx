@@ -270,16 +270,16 @@ export function SessionRulesTable(props: SessionRulesTableProps) {
                     }
                   >
                     <Button
-                      variant='destructive'
-                      size='sm'
+                      variant='ghost'
+                      size='icon-sm'
+                      className='text-muted-foreground'
                       aria-label={t('Clear cache for {{name}}', {
                         name: rule.name,
                       })}
                       disabled={Boolean(unavailableReason) || props.cacheBusy}
                       onClick={() => props.onClearCache(ruleName)}
                     >
-                      <Eraser aria-hidden='true' />
-                      {t('Clear cache')}
+                      <Eraser className='size-4' aria-hidden='true' />
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>

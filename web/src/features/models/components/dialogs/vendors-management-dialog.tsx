@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import { Pencil } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -26,6 +27,11 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { useDebounce } from '@/hooks/use-debounce'
 import { createServerError } from '@/lib/server-error-message'
 
@@ -120,16 +126,26 @@ export function VendorsManagementDialog(props: {
                   id: 'actions',
                   header: t('Actions'),
                   cell: (item) => (
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => {
-                        setVendor(item)
-                        setEditing(true)
-                      }}
-                    >
-                      {t('Edit')}
-                    </Button>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type='button'
+                            variant='ghost'
+                            size='icon-sm'
+                            aria-label={t('Edit')}
+                            className='text-muted-foreground'
+                            onClick={() => {
+                              setVendor(item)
+                              setEditing(true)
+                            }}
+                          />
+                        }
+                      >
+                        <Pencil className='size-4' aria-hidden='true' />
+                      </TooltipTrigger>
+                      <TooltipContent>{t('Edit')}</TooltipContent>
+                    </Tooltip>
                   ),
                 },
               ]}
