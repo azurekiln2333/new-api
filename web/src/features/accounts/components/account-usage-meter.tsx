@@ -44,17 +44,14 @@ function formatResetCountdown(
  * mounted cell is cheaper than re-rendering the whole table on a timer, and it
  * stops as soon as the row unmounts.
  */
-function useMinuteTick(enabled: boolean): number {
+function useMinuteTick(): number {
   const [current, setCurrent] = useState(() => Math.floor(Date.now() / 1000))
-  // Reading the clock happens in the interval only; the mount value comes from
-  // the lazy initializer, so the effect never triggers a second render.
   useEffect(() => {
-    if (!enabled) return
     const timer = window.setInterval(() => {
       setCurrent(Math.floor(Date.now() / 1000))
     }, 60_000)
     return () => window.clearInterval(timer)
-  }, [enabled])
+  }, [])
   return current
 }
 
@@ -163,7 +160,7 @@ export function AccountUsageMeter(props: AccountUsageMeterProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const summary = summarizeAccountUsage(props.snapshot, props.supported ?? true)
-  const now = useMinuteTick(summary.windows.length > 0)
+  const now = useMinuteTick()
   let errorText = ''
   if (props.errorMessage) {
     errorText = t(props.errorMessage)

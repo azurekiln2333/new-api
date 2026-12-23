@@ -144,12 +144,12 @@ function credentialsResponse(items: unknown[]) {
   }
 }
 
-async function mountAccounts() {
+async function mountAccounts(options?: { pageSize?: string }) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   clients.push(client)
-  localStorage.setItem('page-size', '1')
+  if (options?.pageSize) localStorage.setItem('page-size', options.pageSize)
   const root = createRootRoute()
   const authenticated = createRoute({
     getParentRoute: () => root,
@@ -437,15 +437,14 @@ test('both views render every row without duplicating group and pin markers', as
   expect(await screen.findByRole('row', { name: /Local Claude/ })).toBeVisible()
 })
 
-test('changing pages or filters clears selection instead of restoring it on return', async () => {
+test('changing pages clears selection instead of restoring it on return', async () => {
   const user = userEvent.setup()
   const secondAccount: Account = {
     ...localAccount,
     id: 18,
     name: 'Second Claude',
   }
-  let page = 1
-  let visibility: 'visible' | 'hidden' = 'visible'
+  const requestedPages: number[] = []
   vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [] } }
@@ -455,25 +454,76 @@ test('changing pages or filters clears selection instead of restoring it on retu
     }
     if (url === '/api/account/credentials') {
       const params = (options?.params ?? {}) as Record<string, unknown>
-      const requestedVisibility = params.visibility
       const requestedPage = Number(params.p ?? 1)
-      if (requestedVisibility === 'hidden') visibility = 'hidden'
-      else if (requestedVisibility === 'visible') visibility = 'visible'
-      page = requestedPage
-      const items =
-        visibility === 'visible'
-          ? page === 2
-            ? [localRow(secondAccount)]
-            : [localRow(localAccount)]
-          : [localRow(secondAccount)]
+      requestedPages.push(requestedPage)
       return {
         data: {
           success: true,
           data: {
-            items,
+            items: [
+              requestedPage === 2
+                ? localRow(secondAccount)
+                : localRow(localAccount),
+            ],
             total: 2,
-            p: page,
-            page_size: 1,
+            groups: [],
+            errors: [],
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+
+  const previousPageSize = localStorage.getItem('page-size')
+  try {
+    await mountAccounts({ pageSize: '1' })
+    const first = await screen.findByRole('row', { name: /Local Claude/ })
+    await user.click(within(first).getByRole('checkbox'))
+    expect(within(first).getByRole('checkbox')).toBeChecked()
+
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+    const next = await screen.findByRole('row', { name: /Second Claude/ })
+    await waitFor(() => expect(requestedPages.at(-1)).toBe(2))
+    expect(within(next).getByRole('checkbox')).not.toBeChecked()
+    await user.click(
+      screen.getByRole('button', { name: 'Go to previous page' })
+    )
+    const back = await screen.findByRole('row', { name: /Local Claude/ })
+    await waitFor(() => expect(requestedPages.at(-1)).toBe(1))
+    expect(within(back).getByRole('checkbox')).not.toBeChecked()
+    await waitFor(() =>
+      expect(screen.queryByRole('toolbar', { name: /Bulk actions/ })).toBeNull()
+    )
+  } finally {
+    if (previousPageSize === null) localStorage.removeItem('page-size')
+    else localStorage.setItem('page-size', previousPageSize)
+  }
+})
+
+test('changing visibility filters clears selection instead of restoring it on return', async () => {
+  const user = userEvent.setup()
+  const hiddenAccount: Account = {
+    ...localAccount,
+    id: 19,
+    name: 'Hidden Claude',
+  }
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      const params = (options?.params ?? {}) as Record<string, unknown>
+      const isHidden = params.visibility === 'hidden'
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [localRow(isHidden ? hiddenAccount : localAccount)],
+            total: 1,
             groups: [],
             errors: [],
           },
@@ -487,32 +537,22 @@ test('changing pages or filters clears selection instead of restoring it on retu
   const first = await screen.findByRole('row', { name: /Local Claude/ })
   await user.click(within(first).getByRole('checkbox'))
   expect(within(first).getByRole('checkbox')).toBeChecked()
-  const stats = screen.getByRole('group', { name: 'Account statistics' })
-  const bulk = screen.getByRole('toolbar', { name: /Bulk actions/ })
 
-  await user.click(screen.getByRole('button', { name: 'Go to next page' }))
-  const next = await screen.findByRole('row', { name: /Second Claude/ })
-  await waitFor(() => expect(page).toBe(2))
-  expect(within(next).getByRole('checkbox')).not.toBeChecked()
-  await user.click(screen.getByRole('button', { name: 'Go to previous page' }))
-  const back = await screen.findByRole('row', { name: /Local Claude/ })
-  await waitFor(() => expect(page).toBe(1))
-  expect(within(back).getByRole('checkbox')).not.toBeChecked()
-  expect(
-    within(bulk).getByRole('button', { name: 'Batch edit' })
-  ).toBeDisabled()
-
-  await user.click(within(back).getByRole('checkbox'))
-  expect(within(back).getByRole('checkbox')).toBeChecked()
-  await user.click(within(stats).getByRole('button', { name: /^Hidden/ }))
-  const hiddenRow = await screen.findByRole('row', { name: /Second Claude/ })
+  await user.click(screen.getByRole('button', { name: /^Hidden/ }))
+  const hiddenRow = await screen.findByRole('row', { name: /Hidden Claude/ })
   expect(within(hiddenRow).getByRole('checkbox')).not.toBeChecked()
-  await user.click(within(stats).getByRole('button', { name: /^Hidden/ }))
+  await waitFor(() => {
+    const calls = get.mock.calls.filter(
+      ([url]) => url === '/api/account/credentials'
+    )
+    expect(calls.at(-1)?.[1]?.params).toMatchObject({ visibility: 'hidden' })
+  })
+  await user.click(screen.getByRole('button', { name: /^Hidden/ }))
   const returned = await screen.findByRole('row', { name: /Local Claude/ })
   expect(within(returned).getByRole('checkbox')).not.toBeChecked()
-  expect(
-    within(bulk).getByRole('button', { name: 'Batch edit' })
-  ).toBeDisabled()
+  await waitFor(() =>
+    expect(screen.queryByRole('toolbar', { name: /Bulk actions/ })).toBeNull()
+  )
 })
 
 test('stat chips filter the list and exclude hidden rows from "All"', async () => {

@@ -1181,10 +1181,6 @@ function AccountsTableContent() {
     onEditTags: openTagsEdit,
   })
 
-  // Selection may only reference rows on the current page/data. The stored
-  // state may keep keys that just left the page (a hide, a restore or a
-  // refetch), so the table receives only the selection that still matches a
-  // visible row; the next selection event writes back the pruned state.
   const visibleRowKeys = useMemo(
     () => new Set(unifiedRows.map((row) => row.rowId)),
     [unifiedRows]
@@ -1194,6 +1190,8 @@ function AccountsTableContent() {
     let pruned = false
     for (const [key, isSelected] of Object.entries(rowSelection)) {
       if (!isSelected) continue
+      // Selection may only reference rows on the current data/page, so drop
+      // keys that just left the page before the table derives selected rows.
       if (visibleRowKeys.has(key)) constrained[key] = true
       else pruned = true
     }
@@ -1202,6 +1200,10 @@ function AccountsTableContent() {
       selectionConstrained: pruned,
     }
   }, [rowSelection, visibleRowKeys])
+  // React's documented render-time state adjustment: keys that left the page
+  // are dropped from the state itself, so returning to that page cannot
+  // resurrect a stale selection.
+  if (selectionConstrained) setRowSelection(constrainedRowSelection)
 
   // Pagination correction only after the unified query settled.
   const { table } = useDataTable({
@@ -1214,18 +1216,7 @@ function AccountsTableContent() {
         ? state.ensurePageInRange
         : undefined,
     rowSelection: constrainedRowSelection,
-    onRowSelectionChange: (updater) => {
-      setRowSelection((previous) => {
-        const base: RowSelectionState = selectionConstrained
-          ? Object.fromEntries(
-              Object.entries(previous).filter(
-                ([key, value]) => value && visibleRowKeys.has(key)
-              )
-            )
-          : previous
-        return typeof updater === 'function' ? updater(base) : updater
-      })
-    },
+    onRowSelectionChange: setRowSelection,
     manualPagination: true,
     manualFiltering: true,
     enableRowSelection: true,
