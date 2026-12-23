@@ -307,7 +307,9 @@ it('keeps long model names and translated channel labels truncated inside their 
     { ...metadata, status: 0, square_state: 'hidden' },
   ])
   expect(screen.getByText(longName)).toHaveClass('truncate')
-  expect(screen.getByText('Add metadata')).toHaveClass('truncate')
+  expect(
+    screen.getByRole('button', { name: 'Add metadata' })
+  ).toBeVisible()
   await act(async () => {
     await i18n.changeLanguage('fr')
   })

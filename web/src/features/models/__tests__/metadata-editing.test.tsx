@@ -223,6 +223,29 @@ describe('model pricing entry', () => {
     client.clear()
   })
 
+  it('packs the model row into three icon buttons with the destructive action inside the menu', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [] } },
+    })
+    const client = renderModelActions(model, 10)
+    const user = userEvent.setup()
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Pricing' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Hide from model square' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Delete' })
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    expect(
+      await screen.findByRole('menuitem', { name: 'Delete' })
+    ).toBeVisible()
+    client.clear()
+  })
+
   it('does not expose a pricing shortcut to an ordinary administrator', () => {
     vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: { items: [] } },
