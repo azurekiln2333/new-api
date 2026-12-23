@@ -1071,13 +1071,13 @@ func TestDeleteOldLogBatchRequiresExactLinkedEventPayload(t *testing.T) {
 					if tc.name == "optional_duplicates_absent" && semantic.value == UsageSemanticOpenAI {
 						require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Update("quota", input.QuotaMagnitude+1).Error)
 						deleted, err := DeleteOldLogBatch(t.Context(), target, 10)
-						require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
+						require.NoError(t, err, "a blocked row is skipped, not a whole-batch error")
 						assert.Zero(t, deleted, "cleanup must recheck even a just-verified row after it changes")
 						require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Update("quota", input.QuotaMagnitude).Error)
 					}
 					deleted, err := DeleteOldLogBatch(t.Context(), input.OccurredAt+1, 10)
 					if tc.retain {
-						require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
+						require.NoError(t, err, "an unprovable row is skipped instead of failing the batch")
 						assert.Zero(t, deleted)
 						var count int64
 						require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Count(&count).Error)
