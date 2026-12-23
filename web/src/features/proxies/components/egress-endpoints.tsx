@@ -17,9 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useRef, useState } from 'react'
+import { FlaskConical } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { StaticDataTable } from '@/components/data-table'
+import { StaticDataTable, RowIconActions } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -426,27 +427,32 @@ function EndpointTableRow(props: {
         </div>
       </TableCell>
       <TableCell className='px-4 py-2.5 text-right align-middle'>
-        <div className='flex items-center justify-end gap-1'>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            disabled={!endpoint.enabled || props.testing}
-            aria-label={t('Test {{name}}', {
+        <div className='flex justify-end'>
+          <RowIconActions
+            menuLabel={t('Actions for {{name}}', {
               name: endpoint.name || endpoint.source_key,
             })}
-            onClick={props.onTest}
-          >
-            {props.testing ? (
-              <Spinner
-                className='size-3.5'
-                aria-hidden='true'
-                data-testid='egress-test-spinner'
-              />
-            ) : (
-              t('Test')
-            )}
-          </Button>
+            actions={[
+              {
+                id: 'test',
+                label: t('Test {{name}}', {
+                  name: endpoint.name || endpoint.source_key,
+                }),
+                icon: props.testing ? (
+                  <Spinner
+                    className='size-4'
+                    aria-hidden='true'
+                    data-testid='egress-test-spinner'
+                  />
+                ) : (
+                  <FlaskConical className='size-4' aria-hidden='true' />
+                ),
+                disabled: !endpoint.enabled,
+                pending: props.testing,
+                onSelect: props.onTest,
+              },
+            ]}
+          />
         </div>
       </TableCell>
     </TableRow>

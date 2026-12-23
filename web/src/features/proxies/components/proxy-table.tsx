@@ -5,13 +5,13 @@ import type {
   PaginationState,
   RowSelectionState,
 } from '@tanstack/react-table'
-import { Trash2 } from 'lucide-react'
+import { FlaskConical, Gauge, Pencil, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
   DataTablePage,
-  StaticRowActions,
+  RowIconActions,
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
@@ -194,59 +194,49 @@ export function ProxyTable(props: {
         id: 'actions',
         header: t('Actions'),
         enableHiding: false,
-        cell: ({ row }) => (
-          <div className='flex flex-wrap justify-end gap-1'>
-            <Button
-              variant='outline'
-              size='sm'
-              aria-label={t('Test {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              disabled={!row.original.selectable}
-              onClick={() => props.onCheck(row.original, 'test')}
-            >
-              {t('Test')}
-            </Button>
-            <Button
-              variant='outline'
-              size='sm'
-              aria-label={t('Check quality {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              disabled={!row.original.selectable}
-              onClick={() => props.onCheck(row.original, 'quality')}
-            >
-              {t('Quality')}
-            </Button>
-            <StaticRowActions
-              deleteLabel={t('Delete {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              editLabel={t('Edit {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              menuLabel={t('Actions for {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              onEdit={() => props.onEdit(row.original)}
-              editDisabled={row.original.node_id !== null}
-            />
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              aria-label={t('Delete {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              disabled={
-                row.original.node_id !== null ||
-                row.original.bound_account_count > 0
-              }
-              onClick={() => props.onDelete(row.original)}
-            >
-              <Trash2 aria-hidden='true' />
-            </Button>
-          </div>
-        ),
+        cell: ({ row }) => {
+          const name = proxyDisplayTitle(row.original)
+          const linkedNode = row.original.node_id !== null
+          const hasBindings = row.original.bound_account_count > 0
+          return (
+            <div className='flex justify-end'>
+              <RowIconActions
+                menuLabel={t('Actions for {{name}}', { name })}
+                actions={[
+                  {
+                    id: 'test',
+                    label: t('Test {{name}}', { name }),
+                    icon: <FlaskConical className='size-4' aria-hidden />,
+                    disabled: !row.original.selectable,
+                    onSelect: () => props.onCheck(row.original, 'test'),
+                  },
+                  {
+                    id: 'quality',
+                    label: t('Check quality {{name}}', { name }),
+                    icon: <Gauge className='size-4' aria-hidden />,
+                    disabled: !row.original.selectable,
+                    onSelect: () => props.onCheck(row.original, 'quality'),
+                  },
+                  {
+                    id: 'edit',
+                    label: t('Edit {{name}}', { name }),
+                    icon: <Pencil className='size-4' aria-hidden />,
+                    disabled: linkedNode,
+                    onSelect: () => props.onEdit(row.original),
+                  },
+                  {
+                    id: 'delete',
+                    label: t('Delete {{name}}', { name }),
+                    icon: <Trash2 className='size-4' aria-hidden />,
+                    destructive: true,
+                    disabled: linkedNode || hasBindings,
+                    onSelect: () => props.onDelete(row.original),
+                  },
+                ]}
+              />
+            </div>
+          )
+        },
       },
     ],
     [locale, props, t]

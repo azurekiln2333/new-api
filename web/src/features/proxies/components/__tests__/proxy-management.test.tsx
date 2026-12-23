@@ -1076,8 +1076,16 @@ test('a managed engine listener keeps its real container host instead of being r
     screen.getByRole('button', { name: 'Check quality Engine listener #11' })
   ).toBeVisible()
   expect(
-    screen.getByRole('button', { name: 'Delete Engine listener #11' })
+    screen.getByRole('button', { name: 'Edit Engine listener #11' })
   ).toBeDisabled()
+  await user.click(
+    screen.getByRole('button', { name: 'Actions for Engine listener #11' })
+  )
+  expect(
+    await screen.findByRole('menuitem', {
+      name: 'Delete Engine listener #11',
+    })
+  ).toHaveAttribute('aria-disabled', 'true')
   expect(
     screen.getByRole('checkbox', { name: 'Select proxy Engine listener #11' })
   ).toBeVisible()
