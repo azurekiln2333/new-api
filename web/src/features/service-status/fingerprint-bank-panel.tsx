@@ -17,13 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, RefreshCw, RotateCcw } from 'lucide-react'
-import { useState } from 'react'
+import { ChevronDown, Loader2, RefreshCw, RotateCcw } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatNumber } from '@/lib/format'
@@ -36,11 +42,16 @@ import {
   fingerprintBankBuiltAt,
   fingerprintBankSourceLabel,
   getFingerprintBankStatus,
+  getFingerprintBankUpdateTask,
   resetFingerprintBank,
-  updateFingerprintBank,
+  startFingerprintBankUpdate,
   type FingerprintBankCheck,
   type FingerprintBankStatus,
+  type FingerprintBankUpdateTask,
 } from './fingerprint-bank-api'
+
+const UPDATE_TASK_QUERY_KEY = ['fingerprint-bank-update-task'] as const
+const UPDATE_TASK_POLL_MS = 1500
 
 export function FingerprintBankUpdate() {
   const { t, i18n } = useTranslation()
@@ -52,6 +63,10 @@ export function FingerprintBankUpdate() {
     null
   )
   const [resetOpen, setResetOpen] = useState(false)
+  const [failure, setFailure] = useState('')
+  // The task id whose terminal state this page has already reported, so a
+  // reload that reads a finished task announces it exactly once.
+  const announcedTaskId = useRef('')
 
   const statusQuery = useQuery({
     queryKey: FINGERPRINT_BANK_QUERY_KEY,
@@ -62,6 +77,56 @@ export function FingerprintBankUpdate() {
     meta: { errorToast: false },
   })
 
+  const pollingTaskId = useRef('')
+  const refetchTask = useRef<(() => void) | null>(null)
+  const taskQuery = useQuery({
+    queryKey: UPDATE_TASK_QUERY_KEY,
+    queryFn: ({ signal }) => getFingerprintBankUpdateTask(signal),
+    enabled: canWrite,
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 0,
+    gcTime: 0,
+    meta: { errorToast: false },
+  })
+  refetchTask.current = () => {
+    void taskQuery.refetch()
+  }
+  // A task the server reports as running is followed until it reaches a
+  // terminal state; the interval only exists while such a task is present.
+  const taskActive = taskQuery.data?.active === true
+  const activeTaskId = taskActive ? taskQuery.data?.task_id ?? '' : ''
+  useEffect(() => {
+    if (!activeTaskId) {
+      pollingTaskId.current = ''
+      return
+    }
+    if (pollingTaskId.current === activeTaskId) return
+    pollingTaskId.current = activeTaskId
+    const timer = window.setInterval(() => refetchTask.current?.(), UPDATE_TASK_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [activeTaskId])
+  const taskFinished = taskQuery.data?.active === false && taskQuery.data.status !== 'pending' && taskQuery.data.status !== 'running'
+  const finishedTaskId = taskFinished ? taskQuery.data?.task_id ?? '' : ''
+  const finishedTaskStatus = taskFinished ? taskQuery.data?.status ?? '' : ''
+  const finishedTaskError = taskFinished ? taskQuery.data?.error ?? '' : ''
+  useEffect(() => {
+    if (!finishedTaskId || finishedTaskId === announcedTaskId.current) return
+    announcedTaskId.current = finishedTaskId
+    if (finishedTaskStatus === 'succeeded') {
+      toast.success(t('Fingerprint reference bank updated'))
+      setFailure('')
+      void queryClient.invalidateQueries({ queryKey: FINGERPRINT_BANK_QUERY_KEY })
+      return
+    }
+    const message = finishedTaskError
+      ? t('Failed to update the fingerprint reference bank: {{reason}}', {
+          reason: finishedTaskError,
+        })
+      : t('Failed to update the fingerprint reference bank')
+    setFailure(message)
+    toast.error(message)
+  }, [finishedTaskId, finishedTaskStatus, finishedTaskError, queryClient, t])
   const syncStatus = (status: FingerprintBankStatus) => {
     queryClient.setQueryData(FINGERPRINT_BANK_QUERY_KEY, status)
     void queryClient.invalidateQueries({ queryKey: FINGERPRINT_BANK_QUERY_KEY })
@@ -86,11 +151,20 @@ export function FingerprintBankUpdate() {
 
   const updateMutation = useMutation({
     mutationFn: (detectorSha256?: string) =>
-      updateFingerprintBank(detectorSha256),
-    onSuccess: (status) => {
+      startFingerprintBankUpdate(detectorSha256),
+    onSuccess: (task) => {
       setPendingCheck(null)
-      syncStatus(status)
-      toast.success(t('Fingerprint reference bank updated'))
+      if (task.task_id) {
+        queryClient.setQueryData(UPDATE_TASK_QUERY_KEY, (current: FingerprintBankUpdateTask | null | undefined) => {
+          // A poll that already reported the task's outcome wins over the
+          // queue response, which only says the task was created.
+          if (current && current.task_id === task.task_id && current.status !== 'pending' && current.status !== 'running') {
+            return current
+          }
+          return task
+        })
+      }
+      void queryClient.invalidateQueries({ queryKey: UPDATE_TASK_QUERY_KEY })
     },
     onError: (error) =>
       handleServerError(
@@ -116,24 +190,29 @@ export function FingerprintBankUpdate() {
   if (!canWrite) return null
 
   const status = statusQuery.data
+  const task = taskQuery.data ?? null
+  const taskTerminal =
+    task !== null &&
+    task.active === false &&
+    (task.status === 'succeeded' || task.status === 'failed')
+  const updating =
+    task?.active === true ||
+    updateMutation.isPending ||
+    (updateMutation.isSuccess && !taskTerminal && !announcedTaskId.current)
   const busy =
     statusQuery.isPending ||
     checkMutation.isPending ||
-    updateMutation.isPending ||
     resetMutation.isPending
   const directoryPinned = status?.directory_override === true
+  const sourceLabel = status
+    ? fingerprintBankSourceLabel(status.source, t)
+    : t('Unknown')
+  const builtAt = status ? fingerprintBankBuiltAt(status.built_at, t) : t('Unknown')
+  const modelCount = status
+    ? formatNumber(status.model_count, locale)
+    : t('Unknown')
+  const checksum = status?.bank_sha256 || ''
 
-  let summary = t('Current reference bank is unavailable')
-  if (status) {
-    summary = [
-      t('Reference bank'),
-      fingerprintBankSourceLabel(status.source, t),
-      fingerprintBankBuiltAt(status.built_at, t),
-      t('{{count}} models', {
-        count: formatNumber(status.model_count, locale),
-      }),
-    ].join(' · ')
-  }
   let disabledReason = ''
   if (directoryPinned) {
     disabledReason = t(
@@ -145,70 +224,82 @@ export function FingerprintBankUpdate() {
   }
 
   return (
-    <div className='flex min-w-0 flex-col items-end gap-1'>
+    <div className='flex min-w-0 flex-col gap-1'>
       <div className='flex flex-wrap items-center justify-end gap-2'>
-        <p
-          className='text-muted-foreground max-w-64 min-w-0 text-xs [overflow-wrap:anywhere]'
-          title={summary}
-        >
-          {summary}
-        </p>
-        <div className='flex flex-col gap-1'>
-          <dl className='text-muted-foreground grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs'>
-            <dt>{t('Reference bank')}</dt>
-            <dd className='break-words'>
-              {status
-                ? fingerprintBankSourceLabel(status.source, t)
-                : t('Unknown')}
-            </dd>
-            <dt>{t('Reference bank built')}</dt>
-            <dd className='break-words'>
-              {status
-                ? fingerprintBankBuiltAt(status.built_at, t)
-                : t('Unknown')}
-            </dd>
-            <dt>{t('Reference models')}</dt>
-            <dd>
-              {status ? formatNumber(status.model_count, locale) : t('Unknown')}
-            </dd>
-            <dt>{t('Bank checksum')}</dt>
-            <dd className='font-mono break-all'>
-              {status?.bank_sha256 || t('Unknown')}
-            </dd>
-          </dl>
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'Results are ranked against the reference bank active when they were scored.'
-            )}
-          </p>
-        </div>
-        <div className='flex flex-wrap items-center justify-end gap-2'>
-          <Button
-            size='sm'
-            variant='outline'
-            disabled={busy || directoryPinned}
-            title={directoryPinned ? disabledReason : undefined}
-            onClick={() => checkMutation.mutate()}
+        <Popover>
+          <PopoverTrigger
+            render={
+              <Button type='button' size='sm' variant='outline' />
+            }
           >
-            {checkMutation.isPending ? (
-              <Loader2 className='animate-spin' aria-hidden='true' />
-            ) : (
-              <RefreshCw aria-hidden='true' />
+            <span className='max-w-48 truncate'>
+              {t('Reference bank: {{source}}', { source: sourceLabel })}
+            </span>
+            <ChevronDown aria-hidden='true' />
+          </PopoverTrigger>
+          <PopoverContent
+            align='end'
+            className='w-[min(22rem,calc(100vw-1rem))] gap-3 p-3 text-xs'
+          >
+            <dl className='text-muted-foreground grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5'>
+              <dt>{t('Reference bank')}</dt>
+              <dd className='text-foreground break-words'>{sourceLabel}</dd>
+              <dt>{t('Reference bank built')}</dt>
+              <dd className='text-foreground break-words'>{builtAt}</dd>
+              <dt>{t('Reference models')}</dt>
+              <dd className='text-foreground'>{modelCount}</dd>
+              <dt>{t('Bank checksum')}</dt>
+              <dd className='text-foreground flex min-w-0 items-center gap-1'>
+                {checksum ? (
+                  <>
+                    <span
+                      className='font-mono break-all'
+                      title={checksum}
+                    >
+                      {checksum.slice(0, 12)}
+                    </span>
+                    <CopyButton value={checksum} size='icon' />
+                  </>
+                ) : (
+                  t('Unknown')
+                )}
+              </dd>
+            </dl>
+            <p className='text-muted-foreground'>
+              {t(
+                'Results are ranked against the reference bank active when they were scored.'
+              )}
+            </p>
+            {status?.source === 'official' && (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={updating || busy || directoryPinned || resetMutation.isPending}
+                onClick={() => setResetOpen(true)}
+              >
+                <RotateCcw aria-hidden='true' />
+                {t('Use built-in bank')}
+              </Button>
             )}
-            {t('Update fingerprint bank')}
-          </Button>
-          {status?.source === 'official' && (
-            <Button
-              size='sm'
-              variant='outline'
-              disabled={busy || directoryPinned}
-              onClick={() => setResetOpen(true)}
-            >
-              <RotateCcw aria-hidden='true' />
-              {t('Use built-in bank')}
-            </Button>
+          </PopoverContent>
+        </Popover>
+        <Button
+          size='sm'
+          variant='outline'
+          disabled={updating || busy || directoryPinned}
+          title={directoryPinned ? disabledReason : undefined}
+          onClick={() => checkMutation.mutate()}
+        >
+          {checkMutation.isPending || updating ? (
+            <Loader2 className='animate-spin' aria-hidden='true' />
+          ) : (
+            <RefreshCw aria-hidden='true' />
           )}
-        </div>
+          {updating && !checkMutation.isPending
+            ? t('Updating…')
+            : t('Update fingerprint bank')}
+        </Button>
       </div>
       {statusQuery.isError && (
         <p role='alert' className='text-destructive text-xs'>
@@ -225,6 +316,14 @@ export function FingerprintBankUpdate() {
           }
         >
           {disabledReason}
+        </p>
+      )}
+      {failure && (
+        <p
+          role='alert'
+          className='text-destructive max-w-96 text-xs [overflow-wrap:anywhere]'
+        >
+          {failure}
         </p>
       )}
 
