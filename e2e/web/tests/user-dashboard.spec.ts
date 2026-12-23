@@ -1,10 +1,16 @@
-import { expect, test, type Page, type Response } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
+
+import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAs, loginAsRoot } from './helpers/auth'
 
 const PERSONAL_PASSWORD = 'E2e-Dashboard-User-Passw0rd!'
-const SELF_ENDPOINTS = ['/api/data/self', '/api/data/flow/self']
+const ROUTE_ENDPOINTS = [
+  { route: '/dashboard/overview', endpoint: '/api/data/self' },
+  { route: '/dashboard/models', endpoint: '/api/data/self' },
+  { route: '/dashboard/flow', endpoint: '/api/data/flow/self' },
+]
 
 async function createOrdinaryUser(page: Page, username: string): Promise<void> {
   await apiRequest(page, '/api/user/', {
@@ -18,6 +24,7 @@ test.describe('ordinary user dashboard and theme switch', () => {
 
   for (const width of [1440, 390]) {
     test(`ordinary user opens personal dashboard and switches theme at ${width}px`, async ({
+      browser,
       page,
     }) => {
       await page.setViewportSize({ width, height: 1000 })
@@ -39,46 +46,34 @@ test.describe('ordinary user dashboard and theme switch', () => {
           }),
         },
       })
-      const username = `dash-user-${width}`
+      const username = `dash-${width}-${randomUUID().slice(0, 8)}`
       await createOrdinaryUser(page, username)
-      await apiRequest(page, '/api/user/auth/logout', { method: 'POST' })
 
-      const userPage = await page.context().newPage()
-      await userPage.setViewportSize({ width, height: 1000 })
+      const userContext: BrowserContext = await browser.newContext({
+        baseURL: new URL(page.url()).origin,
+        viewport: { width, height: 1000 },
+      })
+      const userPage = await userContext.newPage()
       try {
         await loginAs(userPage, username, PERSONAL_PASSWORD)
-        const responses = new Map<string, Response[]>()
-        userPage.on('response', (response) => {
-          const pathname = new URL(response.url()).pathname
-          if (SELF_ENDPOINTS.includes(pathname)) {
-            const list = responses.get(pathname) ?? []
-            list.push(response)
-            responses.set(pathname, list)
-          }
-        })
 
-        for (const route of ['/dashboard/overview', '/dashboard/models']) {
+        for (const { route, endpoint } of ROUTE_ENDPOINTS) {
+          const awaited = userPage.waitForResponse(
+            (response) =>
+              new URL(response.url()).pathname === endpoint &&
+              response.request().method() === 'GET'
+          )
           await userPage.goto(route)
+          const response = await awaited
+          expect(
+            response.ok(),
+            `${endpoint} on ${route} returned ${response.status()}`
+          ).toBe(true)
+          const body = (await response.json()) as { success: boolean }
+          expect(body.success, `${endpoint} on ${route}`).toBe(true)
           await expect(
             userPage.getByText('Unauthorized, insufficient privileges')
           ).toHaveCount(0)
-          for (const endpoint of SELF_ENDPOINTS) {
-            await expect
-              .poll(() => (responses.get(endpoint) ?? []).length)
-              .toBeGreaterThan(0)
-          }
-        }
-        for (const endpoint of SELF_ENDPOINTS) {
-          const list = responses.get(endpoint) ?? []
-          expect(list.length, endpoint).toBeGreaterThan(0)
-          for (const response of list) {
-            expect(
-              response.ok(),
-              `${endpoint} returned ${response.status()}`
-            ).toBe(true)
-            const body = (await response.json()) as { success: boolean }
-            expect(body.success).toBe(true)
-          }
         }
 
         // The same ThemeSwitch is available to every signed-in user (no role gate).
@@ -100,7 +95,7 @@ test.describe('ordinary user dashboard and theme switch', () => {
         await userPage.reload()
         await expect(userPage.locator('html')).toHaveClass(/\bdark\b/)
       } finally {
-        await userPage.close()
+        await userContext.close()
         await apiRequest(page, '/api/option/', {
           method: 'PUT',
           data: { key: 'ThemeSettings', value: originalTheme },
