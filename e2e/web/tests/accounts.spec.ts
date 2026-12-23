@@ -197,7 +197,9 @@ for (const width of [1440, 390]) {
         await bulk.getByRole('button', { name: 'More', exact: true }).click()
         await page.getByRole('menuitem', { name: 'Clear errors', exact: true }).click()
         expect((await cleared).ok()).toBe(true)
+        await bulk.getByRole('button', { name: 'More', exact: true }).click()
         await expect(page.getByRole('menuitem', { name: 'Clear errors', exact: true })).toBeEnabled()
+        await page.keyboard.press('Escape')
         await bulk.getByRole('button', { name: 'Clear selection', exact: true }).click()
         await page.unroute(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/)
         await page.route(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/, (route) => {
@@ -208,6 +210,7 @@ for (const width of [1440, 390]) {
         await row.getByRole('button', { name: `Refresh usage for ${name}`, exact: true }).click()
         await expect(row.getByRole('alert')).toHaveText('Access token expired')
         await openRowMore(page, row, name)
+        await expect(page.getByRole('menuitem', { name: 'Test', exact: true })).toBeVisible()
         await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
         const deletion = page.getByRole('alertdialog', { name: 'Delete 1 accounts?' })
         await deletion.getByRole('button', { name: 'Delete', exact: true }).click()
@@ -453,7 +456,7 @@ for (const width of [1440, 390]) {
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
         // Pinned is a small icon in the Account cell; the row toggle lives in
         // the More menu and reads Unpin once the row is pinned.
-        await expect(pinnedRow.getByLabel('Pinned')).toBeVisible()
+        await expect(pinnedRow.getByRole('img', { name: 'Pinned', exact: true })).toBeVisible()
         await openRowMore(page, pinnedRow, pinnedItem.name)
         await expect(page.getByRole('menuitem', { name: 'Unpin', exact: true })).toBeVisible()
         await page.keyboard.press('Escape')
@@ -475,7 +478,7 @@ for (const width of [1440, 390]) {
         const reloadedRow = rowOf(pinnedItem)
         await expect(reloadedRow).toBeVisible()
         await expect(reloadedRow.getByText(groupName, { exact: true })).toBeVisible()
-        await expect(reloadedRow.getByLabel('Pinned')).toBeVisible()
+        await expect(reloadedRow.getByRole('img', { name: 'Pinned', exact: true })).toBeVisible()
         await openRowMore(page, reloadedRow, pinnedItem.name)
         await expect(page.getByRole('menuitem', { name: 'Unpin', exact: true })).toBeVisible()
         await page.keyboard.press('Escape')
@@ -522,7 +525,7 @@ for (const width of [1440, 390]) {
         await page.keyboard.press('Escape')
         const visibleAgain = page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })
         await expect(visibleAgain).toBeVisible()
-        await expect(visibleAgain.getByLabel('Pinned')).toBeVisible()
+        await expect(visibleAgain.getByRole('img', { name: 'Pinned', exact: true })).toBeVisible()
 
         // Single batch edit of tags across pinned + grouped rows (one request, one explicit list).
         const batchTagValue = `${prefix}tag`

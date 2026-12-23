@@ -75,10 +75,19 @@ for (const width of [1440, 375]) {
         await expect(row).toContainText('Unknown')
         await expect(row).not.toContainText('synthetic-workspace-api-key')
 
-        // Every row action is the same icon-only control with an accessible
-        // name; no row mixes text buttons with glyphs.
+        // The row keeps its icon-only Edit and More actions; Manage, group,
+        // tags, Pin, Hide and Delete live in the row's More menu.
+        const edit = row.getByRole('button', { name: 'Edit', exact: true })
+        await expect(edit).toBeVisible()
+        await expect(edit).toHaveAttribute('aria-label', 'Edit')
+        await expect(edit).toHaveText('')
+        await expect(
+          row.getByRole('button', { name: 'Test', exact: true })
+        ).toHaveCount(0)
+        await row
+          .getByRole('button', { name: `More actions for ${org}`, exact: true })
+          .click()
         for (const name of [
-          'Edit',
           'Manage',
           'Change group',
           'Edit tags',
@@ -86,14 +95,11 @@ for (const width of [1440, 375]) {
           'Hide',
           'Delete',
         ]) {
-          const action = row.getByRole('button', { name, exact: true })
+          const action = page.getByRole('menuitem', { name, exact: true })
           await expect(action).toBeVisible()
-          await expect(action).toHaveAttribute('aria-label', name)
-          await expect(action).toHaveText('')
+          await expect(action).toHaveText(name)
         }
-        await expect(
-          row.getByRole('button', { name: 'Test', exact: true })
-        ).toHaveCount(0)
+        await page.keyboard.press('Escape')
 
         await row.getByText(org, { exact: true }).click()
         const details = page.getByRole('dialog', {
