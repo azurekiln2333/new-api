@@ -282,6 +282,5 @@ func assertAllowed(t *testing.T, channelID int, settings dto.ChannelSettings, pu
 	t.Helper()
 	parsed, err := url.Parse(raw)
 	require.NoError(t, err)
-	assert.True(t, service.NodeEgressAllowedDestinationForTest(channelID, settings, purpose, "POST", raw, parsed.Host),
-		append([]any{msg + ": " + raw}, args...)...)
+	assert.Truef(t, service.NodeEgressAllowedDestinationForTest(channelID, settings, purpose, "POST", raw, parsed.Host), msg+": %s", append([]any{raw}, args...)...)
 }

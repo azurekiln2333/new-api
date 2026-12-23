@@ -598,6 +598,9 @@ func nodeEgressLiveInstance(nodeName string, now int64) *model.SystemInstance {
 type nodeEgressPublication struct {
 	runtime         *model.EgressRuntimeSnapshot
 	channelRevision int64
+	// awsRegions holds only the parsed region names of AWS channels. The
+	// channel keys themselves never enter the snapshot, digest or logs.
+	awsRegions map[int]map[string]bool
 }
 
 func currentNodeEgressRuntimeSnapshot() *model.EgressRuntimeSnapshot {
@@ -646,13 +649,22 @@ func PublishNodeEgressRuntimeSnapshot(ctx context.Context) error {
 		if err := model.DB.WithContext(ctx).Select("id", "type", "base_url", "setting", "status", "settings", "header_override").Order("id").Find(&runtime.Channels).Error; err != nil {
 			return ErrNodeEgressUnavailable
 		}
+		awsRegions, err := loadNodeEgressAWSRegions(ctx)
+		if err != nil {
+			return ErrNodeEgressUnavailable
+		}
 		after, err := model.GetLatestSyncRevisions()
 		if err != nil {
 			return ErrNodeEgressUnavailable
 		}
 		if runtime.Revision == after[model.SyncTopicEgress] && before[model.SyncTopicEgress] == after[model.SyncTopicEgress] && before[model.SyncTopicChannels] == after[model.SyncTopicChannels] {
 			runtime.LoadedAt = time.Now().Unix()
-			nodeEgressSnapshotPublication.Store(&nodeEgressPublication{runtime: &runtime, channelRevision: after[model.SyncTopicChannels]})
+			channelRevision := after[model.SyncTopicChannels]
+			current := nodeEgressSnapshotPublication.Load()
+			if current != nil && current.channelRevision == channelRevision && len(awsRegions) == 0 {
+				awsRegions = current.awsRegions
+			}
+			nodeEgressSnapshotPublication.Store(&nodeEgressPublication{runtime: &runtime, channelRevision: channelRevision, awsRegions: awsRegions})
 			return nil
 		}
 	}
@@ -1418,6 +1430,7 @@ type nodeEgressDecision struct {
 	digest          string
 	legacyDigest    string
 	allowed         map[string]*model.SystemInstance
+	awsRegions      map[string]bool
 }
 
 // nodeEgressLegacyDecisionDigest is the pre-version digest: every endpoint,
@@ -1727,10 +1740,12 @@ func resolveNodeEgressPolicyFor(snapshot *model.EgressRuntimeSnapshot, channel *
 	// rows never change the digest.
 	publication := nodeEgressSnapshotPublication.Load()
 	channelRevision := int64(0)
+	var awsRegions map[string]bool
 	if publication != nil && publication.runtime == snapshot {
 		channelRevision = publication.channelRevision
+		awsRegions = publication.awsRegions[channel.Id]
 	}
-	decision := &nodeEgressDecision{channel: channel, settings: current, revision: snapshot.Revision, channelRevision: channelRevision, allowed: allowed}
+	decision := &nodeEgressDecision{channel: channel, settings: current, revision: snapshot.Revision, channelRevision: channelRevision, allowed: allowed, awsRegions: awsRegions}
 	digest, err := nodeEgressDecisionDigest(snapshot, decision)
 	if err != nil {
 		return nil, ErrNodeEgressUnavailable
@@ -2013,8 +2028,18 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	bodyHash := sha256.New()
 	var size int64
 	if req.Body != nil && req.Body != http.NoBody {
+		var reader io.ReadCloser
 		if req.GetBody == nil {
-			return nil, nodeEgressErrorf(nodeEgressReasonRejected, transport.channelID, "")
+			// SDK-built requests attach a body without GetBody; copy it once so the
+			// sender can hash it and still forward the exact bytes downstream.
+			payload, readErr := io.ReadAll(io.LimitReader(req.Body, nodeEgressRequestLimit()+1))
+			_ = req.Body.Close()
+			if readErr != nil || int64(len(payload)) > nodeEgressRequestLimit() {
+				return nil, nodeEgressErrorf(nodeEgressReasonRejected, transport.channelID, "")
+			}
+			req.Body = io.NopCloser(bytes.NewReader(payload))
+			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(payload)), nil }
+			req.ContentLength = int64(len(payload))
 		}
 		reader, err := req.GetBody()
 		if err != nil {
@@ -2530,6 +2555,12 @@ func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, e
 	if err != nil {
 		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
 		return
+	}
+	if decision.awsRegions == nil {
+		publication := nodeEgressSnapshotPublication.Load()
+		if publication != nil && publication.runtime == snapshot {
+			decision.awsRegions = publication.awsRegions[channel.Id]
+		}
 	}
 	headers, err := nodeEgressRestoreHeaders(control.Headers)
 	if err != nil || headers.Get("Content-Encoding") != "" {

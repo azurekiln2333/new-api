@@ -311,8 +311,8 @@ func ChannelEgressAllowedDestination(decision *nodeEgressDecision, purpose Chann
 	if err != nil || target.User != nil || target.Opaque != "" || target.Fragment != "" || target.Hostname() == "" || len(raw) > 8192 {
 		return false
 	}
-	// A channel-bound WebSocket keeps its ws(s) scheme; every other purpose is
-	// plain HTTP(S) and must not be smuggled in as a WebSocket URL.
+	// A channel-bound WebSocket keeps its wss scheme; every other purpose is
+	// plain HTTPS and must not be smuggled in as a WebSocket URL.
 	if target.Scheme != "https" && !(purpose == ChannelEgressWebSocket && target.Scheme == "wss") {
 		return false
 	}
@@ -343,7 +343,8 @@ func ChannelEgressAllowedDestination(decision *nodeEgressDecision, purpose Chann
 	if purpose == ChannelEgressRelayRequest && channelEgressAllowsAWSBedrock(decision, target) {
 		return true
 	}
-	return slices.Contains(channelEgressOfficialHosts(decision.channel.Type, purpose), hostKey)
+	return slices.Contains(channelEgressOfficialHosts(decision.channel.Type, purpose), hostKey) ||
+		channelEgressDefaultHost(decision, purpose, target)
 }
 
 // channelEgressPathUnderBase limits a media request on the channel's own host
@@ -468,65 +469,4 @@ func hostPortKey(parsed *url.URL) string {
 		}
 	}
 	return strings.ToLower(parsed.Hostname()) + ":" + port
-}
-
-// channelEgressOfficialHosts is the fixed allowlist of a provider's own
-// auxiliary endpoints, as host:port keys. It never includes a host the sending
-// node chose.
-func channelEgressOfficialHosts(channelType int, purpose ChannelEgressPurpose) []string {
-	hosts := func(values ...string) []string {
-		keys := make([]string, 0, len(values))
-		for _, value := range values {
-			keys = append(keys, value+":443")
-		}
-		return keys
-	}
-	switch purpose {
-	case ChannelEgressCredential:
-		switch channelType {
-		case constant.ChannelTypeVertexAi:
-			return hosts("oauth2.googleapis.com", "www.googleapis.com")
-		case constant.ChannelTypeBaidu:
-			return hosts("aip.baidubce.com")
-		case constant.ChannelTypeCodex:
-			return hosts("auth.openai.com")
-		}
-	case ChannelEgressUsage:
-		if channelType == constant.ChannelTypeCodex {
-			return hosts("chatgpt.com", "chat.openai.com")
-		}
-	case ChannelEgressUpdateCheck:
-		if channelType == constant.ChannelTypeCodex {
-			return hosts("api.github.com")
-		}
-	}
-	return nil
-}
-
-// channelEgressAllowsAWSBedrock reports whether target is the Bedrock runtime
-// host of the exact region named by the channel's own credential. The region is
-// never taken from the request, so this is not a wildcard.
-func channelEgressAllowsAWSBedrock(decision *nodeEgressDecision, target *url.URL) bool {
-	if decision == nil || decision.channel == nil || decision.channel.Type != constant.ChannelTypeAws || decision.channel.Key == "" {
-		return false
-	}
-	if target.Port() != "" {
-		return false
-	}
-	parts := strings.Split(decision.channel.Key, "|")
-	region := ""
-	switch len(parts) {
-	case 2:
-		region = strings.TrimSpace(parts[1])
-	case 3:
-		region = strings.TrimSpace(parts[2])
-	}
-	if region == "" || strings.ContainsAny(region, "./\\:") {
-		return false
-	}
-	domain := "amazonaws.com"
-	if strings.HasPrefix(region, "cn-") {
-		domain = "amazonaws.com.cn"
-	}
-	return strings.EqualFold(target.Hostname(), "bedrock-runtime."+region+"."+domain)
 }
