@@ -198,7 +198,7 @@ export function EgressManagement() {
   return (
     <div
       ref={pollingVisibility.ref}
-      className='flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto'
+      className='flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-clip'
     >
       {notice && (
         <p
@@ -244,7 +244,7 @@ export function EgressManagement() {
           }}
         />
       )}
-      <div className='flex shrink-0 flex-col gap-2'>
+      <div className='flex shrink-0 flex-col gap-3'>
         <div className='flex items-center justify-between gap-2'>
           <p className='text-sm font-semibold'>{t('Region groups')}</p>
           <Button size='sm' onClick={() => setCreating(true)}>

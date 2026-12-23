@@ -462,11 +462,34 @@ test('the node table scrolls inside its own card instead of the page', () => {
   expect(section?.className).not.toContain('min-h-0')
   expect(section?.className).not.toContain('overflow-hidden')
   expect(section?.className).not.toContain('overflow-y-auto')
-  // The column itself is the single vertical scroller.
-  const scroller = Array.from(
-    container.querySelectorAll('div.overflow-y-auto')
-  )[0]
-  expect(scroller).not.toBeUndefined()
+  // The panel is the only height-constrained part of the column: it keeps
+  // its own height so the tab column, not the panel, does the scrolling.
+  expect(section?.className).not.toContain('min-h-0')
+  expect(section?.className).not.toContain('flex-1')
+  expect(section?.className).not.toContain('overflow-hidden')
+  expect(section?.className).toContain('shrink-0')
+})
+
+test('the IP / Egress tab scrolls its own column below the fixed tab bar', async () => {
+  mockCatalog(
+    Array.from({ length: 30 }, (_, index) =>
+      node({ id: String(100 + index), source_key: `n-${index}`, name: `n-${index}` })
+    )
+  )
+  render(
+    <QueryClientProvider client={client()}>
+      <ProxySessionContext.Provider value={session()}>
+        <EgressManagement />
+      </ProxySessionContext.Provider>
+    </QueryClientProvider>
+  )
+  expect(await screen.findByText('n-0')).toBeVisible()
+  const column = screen
+    .getByRole('button', { name: /All/ })
+    .closest('.overflow-y-auto')
+  expect(column).not.toBeNull()
+  expect(column?.className).toContain('min-h-0')
+  expect(column?.className).toContain('flex-1')
 })
 
 test('with thirty nodes the last row is laid out below the fold, not clipped', () => {
