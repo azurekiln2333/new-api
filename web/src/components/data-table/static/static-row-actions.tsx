@@ -23,6 +23,11 @@ import {
   DropdownMenuItem,
   DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 
 import { DataTableRowActionMenu } from '../core/row-action-menu'
 
@@ -39,16 +44,25 @@ type StaticRowActionsProps = {
 
 export function StaticRowActions(props: StaticRowActionsProps) {
   return (
-    <div className='flex justify-end gap-1'>
-      <Button
-        variant='ghost'
-        size='icon-sm'
-        onClick={props.onEdit}
-        disabled={props.editDisabled}
-        aria-label={props.editLabel}
-      >
-        <Pencil />
-      </Button>
+    <div className='-ml-1.5 flex min-w-0 flex-nowrap items-center justify-end gap-1'>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type='button'
+              variant='ghost'
+              size='icon-sm'
+              onClick={props.onEdit}
+              disabled={props.editDisabled}
+              aria-label={props.editLabel}
+              className='shrink-0'
+            >
+              <Pencil className='size-4' aria-hidden='true' />
+            </Button>
+          }
+        />
+        <TooltipContent>{props.editLabel}</TooltipContent>
+      </Tooltip>
       {props.onDelete && (
         <DataTableRowActionMenu ariaLabel={props.menuLabel}>
           <DropdownMenuItem
@@ -58,7 +72,7 @@ export function StaticRowActions(props: StaticRowActionsProps) {
           >
             {props.deleteLabel}
             <DropdownMenuShortcut>
-              <Trash2 size={16} />
+              <Trash2 className='size-4' aria-hidden='true' />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
         </DataTableRowActionMenu>

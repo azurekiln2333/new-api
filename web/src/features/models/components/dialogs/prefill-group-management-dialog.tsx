@@ -20,10 +20,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Layers3,
   Loader2,
-  Pencil,
   Plus,
   RefreshCcw,
-  Trash2,
 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -217,25 +215,13 @@ export function PrefillGroupManagementDialog({
                 )}
               </div>
 
-              <div className='flex items-center gap-2'>
-                <Button
-                  size='icon'
-                  variant='outline'
-                  onClick={() => onEditGroup(group)}
-                >
-                  <Pencil className='h-4 w-4' />
-                  <span className='sr-only'>{t('Edit group')}</span>
-                </Button>
-                <Button
-                  size='icon'
-                  variant='ghost'
-                  className='text-destructive hover:text-destructive'
-                  onClick={() => handleDeleteClick(group)}
-                >
-                  <Trash2 className='h-4 w-4' />
-                  <span className='sr-only'>{t('Delete group')}</span>
-                </Button>
-              </div>
+              <StaticRowActions
+                editLabel={t('Edit group')}
+                deleteLabel={t('Delete group')}
+                menuLabel={t('Open menu')}
+                onEdit={() => onEditGroup(group)}
+                onDelete={() => handleDeleteClick(group)}
+              />
             </CardHeader>
             <CardContent className='space-y-3'>
               <div className='text-muted-foreground flex flex-wrap items-center gap-2 text-xs font-medium tracking-wide uppercase'>

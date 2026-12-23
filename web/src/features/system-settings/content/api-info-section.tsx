@@ -62,6 +62,11 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+import {
   Select,
   SelectContent,
   SelectGroup,
@@ -583,29 +588,43 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
               id: 'order',
               header: t('Order'),
               cell: (apiInfo) => (
-                <div className='flex items-center gap-1'>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    className='size-7'
-                    aria-label={t('Move up')}
-                    disabled={apiInfoList.at(0)?.id === apiInfo.id}
-                    onClick={() => handleMove(apiInfo.id, -1)}
-                  >
-                    <ChevronUp className='size-4' />
-                  </Button>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    className='size-7'
-                    aria-label={t('Move down')}
-                    disabled={apiInfoList.at(-1)?.id === apiInfo.id}
-                    onClick={() => handleMove(apiInfo.id, 1)}
-                  >
-                    <ChevronDown className='size-4' />
-                  </Button>
+                <div className='-ml-1.5 flex min-w-0 flex-nowrap items-center gap-1'>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type='button'
+                          variant='ghost'
+                          size='icon-sm'
+                          className='shrink-0'
+                          aria-label={t('Move up')}
+                          disabled={apiInfoList.at(0)?.id === apiInfo.id}
+                          onClick={() => handleMove(apiInfo.id, -1)}
+                        >
+                          <ChevronUp className='size-4' aria-hidden='true' />
+                        </Button>
+                      }
+                    />
+                    <TooltipContent>{t('Move up')}</TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type='button'
+                          variant='ghost'
+                          size='icon-sm'
+                          className='shrink-0'
+                          aria-label={t('Move down')}
+                          disabled={apiInfoList.at(-1)?.id === apiInfo.id}
+                          onClick={() => handleMove(apiInfo.id, 1)}
+                        >
+                          <ChevronDown className='size-4' aria-hidden='true' />
+                        </Button>
+                      }
+                    />
+                    <TooltipContent>{t('Move down')}</TooltipContent>
+                  </Tooltip>
                 </div>
               ),
             },
@@ -613,27 +632,36 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
               id: 'actions',
               header: t('Actions'),
               cell: (apiInfo) => (
-                <div className='flex items-center justify-end gap-1'>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon-sm'
-                    aria-label={t(apiInfo.hidden ? 'Show' : 'Hide')}
-                    title={t(apiInfo.hidden ? 'Show' : 'Hide')}
-                    disabled={
-                      updateOption.isPending ||
-                      !parsedApiInfoList.some(
-                        (entry) => entry.id === apiInfo.id
-                      )
-                    }
-                    onClick={() => void handleToggleVisibility(apiInfo)}
-                  >
-                    {apiInfo.hidden ? (
-                      <Eye aria-hidden='true' />
-                    ) : (
-                      <EyeOff aria-hidden='true' />
-                    )}
-                  </Button>
+                <div className='flex min-w-0 flex-nowrap items-center justify-end gap-1'>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type='button'
+                          variant='ghost'
+                          size='icon-sm'
+                          className='shrink-0'
+                          aria-label={t(apiInfo.hidden ? 'Show' : 'Hide')}
+                          disabled={
+                            updateOption.isPending ||
+                            !parsedApiInfoList.some(
+                              (entry) => entry.id === apiInfo.id
+                            )
+                          }
+                          onClick={() => void handleToggleVisibility(apiInfo)}
+                        >
+                          {apiInfo.hidden ? (
+                            <Eye className='size-4' aria-hidden='true' />
+                          ) : (
+                            <EyeOff className='size-4' aria-hidden='true' />
+                          )}
+                        </Button>
+                      }
+                    />
+                    <TooltipContent>
+                      {t(apiInfo.hidden ? 'Show' : 'Hide')}
+                    </TooltipContent>
+                  </Tooltip>
                   <StaticRowActions
                     editLabel={t('Edit')}
                     deleteLabel={t('Delete')}

@@ -40,6 +40,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { AutoGroupOrderItem } from '@/components/auto-group-order-item'
+import { RowIconActions } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { Dialog } from '@/components/dialog'
@@ -1013,51 +1014,43 @@ function GroupPricingTable({
                 className: 'text-right',
                 cellClassName: 'text-right',
                 cell: (row) => (
-                  <div className='flex justify-end gap-1'>
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      className='size-7 p-0'
-                      aria-label={t('Move {{group}} up', {
-                        group: row.name.trim(),
-                      })}
-                      disabled={moveDisabled(row, -1)}
-                      onClick={() => moveRow(row._id, -1)}
-                    >
-                      <ChevronUp className='h-4 w-4' />
-                    </Button>
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      className='size-7 p-0'
-                      aria-label={t('Move {{group}} down', {
-                        group: row.name.trim(),
-                      })}
-                      disabled={moveDisabled(row, 1)}
-                      onClick={() => moveRow(row._id, 1)}
-                    >
-                      <ChevronDown className='h-4 w-4' />
-                    </Button>
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      className='size-7 p-0'
-                      onClick={() => onShowDetail(row.name.trim())}
-                      disabled={!row.name.trim()}
-                      aria-label={t('Details')}
-                    >
-                      <Info className='h-4 w-4' />
-                    </Button>
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      className='size-7 p-0'
-                      onClick={() => removeRow(row._id)}
-                      aria-label={t('Delete')}
-                    >
-                      <Trash2 className='h-4 w-4' />
-                    </Button>
-                  </div>
+                  <RowIconActions
+                    menuLabel={t('Open menu')}
+                    actions={[
+                      {
+                        id: 'up',
+                        label: t('Move {{group}} up', {
+                          group: row.name.trim(),
+                        }),
+                        icon: <ChevronUp className='size-4' aria-hidden />,
+                        disabled: moveDisabled(row, -1),
+                        onSelect: () => moveRow(row._id, -1),
+                      },
+                      {
+                        id: 'down',
+                        label: t('Move {{group}} down', {
+                          group: row.name.trim(),
+                        }),
+                        icon: <ChevronDown className='size-4' aria-hidden />,
+                        disabled: moveDisabled(row, 1),
+                        onSelect: () => moveRow(row._id, 1),
+                      },
+                      {
+                        id: 'details',
+                        label: t('Details'),
+                        icon: <Info className='size-4' aria-hidden />,
+                        disabled: !row.name.trim(),
+                        onSelect: () => onShowDetail(row.name.trim()),
+                      },
+                      {
+                        id: 'delete',
+                        label: t('Delete'),
+                        icon: <Trash2 className='size-4' aria-hidden />,
+                        destructive: true,
+                        onSelect: () => removeRow(row._id),
+                      },
+                    ]}
+                  />
                 ),
               },
             ]}
