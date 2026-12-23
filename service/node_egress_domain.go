@@ -360,7 +360,7 @@ func NodeDomainRelayHandler() http.Handler {
 
 func nodeDomainRelayHandlerForIdentity(overrideNode string, overrideStart int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != NodeEgressInternalPath && r.URL.Path != NodeEgressArtifactInternalPath {
+		if r.URL.Path != NodeEgressInternalPath && r.URL.Path != NodeEgressArtifactInternalPath && r.URL.Path != NodeEgressWSInternalPath {
 			http.NotFound(w, r)
 			return
 		}
@@ -401,24 +401,15 @@ func nodeDomainRelayHandlerForIdentity(overrideNode string, overrideStart int64)
 			return
 		}
 		_ = inner.SetDeadline(time.Time{})
-
 		listener := newSingleConnListener(inner)
-		stopCtxWatch := make(chan struct{})
-		go func() {
-			select {
-			case <-r.Context().Done():
-				_ = listener.Close()
-				_ = inner.Close()
-			case <-stopCtxWatch:
-			}
-		}()
 		var handled sync.Once
+		var closeListener sync.Once
 		server := &http.Server{
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       15 * time.Second,
 			MaxHeaderBytes:    32 << 10,
 			ConnState: func(_ net.Conn, state http.ConnState) {
-				if state == http.StateClosed || state == http.StateHijacked {
+				if state == http.StateClosed {
 					_ = listener.Close()
 				}
 			},
@@ -433,8 +424,22 @@ func nodeDomainRelayHandlerForIdentity(overrideNode string, overrideStart int64)
 				if !nodeEgressInternalRoute(rw, req, localOrigin, true, localNodeName, localStartTime) {
 					http.NotFound(rw, req)
 				}
+				if req.URL.Path == NodeEgressWSInternalPath {
+					closeListener.Do(func() { _ = listener.Close() })
+				}
 			}),
 		}
+		stopCtxWatch := make(chan struct{})
+		ctx := r.Context()
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = listener.Close()
+				_ = inner.Close()
+				_ = wsConn.Close()
+			case <-stopCtxWatch:
+			}
+		}()
 		defer func() {
 			close(stopCtxWatch)
 			_ = listener.Close()
