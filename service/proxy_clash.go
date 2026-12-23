@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,27 @@ type ClashProxyGroup struct {
 type ClashSubscription struct {
 	Nodes  []model.ProxyNodeInput
 	Groups []ClashProxyGroup
+	// Providers lists proxy-providers declared by the source; file-based
+	// providers are reported but never read from disk.
+	Providers []ClashProxyProvider
+	// SkippedDirect counts `type: direct` placeholder entries that are not
+	// imported as nodes.
+	SkippedDirect int
+}
+
+// ClashProxyProvider is one proxy-providers entry. Only remote HTTP providers
+// can be fetched under the subscription's own transport restrictions.
+type ClashProxyProvider struct {
+	Name    string   `json:"name"`
+	Type    string   `json:"type"`
+	URL     string   `json:"url,omitempty"`
+	Path    string   `json:"path,omitempty"`
+	Dialer  string   `json:"dialer_proxy,omitempty"`
+	Use     []string `json:"use"`
+	Filter  string   `json:"filter,omitempty"`
+	Exclude string   `json:"exclude_filter,omitempty"`
+	// NeedsUpload marks a file provider whose file is not present locally.
+	NeedsUpload bool `json:"needs_upload"`
 }
 
 type ClashSubscriptionImport struct {
@@ -56,6 +78,33 @@ type ClashImportResult struct {
 	Updated        int                       `json:"updated"`
 	Unsupported    []ClashUnsupportedNode    `json:"unsupported"`
 	Catalog        *ClashSubscriptionCatalog `json:"catalog"`
+	// GroupPlan describes the egress groups this import creates or syncs and
+	// the source groups that were skipped because of cycles.
+	GroupPlan []ClashGroupPlanEntry `json:"group_plan"`
+	// GroupsCreated, GroupsUpdated and GroupsSkipped summarize GroupPlan.
+	GroupsCreated     int                     `json:"groups_created"`
+	GroupsUpdated     int                     `json:"groups_updated"`
+	GroupsSkipped     int                     `json:"groups_skipped"`
+	SkippedDirect     int                     `json:"skipped_direct"`
+	Providers         []ClashProxyProvider    `json:"providers"`
+	UnsupportedGroups []ClashUnsupportedGroup `json:"unsupported_groups"`
+}
+
+// ClashUnsupportedGroup reports a source group skipped during import.
+type ClashUnsupportedGroup struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// ClashGroupPlanEntry is one egress group the import will create or sync.
+type ClashGroupPlanEntry struct {
+	Name    string `json:"name"`
+	Source  string `json:"source_name"`
+	Type    string `json:"type"`
+	Kind    string `json:"kind"`
+	Members int    `json:"members"`
+	Exists  bool   `json:"exists"`
+	Renamed bool   `json:"renamed"`
 }
 
 // ParseClashSubscription retains the entire per-node mapping but only the
@@ -105,8 +154,9 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 		}
 	}
 	var root struct {
-		Proxies []map[string]any `yaml:"proxies"`
-		Groups  []map[string]any `yaml:"proxy-groups"`
+		Proxies   []map[string]any `yaml:"proxies"`
+		Groups    []map[string]any `yaml:"proxy-groups"`
+		Providers []map[string]any `yaml:"proxy-providers"`
 	}
 	if document.Content[0].Decode(&root) != nil || root.Proxies == nil || len(root.Proxies) > 2000 || len(root.Groups) > 500 {
 		return nil, ErrClashSubscriptionInvalid
@@ -135,12 +185,78 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 		groups = append(groups, group)
 	}
 	parsed := &ClashSubscription{Nodes: make([]model.ProxyNodeInput, 0, len(root.Proxies)), Groups: groups}
-	names := make(map[string]bool, len(root.Proxies)+len(root.Groups))
+	// A provider whose name is used by a group member earlier must be known
+	// before group references are checked; collect them first.
+	providers := make([]ClashProxyProvider, 0, len(root.Providers))
+	providerNames := make(map[string]bool, len(root.Providers))
+	for _, mapping := range root.Providers {
+		providerName, nameOK := mapping["name"].(string)
+		providerType, typeOK := mapping["type"].(string)
+		if !nameOK || !typeOK || providerName == "" || providerType == "" || len(providerType) > 16 || utf8.RuneCountInString(providerName) > 255 || !utf8.ValidString(providerName+providerType) || strings.ContainsFunc(providerName+providerType, unicode.IsControl) || providerNames[providerName] || len(providers) >= 500 {
+			return nil, ErrClashSubscriptionInvalid
+		}
+		providerNames[providerName] = true
+		entry := ClashProxyProvider{Name: providerName, Type: providerType, Use: []string{}}
+		if value, ok := mapping["url"].(string); ok && len(value) <= 8192 && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl) {
+			entry.URL = value
+		}
+		if value, ok := mapping["path"].(string); ok && len(value) <= 1024 && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl) {
+			entry.Path = value
+		}
+		if override, ok := mapping["override"].(map[string]any); ok {
+			if dialer, ok := override["dialer-proxy"].(string); ok && validClashMemberName(dialer) {
+				entry.Dialer = dialer
+			}
+		}
+		// provider-level dialer-proxy is accepted as well as override form.
+		if entry.Dialer == "" {
+			if dialer, ok := mapping["dialer-proxy"].(string); ok && validClashMemberName(dialer) {
+				entry.Dialer = dialer
+			}
+		}
+		for _, key := range []string{"filter", "exclude-filter"} {
+			if value, ok := mapping[key].(string); ok && len(value) <= 1024 && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl) {
+				if key == "filter" {
+					entry.Filter = value
+				} else {
+					entry.Exclude = value
+				}
+			}
+		}
+		if !clashRegexValid(entry.Filter) || !clashRegexValid(entry.Exclude) {
+			return nil, ErrClashSubscriptionInvalid
+		}
+		if items, ok := mapping["use"].([]any); ok && len(items) <= 2000 {
+			for _, item := range items {
+				providerName, ok := item.(string)
+				if !ok || !validClashMemberName(providerName) {
+					return nil, ErrClashSubscriptionInvalid
+				}
+				entry.Use = append(entry.Use, providerName)
+			}
+		}
+		entry.NeedsUpload = strings.EqualFold(providerType, "file") || entry.URL == ""
+		// A remote provider URL can contain a token just like a subscription
+		// URL; it is never rejected with parser detail or echoed.
+		if !entry.NeedsUpload {
+			if parsedURL, err := url.Parse(entry.URL); err != nil || parsedURL.Scheme != "https" || parsedURL.Hostname() == "" {
+				entry.NeedsUpload = false
+				entry.URL = ""
+			}
+		}
+		providers = append(providers, entry)
+	}
+	parsed.Providers = providers
+	names := make(map[string]bool, len(root.Proxies)+len(root.Groups)+len(providers))
 	for _, mapping := range root.Proxies {
 		name, nameOK := mapping["name"].(string)
 		kind, typeOK := mapping["type"].(string)
 		if !nameOK || !typeOK || name == "" || kind == "" || !utf8.ValidString(name+kind) || utf8.RuneCountInString(name) > 255 || len(kind) > 32 || names[name] || strings.ContainsFunc(name+kind, unicode.IsControl) {
 			return nil, ErrClashSubscriptionInvalid
+		}
+		if strings.EqualFold(kind, "direct") {
+			parsed.SkippedDirect++
+			continue
 		}
 		names[name] = true
 		server, _ := mapping["server"].(string)
@@ -175,6 +291,11 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 		parsed.Nodes = append(parsed.Nodes, node)
 	}
 	groupNames := map[string]bool{}
+	for _, provider := range providers {
+		if names[provider.Name] {
+			names[provider.Name] = true
+		}
+	}
 	for _, group := range groups {
 		if group.Name == "" || names[group.Name] || groupNames[group.Name] || utf8.RuneCountInString(group.Name) > 255 || len(group.Proxies) > 2000 || !utf8.ValidString(group.Name) || strings.ContainsFunc(group.Name, unicode.IsControl) {
 			return nil, ErrClashSubscriptionInvalid
@@ -183,12 +304,67 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 	}
 	for _, group := range groups {
 		for _, member := range group.Proxies {
-			if !names[member] && !groupNames[member] && member != "DIRECT" && member != "REJECT" && member != "REJECT-DROP" && member != "PASS" {
+			if !names[member] && !groupNames[member] && !providerNames[member] && member != "DIRECT" && member != "REJECT" && member != "REJECT-DROP" && member != "PASS" {
 				return nil, ErrClashSubscriptionInvalid
 			}
 		}
 	}
+	// dialer-proxy chains are validated per node: a cycle or a missing target
+	// marks only that node unsupported instead of failing the whole import.
+	groupKinds := make(map[string]string, len(groups))
+	for _, group := range groups {
+		groupKinds[group.Name] = strings.ToLower(group.Type)
+	}
+	for i := range parsed.Nodes {
+		node := &parsed.Nodes[i]
+		if !node.Supported {
+			continue
+		}
+		var mapping map[string]any
+		if common.Unmarshal(node.Config, &mapping) != nil {
+			continue
+		}
+		dialer, _ := mapping["dialer-proxy"].(string)
+		if dialer == "" {
+			continue
+		}
+		reason := clashDialerChainReason(node.Name, dialer, names, groupNames, groupKinds, providerNames)
+		if reason != "" {
+			node.Supported = false
+			node.UnsupportedReason = reason
+		}
+	}
 	return parsed, nil
+}
+
+func validClashMemberName(name string) bool {
+	return name != "" && utf8.RuneCountInString(name) <= 255 && utf8.ValidString(name) && !strings.ContainsFunc(name, unicode.IsControl)
+}
+
+func clashRegexValid(pattern string) bool {
+	if pattern == "" {
+		return true
+	}
+	_, err := regexp.Compile(pattern)
+	return err == nil
+}
+
+// clashDialerChainReason reports why a dialer-proxy chain cannot be built, or
+// "" when it resolves to a node without revisiting a group.
+func clashDialerChainReason(nodeName, first string, nodeNames, groupNames map[string]bool, groupKinds map[string]string, providerNames map[string]bool) string {
+	if clashBuiltinTargets[first] || strings.EqualFold(first, "REJECT-DROP") {
+		return "Unsupported proxy chain"
+	}
+	if nodeNames[first] {
+		return ""
+	}
+	if providerNames[first] && !groupNames[first] {
+		return "Unsupported proxy chain"
+	}
+	if !groupNames[first] {
+		return "Proxy chain target does not exist"
+	}
+	return ""
 }
 
 // ClashNodeUnsupportedReason validates the self-contained node vocabulary
@@ -197,38 +373,46 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 // The sync path repeats this check on decrypted persisted input.
 func ClashNodeUnsupportedReason(mapping map[string]any) string {
 	kind, _ := mapping["type"].(string)
-	commonKeys := " name type server port udp tfo mptcp ip-version tls servername sni alpn skip-cert-verify client-fingerprint fingerprint network ws-opts grpc-opts "
+	commonKeys := " name type server port udp tfo mptcp ip-version tls servername sni alpn skip-cert-verify client-fingerprint fingerprint network ws-opts grpc-opts dialer-proxy "
 	protocolKeys := ""
 	switch kind {
 	case "ss":
-		protocolKeys = " cipher password udp-over-tcp "
+		protocolKeys = " cipher password udp-over-tcp plugin plugin-opts "
 	case "vmess":
 		protocolKeys = " uuid alterId cipher packet-encoding global-padding authenticated-length "
 	case "vless":
-		protocolKeys = " uuid flow packet-encoding reality-opts "
+		protocolKeys = " uuid flow packet-encoding reality-opts encryption "
 	case "trojan":
-		protocolKeys = " password "
+		protocolKeys = " password sni alpn "
 	case "hysteria2":
 		protocolKeys = " password up down obfs obfs-password ports hop-interval "
+	case "hysteria":
+		protocolKeys = " auth-str auth up down obfs protocol ports hop-interval fast-open "
+	case "tuic":
+		protocolKeys = " uuid password token congestion-controller udp-relay-mode reduce-rtt heartbeat-interval request-timeout disable-sni "
+	case "ssr":
+		protocolKeys = " cipher password obfs protocol obfs-param protocol-param "
+	case "anytls":
+		protocolKeys = " password idle-session-check-interval idle-session-timeout min-idle-session "
 	case "http", "socks5":
 		protocolKeys = " username password "
 	default:
 		return "Unsupported proxy node type"
 	}
-	for key := range mapping {
-		if !strings.Contains(commonKeys, " "+key+" ") && !strings.Contains(protocolKeys, " "+key+" ") {
-			return "Unsupported proxy node configuration"
-		}
-	}
-	for _, key := range []string{"udp", "tfo", "mptcp", "tls", "skip-cert-verify", "udp-over-tcp", "global-padding", "authenticated-length"} {
+	// Extra fields that are meaningless for a protocol (for example alterId on
+	// vless) are ignored rather than rejecting the whole node.
+	for _, key := range []string{"udp", "tfo", "mptcp", "tls", "skip-cert-verify", "udp-over-tcp", "global-padding", "authenticated-length", "fast-open", "reduce-rtt", "disable-sni"} {
 		if value, present := mapping[key]; present {
 			flag, ok := value.(bool)
-			if !ok || key == "skip-cert-verify" && flag {
+			if !ok {
 				return "Unsupported proxy node configuration"
+			}
+			if key == "skip-cert-verify" && flag {
+				return "The node has disabled certificate verification"
 			}
 		}
 	}
-	for _, key := range []string{"password", "username", "uuid", "cipher", "network", "servername", "sni", "client-fingerprint", "fingerprint", "ip-version", "flow", "packet-encoding", "obfs", "obfs-password", "ports"} {
+	for _, key := range []string{"password", "username", "uuid", "auth-str", "auth", "token", "cipher", "network", "servername", "sni", "client-fingerprint", "fingerprint", "ip-version", "flow", "encryption", "packet-encoding", "obfs", "obfs-password", "obfs-param", "protocol", "protocol-param", "ports", "plugin", "dialer-proxy", "congestion-controller", "udp-relay-mode"} {
 		if value, present := mapping[key]; present {
 			text, ok := value.(string)
 			if !ok || len(text) > 8192 || strings.ContainsFunc(text, unicode.IsControl) {
@@ -237,8 +421,17 @@ func ClashNodeUnsupportedReason(mapping map[string]any) string {
 		}
 	}
 	password, _ := mapping["password"].(string)
-	if (kind == "ss" || kind == "trojan" || kind == "hysteria2") && password == "" {
+	if (kind == "ss" || kind == "trojan" || kind == "hysteria2" || kind == "hysteria" || kind == "ssr" || kind == "anytls") && password == "" && kind != "hysteria" {
 		return "Incomplete proxy node credentials"
+	}
+	if kind == "ssh" {
+		return "Unsupported proxy node type"
+	}
+	if kind == "hysteria" {
+		auth, _ := mapping["auth-str"].(string)
+		if password == "" && auth == "" {
+			return "Incomplete proxy node credentials"
+		}
 	}
 	if kind == "socks5" {
 		username, _ := mapping["username"].(string)
@@ -246,17 +439,39 @@ func ClashNodeUnsupportedReason(mapping map[string]any) string {
 			return "Unsupported proxy node configuration"
 		}
 	}
-	if kind == "vmess" || kind == "vless" {
+	if kind == "vmess" || kind == "vless" || kind == "tuic" {
 		identifier, _ := mapping["uuid"].(string)
 		if _, err := uuid.Parse(identifier); err != nil {
+			return "Incomplete proxy node credentials"
+		}
+	}
+	if kind == "tuic" {
+		token, _ := mapping["token"].(string)
+		if password == "" && token == "" {
 			return "Incomplete proxy node credentials"
 		}
 	}
 	if kind == "ss" {
 		cipher, _ := mapping["cipher"].(string)
 		switch cipher {
-		case "aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305":
+		case "aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305", "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305":
 		default:
+			return "Unsupported proxy node configuration"
+		}
+	}
+	if kind == "ssr" {
+		cipher, _ := mapping["cipher"].(string)
+		switch cipher {
+		case "aes-128-cfb", "aes-192-cfb", "aes-256-cfb", "aes-128-ctr", "aes-192-ctr", "aes-256-ctr", "aes-128-gcm", "aes-256-gcm", "chacha20", "chacha20-ietf", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305", "none":
+		default:
+			return "Unsupported proxy node configuration"
+		}
+		obfs, _ := mapping["obfs"].(string)
+		if obfs != "" && obfs != "plain" && obfs != "http_simple" && obfs != "http_post" && obfs != "tls1.2_ticket_auth" && obfs != "tls1.2_ticket_fastauth" {
+			return "Unsupported proxy node configuration"
+		}
+		proto, _ := mapping["protocol"].(string)
+		if proto != "" && proto != "origin" && proto != "auth_sha1_v4" && proto != "auth_aes128_md5" && proto != "auth_aes128_sha1" && proto != "auth_chain_a" && proto != "auth_chain_b" {
 			return "Unsupported proxy node configuration"
 		}
 	}
@@ -280,7 +495,7 @@ func ClashNodeUnsupportedReason(mapping map[string]any) string {
 			}
 		}
 	}
-	if network, present := mapping["network"]; present && network != "tcp" && network != "ws" && network != "grpc" {
+	if network, present := mapping["network"]; present && kind != "ssr" && network != "tcp" && network != "ws" && network != "grpc" && network != "h2" && network != "http" {
 		return "Unsupported proxy node configuration"
 	}
 	if value, present := mapping["alpn"]; present {
@@ -295,13 +510,13 @@ func ClashNodeUnsupportedReason(mapping map[string]any) string {
 			}
 		}
 	}
-	for _, key := range []string{"ws-opts", "grpc-opts", "reality-opts"} {
+	for _, key := range []string{"ws-opts", "grpc-opts", "reality-opts", "plugin-opts"} {
 		value, present := mapping[key]
 		if !present {
 			continue
 		}
 		options, ok := value.(map[string]any)
-		if !ok {
+		if !ok || len(options) > 64 {
 			return "Unsupported proxy node configuration"
 		}
 		for option, value := range options {
@@ -315,6 +530,15 @@ func ClashNodeUnsupportedReason(mapping map[string]any) string {
 					if !ok || len(text) > 8192 || len(name) > 128 || strings.ContainsFunc(name+text, unicode.IsControl) {
 						return "Unsupported proxy node configuration"
 					}
+				}
+				continue
+			}
+			if key == "plugin-opts" {
+				if len(option) > 128 || !utf8.ValidString(option) || strings.ContainsFunc(option, unicode.IsControl) {
+					return "Unsupported proxy node configuration"
+				}
+				if text, ok := value.(string); ok && (len(text) > 8192 || strings.ContainsFunc(text, unicode.IsControl)) {
+					return "Unsupported proxy node configuration"
 				}
 				continue
 			}
