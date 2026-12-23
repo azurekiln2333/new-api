@@ -556,15 +556,18 @@ func SetApiRouter(router *gin.Engine) {
 			handleSessionPermissionRoute(systemInfoRoute, http.MethodPost, "/instances/:node_name/edge-disable", authz.InstanceWrite, middleware.DisableCache(), middleware.CriticalRateLimit(), controller.SetEdgeNodeInstanceDisabled)
 		}
 
-		// Cache-disabling runs before AdminAuth so a rejected request still carries
-		// the no-store headers that keep a dashboard payload out of caches.
-		dataRoute := apiRouter.Group("/data", middleware.DisableCache(), middleware.AdminAuth())
-		handlePermissionRoute(dataRoute, http.MethodGet, "/perf-metrics/summary", authz.LogRead, middleware.DisableCache(), controller.GetDashboardPerfMetricsSummary)
-		handlePermissionRoute(dataRoute, http.MethodGet, "/", authz.LogRead, controller.GetAllQuotaDates)
-		handlePermissionRoute(dataRoute, http.MethodGet, "/users", authz.LogRead, controller.GetQuotaDatesByUser)
+		// Cache-disabling runs before authentication so a rejected request still
+		// carries the no-store headers that keep dashboard payloads out of caches.
+		// Only the aggregate routes need AdminAuth; the /self routes serve an
+		// ordinary user's own dashboard.
+		dataRoute := apiRouter.Group("/data", middleware.DisableCache())
+		dataAdminRoute := dataRoute.Group("", middleware.AdminAuth())
+		handlePermissionRoute(dataAdminRoute, http.MethodGet, "/perf-metrics/summary", authz.LogRead, middleware.DisableCache(), controller.GetDashboardPerfMetricsSummary)
+		handlePermissionRoute(dataAdminRoute, http.MethodGet, "/", authz.LogRead, controller.GetAllQuotaDates)
+		handlePermissionRoute(dataAdminRoute, http.MethodGet, "/users", authz.LogRead, controller.GetQuotaDatesByUser)
 		dataRoute.GET("/self", middleware.UserAuth(), controller.GetUserQuotaDates)
 		dataRoute.GET("/site-summary", middleware.UserAuth(), controller.GetSiteUsageSummary)
-		handlePermissionRoute(dataRoute, http.MethodGet, "/flow", authz.LogRead, controller.GetAllFlowQuotaDates)
+		handlePermissionRoute(dataAdminRoute, http.MethodGet, "/flow", authz.LogRead, controller.GetAllFlowQuotaDates)
 		dataRoute.GET("/flow/self", middleware.UserAuth(), controller.GetUserFlowQuotaDates)
 
 		logRoute.Use(middleware.CORS(), middleware.CriticalRateLimit())
