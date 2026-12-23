@@ -1245,7 +1245,7 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		if LOG_DB == DB {
 			proofDB = sourceTx
 		}
-		verifiedIDs, skipped, err := verifiedOldLogIDs(sourceTx, proofDB, targetTimestamp, limit, installed, boundary)
+		verifiedIDs, skipped, err := verifiedOldLogIDs(ctx, sourceTx, proofDB, targetTimestamp, limit, installed, boundary)
 		if err != nil {
 			return err
 		}
@@ -1270,7 +1270,7 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 // verifiedOldLogIDs walks the oldest rows below the cutoff until it has
 // accumulated limit deletable IDs or exhausted the candidates. Unprovable
 // billing rows are skipped rather than failing the page.
-func verifiedOldLogIDs(sourceTx, proofDB *gorm.DB, targetTimestamp int64, limit int, installed bool, boundary int64) ([]int, int64, error) {
+func verifiedOldLogIDs(ctx context.Context, sourceTx, proofDB *gorm.DB, targetTimestamp int64, limit int, installed bool, boundary int64) ([]int, int64, error) {
 	verifiedIDs := make([]int, 0, min(limit, 100))
 	var skipped int64
 	var cursorCreatedAt int64
@@ -1289,24 +1289,9 @@ func verifiedOldLogIDs(sourceTx, proofDB *gorm.DB, targetTimestamp int64, limit 
 			break
 		}
 		for _, candidate := range candidates {
-			if candidate.Type == LogTypeConsume || candidate.Type == LogTypeRefund {
-				if !installed {
-					skipped++
-					continue // serving legacy readers still require this numeric row
-				}
-				if err := verifyUsageLogDeletion(proofDB, candidate); err != nil {
-					if errors.Is(err, ErrUsageStatisticsNotReady) {
-						// The detail row may already be folded into the archived hourly
-						// totals; keep the row unless that archive covers its hour.
-						if logArchivedUsageProofCovers(candidate, boundary) {
-							verifiedIDs = append(verifiedIDs, candidate.Id)
-							continue
-						}
-						skipped++
-						continue // leave this unproven row intact
-					}
-					return nil, 0, err
-				}
+			if (candidate.Type == LogTypeConsume || candidate.Type == LogTypeRefund) && !LogRowDeletableForCapacityProof(ctx, &candidate, boundary, installed, proofDB) {
+				skipped++
+				continue // leave this unproven row intact
 			}
 			verifiedIDs = append(verifiedIDs, candidate.Id)
 			if len(verifiedIDs) >= limit {
@@ -1342,22 +1327,34 @@ const maxOldLogVerificationPages = 64
 // consume/refund row needs the installed usage read lineage plus either the
 // exact linked proof in verifyUsageLogDeletion (the usage_events detail row is
 // still present and matches) or the durable archive boundary covering its
-// hour (logArchivedUsageProofCovers). Every other billing row stays and must
-// be counted as blocked, never deleted.
+// hour. Every other billing row stays and must be counted as blocked, never
+// deleted.
 //
 // The total-capacity sweeper and DeleteOldLogBatch both use this single
 // predicate so the two cleanup paths can never disagree about provability.
-func LogRowDeletableForCapacityProof(log *Log, boundary int64, lineage bool) bool {
+// proofDB is the connection the linked usage_events detail is read from; a
+// caller inside a transaction passes that transaction when both stores are the
+// same database so SQLite never opens a second writer.
+func LogRowDeletableForCapacityProof(ctx context.Context, log *Log, boundary int64, lineage bool, proofDB *gorm.DB) bool {
 	if log == nil {
 		return false
 	}
 	if log.Type != LogTypeConsume && log.Type != LogTypeRefund {
 		return true
 	}
-	if !lineage || DB == nil {
+	if !lineage {
 		return false
 	}
-	if err := verifyUsageLogDeletion(DB.WithContext(context.Background()), *log); err == nil {
+	if proofDB == nil {
+		proofDB = DB
+	}
+	if proofDB == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := verifyUsageLogDeletion(proofDB.WithContext(ctx), *log); err == nil {
 		return true
 	}
 	return logArchivedUsageProofCovers(*log, boundary)

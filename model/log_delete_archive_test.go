@@ -86,3 +86,28 @@ func TestMaintainedUsageLogNeedsArchivedTotalsBeforeDeletion(t *testing.T) {
 	require.NoError(t, db.Model(&Log{}).Where("id = ?", stranded.Log.Id).Count(&left).Error)
 	assert.EqualValues(t, 1, left, "the unprovable row stays")
 }
+
+// TestLogRowDeletableForCapacityProof pins the shared predicate so the
+// total-capacity sweeper and DeleteOldLogBatch agree about provability.
+func TestLogRowDeletableForCapacityProof(t *testing.T) {
+	db := openTotalCapacityTestDB(t, "sqlite")
+	resetTotalCapacityTestSettings(t)
+	installCapacityLineage(t)
+
+	const hour int64 = 1_800_200_000
+	linked := createCapacityLinkedUsageLog(t, db, 4301, hour+60)
+	stranded := createCapacityLinkedUsageLog(t, db, 4302, hour+120)
+	require.NoError(t, db.Where("event_key = ?", stranded.EventKey).Delete(&UsageEvent{}).Error)
+	nonBilling := Log{UserId: totalCapacityTestUser, CreatedAt: hour + 30, Type: LogTypeError}
+	require.NoError(t, db.Create(&nonBilling).Error)
+
+	ctx := t.Context()
+	withoutLineage := Log{Id: 1, CreatedAt: hour + 10, Type: LogTypeConsume}
+	assert.False(t, LogRowDeletableForCapacityProof(ctx, &withoutLineage, hour+3600, false, DB), "lineage is required for billing rows")
+	assert.False(t, LogRowDeletableForCapacityProof(ctx, &withoutLineage, 0, true, DB), "no detail, no archive coverage -> kept")
+	assert.True(t, LogRowDeletableForCapacityProof(ctx, linked.Log, 0, true, DB), "the still-linked detail row proves the log")
+	assert.False(t, LogRowDeletableForCapacityProof(ctx, stranded.Log, 0, true, DB), "a stranded row without archive coverage is unprovable")
+	assert.True(t, LogRowDeletableForCapacityProof(ctx, stranded.Log, hour+3600, true, DB), "archive coverage past its hour proves it")
+	assert.True(t, LogRowDeletableForCapacityProof(ctx, &nonBilling, 0, false, DB), "non-billing rows are always removable")
+	assert.False(t, LogRowDeletableForCapacityProof(ctx, nil, hour+3600, true, DB))
+}
