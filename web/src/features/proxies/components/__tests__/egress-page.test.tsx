@@ -39,7 +39,11 @@ import {
 import {
   EGRESS_VISIBILITY_STORAGE_KEY,
   egressFailureText,
+  egressGroupOnlineCount,
+  egressInstanceOnline,
+  egressNodeStatus,
   egressProbeState,
+  egressReachText,
   readEgressVisibility,
   writeEgressVisibility,
 } from '../../lib/egress-display'
@@ -209,26 +213,121 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-test('failed nodes are hidden by default and the all filter restores them', async () => {
+test('a node whose heartbeat went stale is hidden by default and the all filter restores it', async () => {
   const user = userEvent.setup()
-  renderPanel([node(), failingNode])
+  const stale = node({
+    id: '14',
+    source_key: 'hk-02',
+    name: 'hk-02',
+    instance_online: false,
+    // The server keeps an old probe state on a stale row; the heartbeat still
+    // decides reachability, so the row must stay hidden until "All".
+    probe_state: 'online',
+  })
+  renderPanel([node(), stale])
   expect(screen.getByText('hk-1')).toBeVisible()
-  expect(screen.queryByText('us-1')).not.toBeInTheDocument()
-  // The status filter counts hidden failures next to "All".
-  expect(screen.getByRole('button', { name: /All/ })).toHaveTextContent('2')
-
-  await user.click(screen.getByRole('button', { name: /All/ }))
-  expect(await screen.findByText('us-1')).toBeVisible()
-  // The Base UI toggle reports its state through aria-pressed, which the
-  // Playwright spec asserts after a reload.
-  expect(screen.getByRole('button', { name: /All/ })).toHaveAttribute(
-    'aria-pressed',
-    'true'
+  expect(screen.queryByText('hk-02')).not.toBeInTheDocument()
+  // Counts follow the same heartbeat rule: Online 1, All 2, Stale 1.
+  expect(screen.getByRole('button', { name: /^Online/ })).toHaveTextContent(
+    '1'
   )
-  expect(screen.getByRole('button', { name: /Online/ })).toHaveAttribute(
+  expect(screen.getByRole('button', { name: /All|Show stale/ })).toHaveTextContent(
+    '2'
+  )
+
+  await user.click(screen.getByRole('button', { name: /All|Show stale/ }))
+  expect(await screen.findByText('hk-02')).toBeVisible()
+  expect(screen.getByRole('button', { name: /^Online/ })).toHaveAttribute(
     'aria-pressed',
     'false'
   )
+})
+
+test('a live node that was never probed stays listed and reads Online', () => {
+  // hk02 / hk03: heartbeat is fresh but no domain is configured yet. They
+  // are online and must not be hidden, and they never show "Not checked".
+  const unchecked = node({
+    id: '15',
+    source_key: 'newapi-node-hk02',
+    name: 'newapi-node-hk02',
+    probe_state: undefined,
+    eligible: false,
+    online: false,
+    relay_url: '',
+    unavailable_reason: 'missing_relay_url',
+    instance_online: true,
+  })
+  renderPanel([unchecked])
+  expect(screen.getByText('newapi-node-hk02')).toBeVisible()
+  expect(screen.getByRole('button', { name: /^Online/ })).toHaveTextContent(
+    '1'
+  )
+  expect(screen.queryByText('Not checked')).not.toBeInTheDocument()
+})
+
+test('heartbeat is read first: a stale instance ships with a placeholder flag', () => {
+  // The server sends instance_online for every row; a present false value
+  // means the heartbeat expired and the row is stale.
+  expect(egressInstanceOnline(node({ instance_online: false }))).toBe(false)
+  expect(egressInstanceOnline(node({ instance_online: true }))).toBe(true)
+  // Missing (older server) falls back to the server-side online flag.
+  expect(egressInstanceOnline(node({ instance_online: undefined }))).toBe(true)
+})
+
+test('heartbeat decides reachability first, then the domain state', () => {
+  // Heartbeat stale: offline regardless of domain or probe result.
+  expect(egressInstanceOnline(node({ instance_online: false }))).toBe(false)
+  expect(egressNodeStatus(node({ instance_online: false }))).toEqual({
+    reach: 'offline',
+    domain: 'unset',
+    hint: 'none',
+  })
+  // Heartbeat fresh, no domain: online with the forwarding hint.
+  expect(
+    egressNodeStatus(
+      node({
+        relay_url: '',
+        probe_state: undefined,
+        eligible: false,
+        unavailable_reason: 'missing_relay_url',
+      })
+    )
+  ).toEqual({ reach: 'online', domain: 'unset', hint: 'unset' })
+  // Heartbeat fresh, domain, probe succeeded: online, latency shown.
+  expect(egressNodeStatus(node())).toEqual({
+    reach: 'online',
+    domain: 'ready',
+    hint: 'none',
+  })
+  // Heartbeat fresh, domain, probe failed: online with a domain warning.
+  expect(egressNodeStatus(failingNode)).toEqual({
+    reach: 'online',
+    domain: 'failed',
+    hint: 'failed',
+  })
+  // Heartbeat fresh, domain, probe not finished yet: online, checking.
+  expect(
+    egressNodeStatus(
+      node({ probe_state: undefined, eligible: false, unavailable_reason: '' })
+    )
+  ).toEqual({ reach: 'online', domain: 'checking', hint: 'checking' })
+  expect(egressReachText(node(), ((key: string) => key) as never)).toBe(
+    'Online'
+  )
+  expect(
+    egressReachText(node({ instance_online: false }), ((key: string) => key) as never)
+  ).toBe('Stale')
+})
+
+test('group online counts use the same heartbeat rule as the node list', () => {
+  const endpoints = [
+    node(),
+    failingNode,
+    node({ id: '14', source_key: 'hk-02', instance_online: false }),
+  ]
+  expect(
+    egressGroupOnlineCount({ endpoint_ids: ['12', '13', '14'] }, endpoints)
+  ).toBe(2)
 })
 
 test('the online/all choice is remembered across a reload', async () => {
@@ -244,7 +343,7 @@ test('the online/all choice is remembered across a reload', async () => {
       />
     </ProxySessionContext.Provider>
   )
-  await user.click(screen.getByRole('button', { name: /All/ }))
+  await user.click(screen.getByRole('button', { name: /All|Show stale/ }))
   expect(readEgressVisibility()).toBe('all')
   first.unmount()
   renderPanel([node(), failingNode])
