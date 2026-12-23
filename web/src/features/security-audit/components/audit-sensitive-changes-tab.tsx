@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import { FileText } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,6 +26,11 @@ import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Skeleton } from '@/components/ui/skeleton'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
 import { formatTimestamp } from '@/lib/format'
 
@@ -120,15 +126,22 @@ export function AuditSensitiveChangesTab(props: {
                   {change.summary}
                 </span>
               </div>
-              <Button
-                type='button'
-                variant='ghost'
-                size='sm'
-                className='h-7 px-2'
-                onClick={() => props.onOpenDetail(change.event_id)}
-              >
-                {t('Details')}
-              </Button>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='icon-sm'
+                      aria-label={t('Details')}
+                      onClick={() => props.onOpenDetail(change.event_id)}
+                    >
+                      <FileText className='size-4' aria-hidden='true' />
+                    </Button>
+                  }
+                />
+                <TooltipContent>{t('Details')}</TooltipContent>
+              </Tooltip>
             </div>
             <p className='text-muted-foreground text-xs'>
               {formatTimestamp(change.created_at)} · {change.username} ·{' '}
