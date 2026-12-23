@@ -54,7 +54,11 @@ func (purpose ChannelEgressPurpose) valid() bool {
 
 // ChannelEgressRequest describes one outbound request made on behalf of a
 // channel. Settings must be the channel's current settings: they carry both the
-// channel proxy and the egress node policy.
+// channel proxy and the egress node policy. FormEgress, when set, is the
+// unsaved console form's egress_node_mode and egress_node_refs; the request is
+// then refused with ErrChannelEgressFormSaveRequired instead of dialing directly
+// whenever that policy binds a node the saved channel row does not already
+// carry.
 type ChannelEgressRequest struct {
 	ChannelID int
 	Settings  dto.ChannelSettings
@@ -62,6 +66,68 @@ type ChannelEgressRequest struct {
 	// AllowDisabled lets an explicit administrator diagnostic use a disabled
 	// channel; every other purpose requires the enabled channel a receiver sees.
 	AllowDisabled bool
+	FormEgress    *dto.ChannelSettings
+}
+
+// ErrChannelEgressFormSaveRequired is returned when an unsaved console form
+// asks a bound egress node to reach an upstream before the channel is saved.
+// The console shows ChannelEgressDraftSaveFirstMessage for it and zero requests
+// leave this instance directly.
+var ErrChannelEgressFormSaveRequired = errors.New(ChannelEgressDraftSaveFirstMessage)
+
+// ChannelEgressPolicyMatches reports whether a console form's egress node
+// policy equals a channel's persisted policy. Only EgressNodeMode and
+// EgressNodeRefs take part; the proxy and every other setting stay the
+// caller's own.
+func ChannelEgressPolicyMatches(form, saved dto.ChannelSettings) bool {
+	return form.EgressNodeMode == saved.EgressNodeMode && slices.Equal(form.EgressNodeRefs, saved.EgressNodeRefs)
+}
+
+// checkChannelEgressFormPolicy refuses a console preview whose unsaved form
+// binds egress nodes (or sends no binding at all, which is the default unbound
+// form) before the channel is saved or after the binding changed. It is the
+// single judge for every unsaved-channel access: only a form that explicitly
+// asks for direct routing is never refused here, a saved form whose policy
+// equals the saved row keeps using the saved binding, and a lookup failure is
+// returned instead of treated as an unbound channel.
+func checkChannelEgressFormPolicy(ctx context.Context, channelID int, form *dto.ChannelSettings) error {
+	if channelID <= 0 {
+		if form == nil || form.EgressNodeMode == "" || form.EgressNodeMode == dto.EgressNodeModeDirect {
+			return nil
+		}
+		return ErrChannelEgressFormSaveRequired
+	}
+	saved, err := model.GetChannelById(channelID, true)
+	if err != nil {
+		return err
+	}
+	if saved == nil {
+		return ErrChannelEgressFormSaveRequired
+	}
+	savedSettings := saved.GetSetting()
+	savedBound := savedSettings.EgressNodeMode != "" && savedSettings.EgressNodeMode != dto.EgressNodeModeDirect
+	formBound := form != nil && form.EgressNodeMode != "" && form.EgressNodeMode != dto.EgressNodeModeDirect
+	if !savedBound {
+		// A saved direct or unbound channel has no node binding to bypass;
+		// a form that binds one is still refused until saved.
+		if formBound {
+			return ErrChannelEgressFormSaveRequired
+		}
+		return nil
+	}
+	if !formBound || !ChannelEgressPolicyMatches(*form, savedSettings) {
+		return ErrChannelEgressFormSaveRequired
+	}
+	return nil
+}
+
+// CheckChannelEgressFormPolicy is the single judge for a console form's
+// unsaved egress node policy. It refuses a bound form with
+// ErrChannelEgressFormSaveRequired until the channel is saved or its binding
+// changes; an empty or direct mode is never refused, and a lookup failure is
+// returned rather than treated as an unbound channel.
+func CheckChannelEgressFormPolicy(ctx context.Context, channelID int, form *dto.ChannelSettings) error {
+	return checkChannelEgressFormPolicy(ctx, channelID, form)
 }
 
 func (request ChannelEgressRequest) bound() bool {
@@ -74,6 +140,9 @@ func (request ChannelEgressRequest) bound() bool {
 // policy that cannot be honored returns an error naming the reason and never
 // falls back to a direct connection.
 func ChannelEgressClient(ctx context.Context, request ChannelEgressRequest) (*http.Client, error) {
+	if err := checkChannelEgressFormPolicy(ctx, request.ChannelID, request.FormEgress); err != nil {
+		return nil, err
+	}
 	if err := request.Settings.NormalizeEgressNodePolicy(); err != nil {
 		return nil, channelEgressReasonError(channelEgressReasonInvalidPolicy)
 	}
@@ -167,14 +236,17 @@ const (
 	channelEgressReasonInvalidPolicy  = "invalid_policy"
 	channelEgressReasonInvalidPurpose = "invalid_purpose"
 	channelEgressReasonDraftChannel   = "channel_not_saved"
-	channelEgressReasonNoNode         = "no_egress_node"
-	channelEgressReasonUnknownNode    = "node_not_found"
-	channelEgressReasonNodeDisabled   = "node_disabled"
-	channelEgressReasonNodeOffline    = "node_offline"
-	channelEgressReasonSyncing        = "config_syncing"
-	channelEgressReasonUnreachable    = "node_unreachable"
-	channelEgressReasonRefused        = "node_refused"
-	channelEgressReasonTargetTooOld   = "node_egress_target_too_old"
+	// ChannelEgressDraftSaveFirstMessage is returned to the console when an
+	// unsaved or changed form asks a bound egress node to reach an upstream.
+	ChannelEgressDraftSaveFirstMessage = "Save the channel before fetching models through the selected egress node"
+	channelEgressReasonNoNode          = "no_egress_node"
+	channelEgressReasonUnknownNode     = "node_not_found"
+	channelEgressReasonNodeDisabled    = "node_disabled"
+	channelEgressReasonNodeOffline     = "node_offline"
+	channelEgressReasonSyncing         = "config_syncing"
+	channelEgressReasonUnreachable     = "node_unreachable"
+	channelEgressReasonRefused         = "node_refused"
+	channelEgressReasonTargetTooOld    = "node_egress_target_too_old"
 )
 
 // channelEgressReasonTargetTooOldNote is the operator-facing cause: a purpose

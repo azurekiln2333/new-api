@@ -32,11 +32,18 @@ type CodexModelDiscoveryOptions struct {
 	Admission *ChannelDiagnosticAdmission
 	Override  func(channel *model.Channel, accessToken string, headers http.Header) error
 	Preview   *CodexModelDiscoveryPreview
+	// FormEgress is the console form's unsaved egress node policy. A bound
+	// policy is refused with ErrChannelEgressFormSaveRequired before any dial
+	// unless the saved channel row already carries the same policy.
+	FormEgress *dto.ChannelSettings
 }
 
 func FetchCodexChannelModels(ctx context.Context, channel *model.Channel, options CodexModelDiscoveryOptions) ([]string, error) {
 	if channel == nil || channel.Type != constant.ChannelTypeCodex {
 		return nil, errors.New("channel type is not Codex")
+	}
+	if err := checkChannelEgressFormPolicy(ctx, channel.Id, options.FormEgress); err != nil {
+		return nil, err
 	}
 	if options.Preview != nil {
 		preview := *options.Preview
@@ -220,7 +227,7 @@ func fetchCodexChannelModelAttempt(ctx context.Context, channel *model.Channel, 
 
 	call := ChannelManagementCall{
 		Settings: settings, ChannelID: channel.Id,
-		Admission: options.Admission, NoRedirect: true,
+		Admission: options.Admission, NoRedirect: true, FormEgress: options.FormEgress,
 	}
 	if options.Admission != nil {
 		call.ReloadAllocation = func() (model.ChannelAllocation, error) {

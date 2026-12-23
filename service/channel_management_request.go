@@ -35,6 +35,11 @@ type ChannelManagementCall struct {
 	// AllowDisabled permits an explicit administrator diagnostic of a saved but
 	// disabled channel. Every other purpose requires the enabled channel.
 	AllowDisabled bool
+	// FormEgress is the console form's unsaved egress node policy (only
+	// EgressNodeMode and EgressNodeRefs). When set, ChannelEgressClient refuses
+	// an unsaved or changed binding with ErrChannelEgressFormSaveRequired before
+	// dialing; proxy and other settings stay in Settings.
+	FormEgress *dto.ChannelSettings
 }
 
 // DoChannelManagementRequest acquires at most one active lease and returns it
@@ -138,7 +143,7 @@ func DoChannelManagementRequest(call ChannelManagementCall) (*http.Response, err
 		purpose = ChannelEgressModelDiscovery
 	}
 	client, err := ChannelEgressClient(ctx, ChannelEgressRequest{
-		ChannelID: call.ChannelID, Settings: settings, Purpose: purpose, AllowDisabled: call.AllowDisabled,
+		ChannelID: call.ChannelID, Settings: settings, Purpose: purpose, AllowDisabled: call.AllowDisabled, FormEgress: call.FormEgress,
 	})
 	if err != nil {
 		// The channel's egress policy refused the request: report its reason

@@ -2231,15 +2231,21 @@ func equalStringPtr(a, b *string) bool {
 }
 
 type fetchModelsRequest struct {
-	ChannelID      int     `json:"channel_id"`
-	BaseURL        *string `json:"base_url"`
-	Type           int     `json:"type"`
-	Key            string  `json:"key"`
-	MultiKey       bool    `json:"multi_key"`
-	TaskPluginKey  string  `json:"task_plugin_key"`
-	AdvancedCustom *string `json:"advanced_custom"`
-	HeaderOverride *string `json:"header_override"`
-	Proxy          *string `json:"proxy"`
+	ChannelID      int      `json:"channel_id"`
+	BaseURL        *string  `json:"base_url"`
+	Type           int      `json:"type"`
+	Key            string   `json:"key"`
+	MultiKey       bool     `json:"multi_key"`
+	TaskPluginKey  string   `json:"task_plugin_key"`
+	AdvancedCustom *string  `json:"advanced_custom"`
+	HeaderOverride *string  `json:"header_override"`
+	Proxy          *string  `json:"proxy"`
+	EgressNodeMode string   `json:"egress_node_mode"`
+	EgressNodeRefs []string `json:"egress_node_refs"`
+}
+
+func (req fetchModelsRequest) formEgressSettings() *dto.ChannelSettings {
+	return &dto.ChannelSettings{EgressNodeMode: req.EgressNodeMode, EgressNodeRefs: append([]string(nil), req.EgressNodeRefs...)}
 }
 
 func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error) {
@@ -2368,6 +2374,7 @@ func FetchModels(c *gin.Context) {
 
 	var channel *model.Channel
 	discoveryOptions := channelModelDiscoveryOptions{Preview: &req, IncludeDisabled: true}
+	formEgress := req.formEgressSettings()
 	if req.ChannelID > 0 {
 		savedChannel, err := model.GetChannelById(req.ChannelID, true)
 		if err != nil {
@@ -2479,6 +2486,7 @@ func FetchModels(c *gin.Context) {
 		channel.ChannelInfo.IsMultiKey = true
 		channel.ChannelInfo.MultiKeySize = len(channel.GetKeys())
 	}
+	discoveryOptions.FormEgress = formEgress
 	var results []MultiKeyModelsResult
 	discoveryOptions.Results = &results
 	models, err := fetchChannelUpstreamModelIDsForRequest(c.Request.Context(), channel, discoveryOptions)
@@ -2488,6 +2496,10 @@ func FetchModels(c *gin.Context) {
 		return
 	}
 	if err != nil {
+		if errors.Is(err, service.ErrChannelEgressFormSaveRequired) {
+			common.ApiErrorT(c, service.ChannelEgressDraftSaveFirstMessage)
+			return
+		}
 		common.ApiErrorT(c, "Failed to fetch models: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
