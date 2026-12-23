@@ -172,7 +172,7 @@ for (const width of [1440, 390]) {
     const polledStatus = localRow(page, local.source_key).getByRole('button', {
       name: statusName,
     })
-    await expect(polledStatus).toContainText('Failed · HTTP 502', {
+    await expect(polledStatus).toContainText(/Failed\s*·\s*HTTP 502/, {
       timeout: 25_000,
     })
     expect(page.url()).toContain('/proxies')
