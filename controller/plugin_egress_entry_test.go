@@ -96,7 +96,9 @@ func TestPluginExchangeKeyHookLeavesFromBoundNode(t *testing.T) {
 	setting := f.fixture.Settings
 	line := pluginExchangeKeyLine(t, f.pluginKey)
 	token, err := service.PluginKeyToken(t.Context(), plugin, f.fixture.Channel.Id, line, nil, "https://api.openai.com", &setting)
-	t.Cleanup(func() { service.InvalidatePluginKeyToken(plugin, f.fixture.Channel.Id, line, nil, "https://api.openai.com", token) })
+	t.Cleanup(func() {
+		service.InvalidatePluginKeyToken(plugin, f.fixture.Channel.Id, line, nil, "https://api.openai.com", token)
+	})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"ok":true}`, string(token))
 	f.requireUpstream(t, "https://api.openai.com/oauth/exchange")
