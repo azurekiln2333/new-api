@@ -43,6 +43,9 @@ type ClashSubscriptionImport struct {
 	Source         string
 	URL            string
 	Data           []byte
+	// GroupSelection limits syncing to the chosen source group names; nil
+	// selects every group.
+	GroupSelection []string
 }
 
 type ClashUnsupportedNode struct {
@@ -56,6 +59,45 @@ type ClashImportResult struct {
 	Updated        int                       `json:"updated"`
 	Unsupported    []ClashUnsupportedNode    `json:"unsupported"`
 	Catalog        *ClashSubscriptionCatalog `json:"catalog"`
+	// GroupPlan describes the egress groups this import creates or syncs; it is
+	// also the preview the import dialog shows before committing.
+	GroupPlan []ClashGroupPlanEntry `json:"group_plan"`
+	// GroupsCreated, GroupsUpdated and GroupsSkipped summarize GroupPlan.
+	GroupsCreated     int                     `json:"groups_created"`
+	GroupsUpdated     int                     `json:"groups_updated"`
+	GroupsSkipped     int                     `json:"groups_skipped"`
+	GroupsBound       int                     `json:"groups_bound"`
+	UnsupportedGroups []ClashUnsupportedGroup `json:"unsupported_groups"`
+}
+
+// ClashUnsupportedGroup reports a source group skipped during import.
+type ClashUnsupportedGroup struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// ClashGroupPlanEntry is one egress group the import will create or sync.
+type ClashGroupPlanEntry struct {
+	Name        string   `json:"name"`
+	Source      string   `json:"source_name"`
+	Type        string   `json:"type"`
+	Kind        string   `json:"kind"`
+	Members     int      `json:"members"`
+	MemberNames []string `json:"-"`
+	Exists      bool     `json:"exists"`
+	Renamed     bool     `json:"renamed"`
+	Selected    bool     `json:"selected"`
+	Bound       bool     `json:"bound"`
+}
+
+// ClashGroupPreview is the dry-run response of an import preview. It never
+// carries node credentials or the full YAML.
+type ClashGroupPreview struct {
+	Nodes             int                       `json:"nodes"`
+	Unsupported       []ClashUnsupportedNode    `json:"unsupported"`
+	GroupPlan         []ClashGroupPlanEntry     `json:"group_plan"`
+	UnsupportedGroups []ClashUnsupportedGroup   `json:"unsupported_groups"`
+	Catalog           *ClashSubscriptionCatalog `json:"catalog"`
 }
 
 // ParseClashSubscription retains the entire per-node mapping but only the
@@ -393,6 +435,11 @@ func ImportClashSubscription(ctx context.Context, input ClashSubscriptionImport)
 		if tx.Model(subscription).Update("last_fetched_at", time.Now().Unix()).Error != nil {
 			return model.ErrProxyStorage
 		}
+		plan, syncErr := syncSubscriptionEgressGroupsTx(tx, subscription, parsed, input.GroupSelection, result)
+		if syncErr != nil {
+			return syncErr
+		}
+		result.GroupPlan = plan
 		return nil
 	})
 	if err != nil {

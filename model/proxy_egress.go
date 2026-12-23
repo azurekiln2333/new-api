@@ -98,6 +98,13 @@ func egressIdentityKey(kind, sourceKey string) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// EgressGroupNameKey returns the persisted identity key for a group name: the
+// same case-insensitive trimmed rule the unique index enforces. The import
+// sync uses it to detect manual group name collisions.
+func EgressGroupNameKey(name string) string {
+	return egressIdentityKey("group", normalizedEgressGroupName(name))
+}
+
 func normalizedEgressGroupName(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }

@@ -54,6 +54,7 @@ func registerManagedProxyRoutes(apiRouter *gin.RouterGroup) {
 	write.POST("/export", controller.ExportManagedProxies)
 	write.POST("/subscriptions/import", controller.ImportManagedClash)
 	write.POST("/nodes/:id/enable", controller.SetManagedProxyNodeEnabled)
+	write.POST("/nodes/batch-enable", controller.SetManagedProxyNodesEnabled)
 	write.PUT("/mihomo", controller.UpdateManagedMihomoSettings)
 	write.POST("/mihomo/sync", controller.SyncManagedMihomo)
 	write.PUT("/cluster/mihomo", controller.SetProxyClusterMihomo)

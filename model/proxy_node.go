@@ -140,6 +140,26 @@ func UpsertProxyNodeTx(tx *gorm.DB, input ProxyNodeInput) (*ProxyNode, bool, err
 	return &node, created, nil
 }
 
+// ChainNext returns the dialer-proxy target declared by the node config, or
+// "". Only a plain string value is read; nothing else in the sealed config
+// leaves the model.
+func (node *ProxyNode) ChainNext() string {
+	if node == nil || node.Id <= 0 {
+		return ""
+	}
+	plain, err := node.OpenConfig()
+	if err != nil {
+		return ""
+	}
+	defer clear(plain)
+	var mapping map[string]any
+	if common.Unmarshal(plain, &mapping) != nil {
+		return ""
+	}
+	target, _ := mapping["dialer-proxy"].(string)
+	return target
+}
+
 func validateProxyNodeInput(input ProxyNodeInput) error {
 	if input.SubscriptionId <= 0 || input.Name == "" || !utf8.ValidString(input.Name) || utf8.RuneCountInString(input.Name) > 255 || strings.ContainsRune(input.Name, '\x00') ||
 		input.Type == "" || len(input.Type) > 32 || !utf8.ValidString(input.Type) || strings.ContainsFunc(input.Type, unicode.IsControl) ||
@@ -303,6 +323,18 @@ func compareNatural(left, right string) int {
 		return (len(leftRunes) - i) - (len(rightRunes) - j)
 	}
 	return strings.Compare(left, right)
+}
+
+// GetProxyNodeIDsBySubscription lists every node ID of a subscription.
+func GetProxyNodeIDsBySubscription(ctx context.Context, subscriptionId int) ([]int, error) {
+	if subscriptionId <= 0 || DB == nil {
+		return nil, ErrProxyInvalid
+	}
+	ids := make([]int, 0)
+	if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Model(&ProxyNode{}).Where("subscription_id = ?", subscriptionId).Order("id").Pluck("id", &ids).Error != nil {
+		return nil, ErrProxyStorage
+	}
+	return ids, nil
 }
 
 func refreshProxySubscriptionNodeCount(tx *gorm.DB, subscriptionId int) error {
