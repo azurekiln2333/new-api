@@ -77,6 +77,7 @@ function Fixture(props: {
       'log_setting.request_content_enabled': true,
       'log_setting.request_content_max_bytes': 262144,
       'log_setting.request_content_capacity_bytes': 0,
+      'log_setting.total_capacity_bytes': 0,
       'log_setting.record_ip_enabled': true,
       'system_task_setting.retention_days': 30,
       ...props.defaultValues,
@@ -1570,6 +1571,318 @@ test('controlled number inputs allow deleting zero while typing and restore on b
   expect(retention).toHaveValue(null)
   await user.tab()
   expect(retention).toHaveValue(0)
+})
+
+test.each([0, 3, 5.25, 10])(
+  'a total log capacity of %s GB saves decimal bytes on its own key',
+  async (gb) => {
+    const user = userEvent.setup()
+    await renderSettings({ 'log_setting.total_capacity_bytes': 1e9 })
+    const capacity = screen.getByRole('spinbutton', {
+      name: 'Total log capacity (GB)',
+    })
+    expect(capacity).toHaveValue(1)
+    fireEvent.change(capacity, { target: { value: String(gb) } })
+    await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+    expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+      options: [
+        { key: 'log_setting.total_capacity_bytes', value: gb * 1e9 },
+      ],
+    })
+    expect(
+      screen.getByRole('spinbutton', {
+        name: 'Request content capacity (GB)',
+      })
+    ).toHaveValue(0)
+  }
+)
+
+test.each(['-1', '-0.0000000001', '9007200'])(
+  'invalid total log capacity %s GB shows a field error without saving',
+  async (value) => {
+    const user = userEvent.setup()
+    await renderSettings()
+    const capacity = screen.getByRole('spinbutton', {
+      name: 'Total log capacity (GB)',
+    })
+    fireEvent.change(capacity, { target: { value } })
+    await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+    await waitFor(() =>
+      expect(capacity).toHaveAttribute('aria-invalid', 'true')
+    )
+    expect(api.put).not.toHaveBeenCalled()
+  }
+)
+
+test.each([
+  { language: 'en', resource: en, label: 'Total log capacity (GB)' },
+  { language: 'zhCN', resource: zh, label: '全部日志容量上限（GB）' },
+  { language: 'zhTW', resource: zhTW, label: '全部日誌容量上限（GB）' },
+  { language: 'fr', resource: fr, label: 'Capacité totale des journaux (Go)' },
+  { language: 'ja', resource: ja, label: '全ログ容量上限（GB）' },
+  { language: 'ru', resource: ru, label: 'Общий лимит журналов (ГБ)' },
+  {
+    language: 'vi',
+    resource: viLocale,
+    label: 'Tổng dung lượng nhật ký (GB)',
+  },
+])(
+  'generated $language total capacity copy is complete and labels the real setting',
+  async ({ language, resource, label }) => {
+    const keys = [
+      'Total log capacity (GB)',
+      'Zero disables the total limit. 1 GB is 1,000,000,000 bytes. When estimated usage is over the limit, the oldest original request content, then usage logs and usage event detail are removed until usage falls below 90% of the limit.',
+      'Total log capacity: {{limit}}',
+      'Target {{percent}}% of the limit',
+      'Estimated usage has not been measured yet',
+      'Estimated usage: {{used}}',
+      'Database disk size: {{disk}}',
+      'Usage estimated at {{time}}',
+      'Usage not estimated yet',
+      'Last cleanup check: {{time}}',
+      'No cleanup check yet',
+      'Last cleanup result: {{result}}',
+      'Last cleanup removed {{logs}} logs, {{events}} usage events and {{contents}} request contents',
+      'Total capacity counts all log tables shown below. Usage is estimated from row counts and samples. Deleted space is reused by the database instead of shrinking the database file immediately.',
+      'No sweep yet',
+      'Unlimited; no automatic cleanup',
+      'Below the limit; nothing removed',
+      'Removed oldest data to stay below the limit',
+      'Usage could not be estimated for {{table}}; nothing removed',
+      'a log table',
+      'The oldest {{rows}} rows cannot be removed yet; cleanup is blocked',
+      'Usage measurement failed; the next check will retry',
+      'Stopped at the per-run batch limit; cleanup continues at the next check',
+      'Stopped at the per-run time limit; cleanup continues at the next check',
+    ]
+    const translations: Record<string, string> = resource.translation
+    for (const key of keys) {
+      const value = translations[key]
+      expect(value, `${language}: ${key}`).toBeTypeOf('string')
+      expect(value?.trim(), `${language}: ${key}`).toBeTruthy()
+      expect(value?.match(/{{[^{}]+}}/g)?.sort() ?? []).toEqual(
+        key.match(/{{[^{}]+}}/g)?.sort() ?? []
+      )
+      if (language === 'en') expect(value).toBe(key)
+      else expect(value).not.toBe(key)
+    }
+
+    const translationsInstance = createInstance()
+    await translationsInstance.init({
+      lng: language,
+      fallbackLng: false,
+      resources: { [language]: resource },
+      nsSeparator: false,
+      interpolation: { escapeValue: false },
+    })
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    })
+    clients.push(client)
+    render(
+      <I18nextProvider i18n={translationsInstance}>
+        <QueryClientProvider client={client}>
+          <Fixture />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    expect(await screen.findByRole('spinbutton', { name: label })).toHaveValue(
+      0
+    )
+  }
+)
+
+test.each([
+  {
+    name: 'swept below limit',
+    status: {
+      used_bytes: 2000000000,
+      disk_bytes: 9000000000,
+      limit_bytes: 5000000000,
+      measured_at: 1806451200,
+      last_sweep_at: 1806451260,
+      reason: 'swept',
+      blocked_rows: 0,
+      deleted_logs: 12,
+      deleted_events: 3,
+      deleted_contents: 1,
+      engine: 'postgres',
+      target_percent: 90,
+    },
+    limitText: '5 GB',
+    result: 'Removed oldest data to stay below the limit',
+  },
+  {
+    name: 'blocked rows keep the limit',
+    status: {
+      used_bytes: 6000000000,
+      disk_bytes: 9000000000,
+      limit_bytes: 5000000000,
+      measured_at: 1806451200,
+      last_sweep_at: 1806451260,
+      reason: 'blocked',
+      blocked_rows: 7,
+      deleted_logs: 0,
+      deleted_events: 0,
+      deleted_contents: 0,
+      engine: 'postgres',
+      target_percent: 90,
+    },
+    limitText: '5 GB',
+    result: 'The oldest 7 rows cannot be removed yet; cleanup is blocked',
+  },
+  {
+    name: 'unmeasurable table deletes nothing',
+    status: {
+      used_bytes: null,
+      disk_bytes: 9000000000,
+      limit_bytes: 5000000000,
+      measured_at: 0,
+      last_sweep_at: 1806451260,
+      reason: 'unmeasurable',
+      blocked_rows: 0,
+      deleted_logs: 0,
+      deleted_events: 0,
+      deleted_contents: 0,
+      engine: 'postgres',
+      target_percent: 90,
+      unmeasured_table: 'usage_events',
+    },
+    limitText: '5 GB',
+    result: 'Usage could not be estimated for usage_events; nothing removed',
+  },
+  {
+    name: 'unlimited ceiling',
+    status: {
+      used_bytes: 2000000000,
+      disk_bytes: 9000000000,
+      limit_bytes: 0,
+      measured_at: 1806451200,
+      last_sweep_at: 1806451260,
+      reason: 'unlimited',
+      blocked_rows: 0,
+      deleted_logs: 0,
+      deleted_events: 0,
+      deleted_contents: 0,
+      engine: 'postgres',
+      target_percent: 90,
+    },
+    limitText: 'Unlimited',
+    result: 'Unlimited; no automatic cleanup',
+  },
+])(
+  'total capacity summary shows estimate, disk size and cleanup result: $name',
+  async ({ status, limitText, result }) => {
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data:
+          url === '/api/option/log_storage'
+            ? {
+                tables: [],
+                capture_enabled: true,
+                capture_max_bytes: 262144,
+                capture_enabled_override: false,
+                capture_max_bytes_override: false,
+                request_content_capacity: {
+                  used_bytes: 0,
+                  limit_bytes: 0,
+                  measured_at: 0,
+                  last_sweep_at: 0,
+                  last_reclaimed_at: 0,
+                  engine: 'postgres',
+                  reclaim_state: 'pending',
+                },
+                total_capacity: status,
+                usage_event_retention: null,
+              }
+            : null,
+      },
+    }))
+    await renderSettings()
+    expect(
+      await screen.findByText(`Total log capacity: ${limitText}`)
+    ).toBeVisible()
+    expect(
+      screen.getByText('Database disk size: 9 GB', { exact: true })
+    ).toBeVisible()
+    if (status.used_bytes !== null) {
+      expect(screen.getByText(/Estimated usage: /)).toHaveTextContent(
+        status.used_bytes === 6000000000 ? '6 GB' : '2 GB'
+      )
+    } else {
+      expect(
+        screen.getByText('Estimated usage has not been measured yet')
+      ).toBeVisible()
+    }
+    expect(
+      screen.getByText(`Last cleanup result: ${result}`, { exact: true })
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        'Total capacity counts all log tables shown below. Usage is estimated from row counts and samples. Deleted space is reused by the database instead of shrinking the database file immediately.'
+      )
+    ).toBeVisible()
+  }
+)
+
+test('total capacity summary reports removed rows after a sweep', async () => {
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/option/log_storage'
+          ? {
+              tables: [],
+              capture_enabled: true,
+              capture_max_bytes: 262144,
+              capture_enabled_override: false,
+              capture_max_bytes_override: false,
+              request_content_capacity: {
+                used_bytes: 0,
+                limit_bytes: 0,
+                measured_at: 0,
+                last_sweep_at: 0,
+                last_reclaimed_at: 0,
+                engine: 'postgres',
+                reclaim_state: 'pending',
+              },
+              total_capacity: {
+                used_bytes: 2000000000,
+                disk_bytes: 8000000000,
+                limit_bytes: 5000000000,
+                measured_at: 1806451200,
+                last_sweep_at: 1806451260,
+                reason: 'swept',
+                blocked_rows: 0,
+                deleted_logs: 12,
+                deleted_events: 3,
+                deleted_contents: 1,
+                engine: 'postgres',
+                target_percent: 90,
+              },
+              usage_event_retention: null,
+            }
+          : null,
+    },
+  }))
+  await renderSettings()
+  expect(
+    await screen.findByText(
+      'Last cleanup removed 12 logs, 3 usage events and 1 request contents',
+      { exact: true }
+    )
+  ).toBeVisible()
+  expect(
+    screen.getByText(/Usage estimated at /, { exact: false })
+  ).toBeVisible()
+  expect(
+    screen.getByText(/Last cleanup check: /, { exact: false })
+  ).toBeVisible()
 })
 
 test('IP recording and server log retention copy is translated cleanly', () => {
