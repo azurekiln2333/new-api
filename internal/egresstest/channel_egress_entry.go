@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -22,8 +23,10 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // EntryFixture runs the real two-instance channel egress topology in one
@@ -57,7 +60,10 @@ type EntryOptions struct {
 	// MultiKey stores two newline-separated keys, so per-key entries have a key
 	// index to select.
 	MultiKey bool
-	Settings func(*dto.ChannelSettings)
+	// NoBaseURL keeps the channel's base URL empty so an adaptor that builds
+	// its own default host is exercised.
+	NoBaseURL bool
+	Settings  func(*dto.ChannelSettings)
 }
 
 // SetupEntryFixture creates one saved channel bound to a healthy node-b and
@@ -76,6 +82,7 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 
 	// The published snapshot seals the cluster relay secret, which needs a key.
 	t.Setenv("CRYPTO_SECRET", "synthetic-egress-entry-key")
+	setupEntryDatabase(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}, &model.Channel{}, &model.EgressEndpoint{},
 		&model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemTask{}, &model.SystemTaskLock{},
 		&model.Option{}, &model.Midjourney{}, &model.Task{}))
@@ -103,13 +110,16 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 	require.NoError(t, service.ResetNodeEgressProbeStateForTest())
 
 	baseURL := options.BaseURL
-	if baseURL == "" {
+	if baseURL == "" && !options.NoBaseURL {
 		baseURL = "https://api.openai.com"
 	}
 	settings := dto.ChannelSettings{
 		BaseURLs:       []string{baseURL},
 		EgressNodeMode: dto.EgressNodeModeInclude,
 		EgressNodeRefs: []string{"member:" + strconv.Itoa(remoteEndpoint.Id)},
+	}
+	if options.NoBaseURL {
+		settings.BaseURLs = nil
 	}
 	if options.Settings != nil {
 		options.Settings(&settings)
@@ -196,6 +206,9 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 			if dynamic, ok := fixture.ReplyFunc.Load().(func(*http.Request) string); ok {
 				reply = dynamic(req)
 			}
+			if responder, ok := fixture.ReplyFunc.Load().(func(*http.Request) *http.Response); ok {
+				return responder(req), nil
+			}
 			return &http.Response{StatusCode: http.StatusOK, Proto: "HTTP/1.1",
 				Header: http.Header{"Content-Type": []string{"application/json"}},
 				Body:   io.NopCloser(bytes.NewBufferString(reply))}, nil
@@ -254,8 +267,40 @@ func (fixture *EntryFixture) SetReply(body string) { fixture.Reply.Store(body) }
 // SetReplyFunc sets a per-request upstream response body.
 func (fixture *EntryFixture) SetReplyFunc(fn func(*http.Request) string) { fixture.ReplyFunc.Store(fn) }
 
+// SetResponder sets a per-request upstream response, including status and
+// headers, for protocols that need more than a JSON body.
+func (fixture *EntryFixture) SetResponder(fn func(*http.Request) *http.Response) {
+	fixture.ReplyFunc.Store(fn)
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 var errEntryLocalDirect = errors.New("local direct dial is forbidden for a bound channel")
+
+// setupEntryDatabase gives each entry test an isolated SQLite database, so
+// packages outside controller do not depend on that package's test fixture.
+func setupEntryDatabase(t *testing.T) {
+	t.Helper()
+	if common.MainDatabaseType() == common.DatabaseTypeSQLite && model.DB != nil {
+		return
+	}
+	prevDB, prevLogDB := model.DB, model.LOG_DB
+	prevMainType, prevLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	prevSQLitePath := common.SQLitePath
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(t.TempDir(), "egress-entry.db"))
+	db, err := gorm.Open(sqlite.Open(common.SQLitePath), &gorm.Config{})
+	require.NoError(t, err)
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = prevDB, prevLogDB
+		common.SetDatabaseTypes(prevMainType, prevLogType)
+		common.SQLitePath = prevSQLitePath
+		// Release the pooled handles so Windows can remove the temporary file.
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+}

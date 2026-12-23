@@ -184,6 +184,21 @@ func ResetProxyClientCacheForTest() {
 	ResetProxyClientCache()
 }
 
+// NodeEgressAllowedDestinationForTest resolves one channel's decision from the
+// published snapshot and asks the receiver-side destination check.
+func NodeEgressAllowedDestinationForTest(channelID int, settings dto.ChannelSettings, purpose ChannelEgressPurpose, method, raw, host string) bool {
+	requireTestProcess("NodeEgressAllowedDestinationForTest")
+	snapshot := currentNodeEgressRuntimeSnapshot()
+	if snapshot == nil {
+		return false
+	}
+	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, channelID, settings, common.GetTimestamp(), true)
+	if err != nil {
+		return false
+	}
+	return ChannelEgressAllowedDestination(decision, purpose, method, raw, host)
+}
+
 // nodeEgressRelayTargetsForPurposeWithSupport lists the targets that may carry
 // one purpose and reports whether any live target was skipped because it does
 // not advertise that purpose, so the caller can name the version gap.
