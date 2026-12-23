@@ -10324,5 +10324,11 @@
     "Zhipu V4": "智谱 V4",
     "Zoom": "缩放"
   },
-  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化"
+  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化",
+  "Test passed: {{detail}}": "测试通过：{{detail}}",
+  "Sort by": "排序",
+  "Sort: Name": "排序：名称",
+  "Sort: Latency": "排序：延迟",
+  "Sort: Bound accounts": "排序：绑定账号数",
+  "Connection test failed": "连接测试失败",
 }

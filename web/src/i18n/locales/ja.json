@@ -10324,5 +10324,11 @@
     "Zhipu V4": "Zhipu V 4",
     "Zoom": "ズーム"
   },
-  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
+  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません",
+  "Test passed: {{detail}}": "テスト成功：{{detail}}",
+  "Sort by": "並び替え",
+  "Sort: Name": "並び替え：名前",
+  "Sort: Latency": "並び替え：レイテンシ",
+  "Sort: Bound accounts": "並び替え：バインド済みアカウント数",
+  "Connection test failed": "接続テストに失敗しました",
 }

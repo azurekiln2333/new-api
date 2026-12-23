@@ -24,6 +24,9 @@ function qualityStatus(status: string) {
   return 'Failed'
 }
 
+/** The quality check opened from the row menu only opens the dialog; the run
+ * is started by the button inside it, so results and failures stay in place
+ * and the dialog can be reopened to inspect them. */
 export function ProxyCheckDialog(props: {
   proxy: ProxyView | null
   kind: ProxyCheckKind | null

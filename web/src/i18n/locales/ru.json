@@ -10324,5 +10324,11 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита"
+  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита",
+  "Test passed: {{detail}}": "Проверка пройдена: {{detail}}",
+  "Sort by": "Сортировать по",
+  "Sort: Name": "Сортировка: название",
+  "Sort: Latency": "Сортировка: задержка",
+  "Sort: Bound accounts": "Сортировка: привязанные аккаунты",
+  "Connection test failed": "Не удалось выполнить проверку подключения",
 }

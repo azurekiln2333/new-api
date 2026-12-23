@@ -10324,5 +10324,11 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
+  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
+  "Test passed: {{detail}}": "Test passed: {{detail}}",
+  "Sort by": "Sort by",
+  "Sort: Name": "Sort: Name",
+  "Sort: Latency": "Sort: Latency",
+  "Sort: Bound accounts": "Sort: Bound accounts",
+  "Connection test failed": "Connection test failed",
 }

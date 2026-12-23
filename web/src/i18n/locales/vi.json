@@ -10324,5 +10324,11 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán"
+  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán",
+  "Test passed: {{detail}}": "Kiểm tra đạt: {{detail}}",
+  "Sort by": "Sắp xếp theo",
+  "Sort: Name": "Sắp xếp: tên",
+  "Sort: Latency": "Sắp xếp: độ trễ",
+  "Sort: Bound accounts": "Sắp xếp: tài khoản liên kết",
+  "Connection test failed": "Kiểm tra kết nối thất bại",
 }

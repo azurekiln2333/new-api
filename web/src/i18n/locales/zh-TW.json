@@ -10324,5 +10324,11 @@
     "Zhipu V4": "智譜 V4",
     "Zoom": "縮放"
   },
-  "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化"
+  "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化",
+  "Test passed: {{detail}}": "測試通過：{{detail}}",
+  "Sort by": "排序",
+  "Sort: Name": "排序：名稱",
+  "Sort: Latency": "排序：延遲",
+  "Sort: Bound accounts": "排序：綁定帳號數",
+  "Connection test failed": "連線測試失敗",
 }
