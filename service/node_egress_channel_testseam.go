@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gorilla/websocket"
 )
@@ -38,6 +40,19 @@ func ResetNodeEgressProbeStateForTest() error {
 	nodeEgressHeartbeatCache.entries = map[string]nodeEgressHeartbeatEntry{}
 	nodeEgressHeartbeatCache.Unlock()
 	return nil
+}
+
+// ScanScheduledPluginWithChannelForTest drives one scheduled-hook run from a
+// stale channel snapshot, so a test can prove the hook uses the saved channel's
+// current egress binding. It returns the hook error instead of swallowing it.
+func ScanScheduledPluginWithChannelForTest(stale *model.Channel, pluginKey, line, reason string) error {
+	requireTestProcess("ScanScheduledPluginWithChannelForTest")
+	plugin, ok := jsplugin.DefaultRegistry.Get(pluginKey)
+	if !ok {
+		return fmt.Errorf("plugin %q is not registered", pluginKey)
+	}
+	_, _, _, err := runScheduledPlugin(context.Background(), stale, plugin, 0, line, reason)
+	return err
 }
 
 // NodeEgressAdvertisedPurposesForTest exposes the purposes this build serves.
@@ -129,17 +144,22 @@ func NodeEgressWSControlHeaderForTest() string {
 	return nodeEgressWSControlHeader
 }
 
-// SetNodeEgressWSDialForTest replaces the bridge dial for one test.
-func SetNodeEgressWSDialForTest(dial func(websocket.Dialer, string, []byte) (*websocket.Conn, error)) {
+// SetNodeEgressWSDialForTest replaces the bridge dial for one test and
+// returns a function restoring the previous dial.
+func SetNodeEgressWSDialForTest(dial func(websocket.Dialer, string, []byte) (*websocket.Conn, error)) func() {
 	requireTestProcess("SetNodeEgressWSDialForTest")
+	previous := dialNodeEgressBridgeURL
 	dialNodeEgressBridgeURL = dial
+	return func() { dialNodeEgressBridgeURL = previous }
 }
 
 // SetNodeEgressUpstreamWSDialForTest replaces the bound node's upstream
-// WebSocket dial for one test.
-func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http.Header) (*websocket.Conn, error)) {
+// WebSocket dial for one test and returns a function restoring the old dial.
+func SetNodeEgressUpstreamWSDialForTest(dial func(websocket.Dialer, string, http.Header) (*websocket.Conn, error)) func() {
 	requireTestProcess("SetNodeEgressUpstreamWSDialForTest")
+	previous := nodeEgressUpstreamWSDial
 	nodeEgressUpstreamWSDial = dial
+	return func() { nodeEgressUpstreamWSDial = previous }
 }
 
 // SetNodeDomainTunnelForTest replaces the outer tunnel TLS roots and dialer a

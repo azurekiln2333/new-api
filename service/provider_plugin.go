@@ -56,14 +56,17 @@ func PluginOfChannel(channel *model.Channel) (*jsplugin.LoadedPlugin, bool) {
 
 // PluginFetcher returns the utils.fetch of a plugin's hooks on a channel: the
 // base URL host and the plugin's allowedHosts only, through the channel proxy,
-// with a redirect returned to the plugin as it is. setting decides TLS
-// verification; credential hooks pass none, so they always verify TLS.
-func PluginFetcher(plugin *jsplugin.LoadedPlugin, channelID int, baseURL, proxy string, setting dto.ChannelSettings) jsplugin.Fetcher {
+// with a redirect returned to the plugin as it is. A nil setting is refused;
+// credential hooks pass a TLS-verifying copy of the channel's own settings.
+func PluginFetcher(plugin *jsplugin.LoadedPlugin, channelID int, baseURL string, setting *dto.ChannelSettings) jsplugin.Fetcher {
 	return func(ctx context.Context, request jsplugin.FetchRequest) (jsplugin.FetchResponse, error) {
+		if setting == nil {
+			return jsplugin.FetchResponse{}, errors.New("channel settings are unavailable for plugin fetch")
+		}
 		if err := jsplugin.ValidateRequestURL(request.URL, baseURL, plugin.Meta.AllowedHosts); err != nil {
 			return jsplugin.FetchResponse{}, err
 		}
-		client, err := ChannelEgressClient(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: setting, Purpose: ChannelEgressRelayRequest})
+		client, err := ChannelEgressClient(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: *setting, Purpose: ChannelEgressRelayRequest})
 		if err != nil {
 			return jsplugin.FetchResponse{}, err
 		}
@@ -138,10 +141,19 @@ func sendPluginFetch(ctx context.Context, plugin *jsplugin.LoadedPlugin, client 
 }
 
 // PluginCredentialHookContext is the context of a login, refresh or revoke
-// call on a channel: utils.fetch may POST, through the channel proxy, and
-// always verifies TLS whatever the channel's TLS setting is.
-func PluginCredentialHookContext(ctx context.Context, plugin *jsplugin.LoadedPlugin, channelID int, baseURL, proxy string) context.Context {
-	return jsplugin.WithFetcher(ctx, PluginFetcher(plugin, channelID, baseURL, proxy, dto.ChannelSettings{}))
+// call on a channel: utils.fetch may POST through the channel proxy and bound
+// egress node, and always verifies TLS whatever the channel's TLS setting is.
+// setting must come from the channel the caller already holds; a deleted
+// channel's settings must be captured before deletion. A nil setting fails
+// closed instead of silently dialing directly.
+func PluginCredentialHookContext(ctx context.Context, plugin *jsplugin.LoadedPlugin, channelID int, baseURL string, setting *dto.ChannelSettings) context.Context {
+	var hookSetting *dto.ChannelSettings
+	if setting != nil {
+		copySetting := *setting
+		copySetting.TLSInsecureSkipVerify = false
+		hookSetting = &copySetting
+	}
+	return jsplugin.WithFetcher(ctx, PluginFetcher(plugin, channelID, baseURL, hookSetting))
 }
 
 // PluginCredentialRefresher refreshes plugin credentials with one plugin call
@@ -217,7 +229,8 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
 		defer cancel()
-		ctx = PluginCredentialHookContext(ctx, plugin, channelID, channel.GetBaseURL(), channel.GetSetting().Proxy)
+		hookSetting := channel.GetSetting()
+		ctx = PluginCredentialHookContext(ctx, plugin, channelID, channel.GetBaseURL(), &hookSetting)
 		result, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{BaseURL: channel.GetBaseURL(), Credential: usedCredential.Data, Config: plugin.ChannelConfigFor(channel.GetOtherSettings().PluginConfig)})
 		if err != nil {
 			return err
@@ -322,7 +335,7 @@ func pluginTokenKey(plugin *jsplugin.LoadedPlugin, channelID int, line string, c
 // The exchange may POST through the channel proxy and always verifies TLS. A
 // returned {error} is a *jsplugin.UpstreamError; a throw or an invalid result
 // is ErrPluginKeyExchangeFailed, logged by category only.
-func PluginKeyToken(ctx context.Context, plugin *jsplugin.LoadedPlugin, channelID int, line string, config json.RawMessage, baseURL, proxy string) (json.RawMessage, error) {
+func PluginKeyToken(ctx context.Context, plugin *jsplugin.LoadedPlugin, channelID int, line string, config json.RawMessage, baseURL string, setting *dto.ChannelSettings) (json.RawMessage, error) {
 	key := pluginTokenKey(plugin, channelID, line, config, baseURL)
 	pluginTokens.mutex.Lock()
 	cached, ok := pluginTokens.tokens[key]
@@ -334,7 +347,7 @@ func PluginKeyToken(ctx context.Context, plugin *jsplugin.LoadedPlugin, channelI
 		// The call is shared, so no single caller's cancellation ends it.
 		hookCtx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
 		defer cancel()
-		hookCtx = PluginCredentialHookContext(hookCtx, plugin, channelID, baseURL, proxy)
+		hookCtx = PluginCredentialHookContext(hookCtx, plugin, channelID, baseURL, setting)
 		exchanged, upstreamErr, err := plugin.CallExchangeKey(hookCtx, jsplugin.CredentialContext{BaseURL: baseURL, APIKey: line, Config: config})
 		if err != nil {
 			common.SysLog(common.LogText("plugin key exchange failed: plugin=%s channel_id=%d category=%s", plugin.Meta.Key, channelID, pluginErrorCategory(err)))
@@ -537,19 +550,19 @@ func pluginErrorCategory(err error) string {
 // RevokePluginCredentials calls the plugin's revoke for each removed
 // credential line of the plugin, in the background. It never blocks the
 // removal and only logs its failures.
-func RevokePluginCredentials(pluginKey, baseURL, proxy string, channelID int, config json.RawMessage, lines []string) {
+func RevokePluginCredentials(pluginKey, baseURL string, setting *dto.ChannelSettings, channelID int, config json.RawMessage, lines []string) {
 	var credentials []json.RawMessage
 	for _, line := range lines {
 		if credential, ok := jsplugin.ParseCredential(line); ok && credential.Plugin == pluginKey {
 			credentials = append(credentials, credential.Data)
 		}
 	}
-	revokePluginCredentialData(pluginKey, baseURL, proxy, channelID, config, credentials)
+	revokePluginCredentialData(pluginKey, baseURL, setting, channelID, config, credentials)
 }
 
 // revokePluginCredentialData calls the plugin's revoke for the data of each
 // credential, in the background, and only logs its failures.
-func revokePluginCredentialData(pluginKey, baseURL, proxy string, channelID int, storedConfig json.RawMessage, credentials []json.RawMessage) {
+func revokePluginCredentialData(pluginKey, baseURL string, setting *dto.ChannelSettings, channelID int, storedConfig json.RawMessage, credentials []json.RawMessage) {
 	plugin, ok := jsplugin.DefaultRegistry.Get(pluginKey)
 	if !ok || !plugin.HasProviderHook("revoke") || len(credentials) == 0 {
 		return
@@ -558,7 +571,7 @@ func revokePluginCredentialData(pluginKey, baseURL, proxy string, channelID int,
 	gopool.Go(func() {
 		for _, credential := range credentials {
 			ctx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
-			err := plugin.CallRevoke(PluginCredentialHookContext(ctx, plugin, channelID, baseURL, proxy), jsplugin.CredentialContext{BaseURL: baseURL, Credential: credential, Config: config})
+			err := plugin.CallRevoke(PluginCredentialHookContext(ctx, plugin, channelID, baseURL, setting), jsplugin.CredentialContext{BaseURL: baseURL, Credential: credential, Config: config})
 			cancel()
 			if err != nil {
 				common.SysLog(common.LogText("plugin credential revoke failed: plugin=%s channel_id=%d category=%s", pluginKey, channelID, pluginErrorCategory(err)))
@@ -736,18 +749,20 @@ func RevokeDeletedChannelCredentials(channels []*model.Channel) {
 		if channel == nil || channel.Type != constant.ChannelTypeTaskPlugin {
 			continue
 		}
-		RevokePluginCredentials(channel.GetSetting().TaskPluginKey, channel.GetBaseURL(), channel.GetSetting().Proxy, channel.Id, channel.GetOtherSettings().PluginConfig, pluginCredentialKeyLines(channel))
+		setting := channel.GetSetting()
+		RevokePluginCredentials(setting.TaskPluginKey, channel.GetBaseURL(), &setting, channel.Id, channel.GetOtherSettings().PluginConfig, pluginCredentialKeyLines(channel))
 	}
 }
 
 // RevokeRemovedChannelCredentials revokes the credential lines of a task
 // plugin channel's key before an edit that its key after it no longer holds.
-// stored gives the plugin, base URL and proxy the credentials were used with.
+// stored gives the plugin, base URL and settings the credentials were used with.
 func RevokeRemovedChannelCredentials(stored *model.Channel, before, after string) {
 	if stored.Type != constant.ChannelTypeTaskPlugin {
 		return
 	}
-	RevokePluginCredentials(stored.GetSetting().TaskPluginKey, stored.GetBaseURL(), stored.GetSetting().Proxy, stored.Id, stored.GetOtherSettings().PluginConfig, RemovedPluginCredentialLines(before, after))
+	setting := stored.GetSetting()
+	RevokePluginCredentials(setting.TaskPluginKey, stored.GetBaseURL(), &setting, stored.Id, stored.GetOtherSettings().PluginConfig, RemovedPluginCredentialLines(before, after))
 }
 
 // PluginCredentialPreview names a credential line for key lists without its

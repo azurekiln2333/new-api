@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -45,6 +48,7 @@ type EntryFixture struct {
 	Reply        atomic.Value
 	ReplyFunc    atomic.Value
 	previous     []func()
+	outerOrigin  string
 }
 
 // EntryOptions configures the bound channel of an EntryFixture. BaseURL and
@@ -64,6 +68,106 @@ type EntryOptions struct {
 	// its own default host is exercised.
 	NoBaseURL bool
 	Settings  func(*dto.ChannelSettings)
+	// PluginKey binds a task plugin channel to this plugin, with Key holding
+	// its credential line instead of a static key.
+	PluginKey string
+}
+
+// SetupChannel creates one saved channel bound to this fixture's healthy
+// node-b. It is for entries that need a different channel shape than the
+// default OpenAI fixture, such as a plugin credential channel.
+func (fixture *EntryFixture) SetupChannel(t *testing.T, options EntryOptions) {
+	t.Helper()
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.EgressEndpoint{}, &model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	remoteEndpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-b")
+	require.NoError(t, err)
+
+	baseURL := options.BaseURL
+	if baseURL == "" && !options.NoBaseURL {
+		baseURL = "https://api.openai.com"
+	}
+	settings := dto.ChannelSettings{
+		BaseURLs:       []string{baseURL},
+		EgressNodeMode: dto.EgressNodeModeInclude,
+		EgressNodeRefs: []string{"member:" + strconv.Itoa(remoteEndpoint.Id)},
+	}
+	if options.NoBaseURL {
+		settings.BaseURLs = nil
+	}
+	if options.Settings != nil {
+		options.Settings(&settings)
+	}
+	require.NoError(t, settings.NormalizeEgressNodePolicy())
+	encodedSettings, err := common.Marshal(settings)
+	require.NoError(t, err)
+	settingText := string(encodedSettings)
+
+	channelType := options.ChannelType
+	if channelType == 0 {
+		channelType = constant.ChannelTypeOpenAI
+	}
+	key := options.Key
+	if key == "" {
+		key = "sk-test"
+	}
+	if options.PluginKey != "" {
+		channelType = constant.ChannelTypeTaskPlugin
+		settings.TaskPluginKey = options.PluginKey
+		encoded, err := common.Marshal(settings)
+		require.NoError(t, err)
+		settingText = string(encoded)
+	}
+	channelInfo := model.ChannelInfo{}
+	if options.MultiKey {
+		key = key + "\n" + key + "-second"
+		channelInfo.IsMultiKey, channelInfo.MultiKeySize = true, 2
+	}
+	models := options.Models
+	if models == "" {
+		models = "gpt-4o"
+	}
+	status := options.Status
+	if status == 0 {
+		status = common.ChannelStatusEnabled
+	}
+	name := options.ChannelName
+	if name == "" {
+		name = "egress-entry-fixture"
+	}
+	fixture.Channel = &model.Channel{Type: channelType, Key: key, Name: name, Models: models,
+		Group: "default", Status: status, ChannelInfo: channelInfo, BaseURL: &baseURL, Setting: &settingText}
+	require.NoError(t, model.DB.Create(fixture.Channel).Error)
+	fixture.Settings = settings
+	if common.MemoryCacheEnabled {
+		model.CacheUpdateChannel(fixture.Channel)
+	}
+	require.NoError(t, service.PublishNodeEgressRuntimeSnapshot(t.Context()))
+	require.NoError(t, service.MarkEgressTopicsAppliedForTest(0, 0))
+	require.NoError(t, service.ObserveEgressTargetsForTest())
+}
+
+// RebindTo changes the saved channel's base URL and egress settings after the
+// fixture was created, republishing the snapshot and re-probing node-b. It
+// leaves the caller's original channel snapshot untouched so a test can pass
+// that stale snapshot to a scheduler or background scan.
+func (fixture *EntryFixture) RebindTo(t *testing.T, baseURL string, settings dto.ChannelSettings) {
+	t.Helper()
+	settings.BaseURLs = []string{baseURL}
+	require.NoError(t, settings.NormalizeEgressNodePolicy())
+	encoded, err := common.Marshal(settings)
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.Channel.Id).Updates(map[string]any{
+		"base_url": baseURL, "setting": string(encoded),
+	}).Error)
+	stored, err := model.GetChannelById(fixture.Channel.Id, true)
+	require.NoError(t, err)
+	fixture.Channel, fixture.Settings = stored, settings
+	if common.MemoryCacheEnabled {
+		model.CacheUpdateChannel(stored)
+	}
+	require.NoError(t, service.PublishNodeEgressRuntimeSnapshot(t.Context()))
+	require.NoError(t, service.MarkEgressTopicsAppliedForTest(0, 0))
+	require.NoError(t, service.ObserveEgressTargetsForTest())
 }
 
 // SetupEntryFixture creates one saved channel bound to a healthy node-b and
@@ -103,73 +207,32 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 
 	_, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-a")
 	require.NoError(t, err)
-	remoteEndpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-b")
+	_, _, err = model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "node-b")
 	require.NoError(t, err)
 	// Earlier fixtures register the same node names with their own generation.
 	require.NoError(t, model.DB.Where("node_name IN ?", []string{"node-a", "node-b"}).Delete(&model.SystemInstance{}).Error)
 	require.NoError(t, service.ResetNodeEgressProbeStateForTest())
 
-	baseURL := options.BaseURL
-	if baseURL == "" && !options.NoBaseURL {
-		baseURL = "https://api.openai.com"
-	}
-	settings := dto.ChannelSettings{
-		BaseURLs:       []string{baseURL},
-		EgressNodeMode: dto.EgressNodeModeInclude,
-		EgressNodeRefs: []string{"member:" + strconv.Itoa(remoteEndpoint.Id)},
-	}
-	if options.NoBaseURL {
-		settings.BaseURLs = nil
-	}
-	if options.Settings != nil {
-		options.Settings(&settings)
-	}
-	require.NoError(t, settings.NormalizeEgressNodePolicy())
-	encodedSettings, err := common.Marshal(settings)
-	require.NoError(t, err)
-	settingText := string(encodedSettings)
-
-	channelType := options.ChannelType
-	if channelType == 0 {
-		channelType = constant.ChannelTypeOpenAI
-	}
-	key := options.Key
-	if key == "" {
-		key = "sk-test"
-	}
-	channelInfo := model.ChannelInfo{}
-	if options.MultiKey {
-		key = key + "\n" + key + "-second"
-		channelInfo.IsMultiKey, channelInfo.MultiKeySize = true, 2
-	}
-	models := options.Models
-	if models == "" {
-		models = "gpt-4o"
-	}
-	status := options.Status
-	if status == 0 {
-		status = common.ChannelStatusEnabled
-	}
-	name := options.ChannelName
-	if name == "" {
-		name = "egress-entry-fixture"
-	}
-	fixture.Channel = &model.Channel{Type: channelType, Key: key, Name: name, Models: models,
-		Group: "default", Status: status, ChannelInfo: channelInfo, BaseURL: &baseURL, Setting: &settingText}
-	require.NoError(t, model.DB.Create(fixture.Channel).Error)
-	fixture.Settings = settings
+	fixture.SetupChannel(t, options)
 
 	// An edge reverse proxy terminates outer HTTPS and forwards plain HTTP to the
 	// real receiver handler, exactly like a deployment behind Nginx or Caddy.
 	// Node-b's domain is the test listener, so the published snapshot names it.
+	var outerOrigin string
 	outerProxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.TLS = nil
+		if r.URL.Path == service.NodeEgressWSInternalPath {
+			service.NodeEgressWSHandlerForTest(outerOrigin, "node-b", common.StartTime+1, true).ServeHTTP(w, r)
+			return
+		}
 		service.NodeDomainRelayHandlerForTest("node-b", common.StartTime+1).ServeHTTP(w, r)
 	}))
 	t.Cleanup(outerProxy.Close)
 	parsedProxy, err := url.Parse(outerProxy.URL)
 	require.NoError(t, err)
-	domainsJSON, err := common.Marshal(map[string]string{"node-b": "https://" + parsedProxy.Host})
+	outerOrigin = "https://" + parsedProxy.Host
+	fixture.outerOrigin = outerOrigin
+	domainsJSON, err := common.Marshal(map[string]string{"node-b": fixture.outerOrigin})
 	require.NoError(t, err)
 	require.NoError(t, model.DB.Create(&model.Option{Key: model.ProxyEgressNodeDomainsKey, Value: string(domainsJSON)}).Error)
 
@@ -241,6 +304,19 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 		func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsedProxy.Host)
 		}))
+	restore(service.SetNodeEgressWSDialForTest(func(dialer websocket.Dialer, rawURL string, control []byte) (*websocket.Conn, error) {
+		cfg := outerProxy.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		dialer.TLSClientConfig = cfg
+		dialer.NetDialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, parsedProxy.Host)
+		}
+		wsURL := "wss://" + strings.TrimPrefix(strings.TrimPrefix(rawURL, "https://"), "http://")
+		conn, resp, err := dialer.Dial(wsURL, http.Header{service.NodeEgressWSControlHeaderForTest(): []string{base64.RawURLEncoding.EncodeToString(control)}})
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return conn, err
+	}))
 	require.NoError(t, service.ObserveEgressTargetsForTest())
 
 	var remote model.SystemInstance

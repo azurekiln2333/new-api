@@ -692,7 +692,8 @@ export function revoke() { throw new Error("vendor said no"); }`, jsplugin.Optio
 	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
 
 	assert.NotPanics(t, func() {
-		RevokePluginCredentials(plugin.Meta.Key, "https://api.example", "", 1, nil, []string{expiringLine(t, plugin.Meta.Key, "a", "a", 0)})
+		setting := dto.ChannelSettings{}
+		RevokePluginCredentials(plugin.Meta.Key, "https://api.example", &setting, 1, nil, []string{expiringLine(t, plugin.Meta.Key, "a", "a", 0)})
 	})
 }
 
@@ -1593,6 +1594,8 @@ func TestScheduledChangedKeyDiscardsAllResults(t *testing.T) {
 	assert.Equal(t, before.Balance, after.Balance)
 	assert.Zero(t, notices.Load())
 }
+
+
 
 func TestScheduledDisableDuringTimerRunsOnNextScan(t *testing.T) {
 	useNodeSync(t)
