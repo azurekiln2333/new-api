@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { markServerErrorHandled } from '@/lib/handle-server-error'
 
-import { batchSetProxyNodesEnabled, getProxyNodes, importClash, previewClash } from '../api'
+import { batchSetProxyNodesEnabled, getMihomoSettings, getProxyNodes, importClash, previewClash } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import type { ClashGroupPreview, ClashImportResult } from '../types'
 
@@ -138,11 +138,23 @@ export function ClashImportDialog(props: {
       if (!session.isCurrent()) return
       if (imported && enableAll && imported.subscription_id > 0) {
         try {
+          // Enabling needs an active engine; when the engine is off the nodes
+          // stay imported and the notice above explains what happens next.
+          const settingsRequest = session.beginRequest()
+          let engineEnabled = false
+          try {
+            const settings = await getMihomoSettings(settingsRequest.signal)
+            engineEnabled = !!settings.controller_url.trim()
+          } finally {
+            settingsRequest.finish()
+          }
           const nodes = await getProxyNodes(imported.subscription_id, 1, undefined, {
             sort: 'name',
             order: 'asc',
           })
-          const ids = nodes.items.filter((node) => node.supported).map((node) => node.id)
+          const ids = engineEnabled
+            ? nodes.items.filter((node) => node.supported).map((node) => node.id)
+            : []
           if (ids.length > 0) {
             const batch = await session.authorize('node_enable_batch', ids)
             if (batch && session.isCurrent()) {
