@@ -128,6 +128,8 @@ const OPERATIONS_SECTIONS = [
             settings['log_setting.request_content_max_bytes'] ?? 262144,
           'log_setting.request_content_capacity_bytes':
             settings['log_setting.request_content_capacity_bytes'] ?? 0,
+          'log_setting.total_capacity_bytes':
+            settings['log_setting.total_capacity_bytes'] ?? 0,
           'log_setting.record_ip_enabled':
             settings['log_setting.record_ip_enabled'] ?? true,
           'system_task_setting.retention_days':
