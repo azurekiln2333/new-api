@@ -322,18 +322,30 @@ func buildEgressGroupResponse(c *gin.Context, group model.EgressGroup, runtimeBy
 	if group.SourceSubscriptionId > 0 {
 		view.SourceSubscriptionID = strconv.Itoa(group.SourceSubscriptionId)
 	}
+	type egressGroupMemberEntry struct {
+		id   int
+		name string
+	}
+	members := make([]egressGroupMemberEntry, 0, len(endpointIDs))
 	for _, endpointID := range endpointIDs {
-		view.EndpointIDs = append(view.EndpointIDs, strconv.Itoa(endpointID))
 		endpoint, err := model.GetEgressEndpoint(c.Request.Context(), endpointID)
 		if err != nil {
 			return nil, err
 		}
+		members = append(members, egressGroupMemberEntry{id: endpoint.Id, name: endpoint.SourceKey})
 		if endpoint.Kind == model.EgressEndpointKindClusterNode && endpoint.Enabled {
 			runtime := runtimeByNode[endpoint.SourceKey]
 			if runtime.Eligible {
 				view.EligibleCount++
 			}
 		}
+	}
+	slices.SortStableFunc(members, func(left, right egressGroupMemberEntry) int {
+		return model.NaturalCompare(left.name, right.name)
+	})
+	view.EndpointIDs = view.EndpointIDs[:0]
+	for _, member := range members {
+		view.EndpointIDs = append(view.EndpointIDs, strconv.Itoa(member.id))
 	}
 	return view, nil
 }

@@ -290,7 +290,15 @@ func ListProxyNodesSorted(ctx context.Context, subscriptionId, offset, limit int
 // by numeric value ("香港 2" before "香港 10"), letters compare case-insensitively
 // and other scripts compare by code point, which is stable for mixed Chinese and
 // English names across all three databases.
-func compareNatural(left, right string) int {
+var compareNatural = naturalCompare
+
+// NaturalCompare orders names the way people read them: runs of digits compare
+// numerically and letters compare case-insensitively with a stable tiebreak.
+func NaturalCompare(left, right string) int {
+	return compareNatural(left, right)
+}
+
+func naturalCompare(left, right string) int {
 	leftRunes, rightRunes := []rune(left), []rune(right)
 	i, j := 0, 0
 	for i < len(leftRunes) && j < len(rightRunes) {
