@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -46,10 +47,17 @@ type tokenPageResponse struct {
 }
 
 type tokenResponseItem struct {
-	ID     int    `json:"id"`
-	Name   string `json:"name"`
-	Key    string `json:"key"`
-	Status int    `json:"status"`
+	ID       int    `json:"id"`
+	UserId   int    `json:"user_id"`
+	Username string `json:"username"`
+	Name     string `json:"name"`
+	Key      string `json:"key"`
+	Status   int    `json:"status"`
+}
+
+type tokenPageTotalResponse struct {
+	Items []tokenResponseItem `json:"items"`
+	Total int                 `json:"total"`
 }
 
 type tokenKeyResponse struct {
@@ -113,8 +121,8 @@ func openTokenControllerTestDB(t *testing.T) *gorm.DB {
 func migrateTokenControllerTestDB(t *testing.T, db *gorm.DB) {
 	t.Helper()
 
-	if err := db.AutoMigrate(&model.Token{}); err != nil {
-		t.Fatalf("failed to migrate token table: %v", err)
+	if err := db.AutoMigrate(&model.Token{}, &model.User{}); err != nil {
+		t.Fatalf("failed to migrate token and user tables: %v", err)
 	}
 }
 
@@ -497,6 +505,120 @@ func TestSearchTokensMasksKeyInResponse(t *testing.T) {
 	}
 	if strings.Contains(recorder.Body.String(), token.Key) {
 		t.Fatalf("search response leaked raw token key: %s", recorder.Body.String())
+	}
+}
+
+func newTokenScopeTestRouter() *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(middleware.UserAuth())
+	router.GET("/api/token/", GetAllTokens)
+	router.GET("/api/token/search", middleware.SearchRateLimit(), SearchTokens)
+	return router
+}
+
+func tokenScopeTestUsers(t *testing.T) (int, int) {
+	t.Helper()
+	root := &model.User{Username: "scope-root", Password: "placeholder", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "scope-root"}
+	require.NoError(t, model.DB.Create(root).Error)
+	other := &model.User{Username: "scope-other", Password: "placeholder", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "scope-other"}
+	require.NoError(t, model.DB.Create(other).Error)
+	return root.Id, other.Id
+}
+
+func tokenScopeTestSession(t *testing.T, userID int) string {
+	t.Helper()
+	sid := fmt.Sprintf("scope-session-%d", userID)
+	require.NoError(t, model.CreateUserSession(&model.UserSession{
+		SID: sid, UserID: userID, Version: 1, UserAuthVersion: 1,
+		Status: model.UserSessionStatusActive, RefreshHash: "refresh-" + sid,
+		LoginMethod: "password", LastActiveAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	}))
+	jwt, _, err := service.IssueAccessToken(service.AuthIdentity{
+		UserID: userID, SessionID: sid, UserAuthVersion: 1, SessionVersion: 1,
+	})
+	require.NoError(t, err)
+	return jwt
+}
+
+func TestTokenListingScopeRequiresExplicitAllAndPermission(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(
+		&model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.CasbinRule{},
+		&model.AuthzRole{}, &model.UserAccessToken{}, &model.Option{}, &model.AuditLog{},
+	))
+	require.NoError(t, authz.Init(db))
+	testutil.PrepareSessionSigningKey(t, db)
+	rootID, otherID := tokenScopeTestUsers(t)
+	seedToken(t, db, rootID, "root-keyword", "root1234abcd5678")
+	seedToken(t, db, otherID, "other-keyword", "other1234abcd567")
+	rootSession := tokenScopeTestSession(t, rootID)
+	otherSession := tokenScopeTestSession(t, otherID)
+	patWithAll, _ := createScopedAccessToken(t, rootID, 0, "api_key:read", "api_token:read")
+	patWithoutAll, _ := createScopedAccessToken(t, rootID, 0, "api_key:read")
+	patOtherWithAll, _ := createScopedAccessToken(t, otherID, 0, "api_key:read", "api_token:read")
+	router := newTokenScopeTestRouter()
+
+	for _, endpoint := range []string{"/api/token/?p=1&size=10", "/api/token/search?keyword=%25keyword%25&p=1&size=10"} {
+		for _, tc := range []struct {
+			name, credential, query string
+			status                int
+			wantInvalid           bool
+			wantTotal             int
+			wantUsername          string
+		}{
+			{name: "root default own", credential: rootSession, wantTotal: 1},
+			{name: "root own explicit", credential: rootSession, query: "&scope=own", wantTotal: 1},
+			{name: "root all", credential: rootSession, query: "&scope=all", wantTotal: 2, wantUsername: "scope-other"},
+			{name: "root pat all", credential: patWithAll, query: "&scope=all", wantTotal: 2, wantUsername: "scope-other"},
+			{name: "root pat without all default", credential: patWithoutAll, wantTotal: 1},
+			{name: "root pat without all scope all", credential: patWithoutAll, query: "&scope=all", status: http.StatusForbidden},
+			{name: "root invalid scope", credential: rootSession, query: "&scope=global", status: http.StatusOK, wantInvalid: true},
+			{name: "ordinary user default", credential: otherSession, wantTotal: 1},
+			{name: "ordinary user all", credential: otherSession, query: "&scope=all", status: http.StatusForbidden},
+			{name: "ordinary pat with both all", credential: patOtherWithAll, query: "&scope=all", status: http.StatusForbidden},
+		} {
+			t.Run(endpoint+"/"+tc.name, func(t *testing.T) {
+				request := httptest.NewRequest(http.MethodGet, endpoint+tc.query, nil)
+				request.Header.Set("Authorization", "Bearer "+tc.credential)
+				recorder := httptest.NewRecorder()
+				router.ServeHTTP(recorder, request)
+				if tc.status != 0 && recorder.Code != tc.status {
+					t.Fatalf("expected HTTP %d, got %d: %s", tc.status, recorder.Code, recorder.Body.String())
+				}
+				if tc.status == http.StatusForbidden {
+					return
+				}
+				if tc.wantInvalid {
+					response := decodeAPIResponse(t, recorder)
+					assert.False(t, response.Success)
+					return
+				}
+				response := decodeAPIResponse(t, recorder)
+				require.True(t, response.Success, response.Message)
+				var page tokenPageTotalResponse
+				require.NoError(t, common.Unmarshal(response.Data, &page))
+				assert.Equal(t, tc.wantTotal, page.Total)
+				assert.Len(t, page.Items, tc.wantTotal)
+				if tc.wantUsername != "" {
+					var matches int
+					for _, item := range page.Items {
+						if item.Username == tc.wantUsername {
+							matches++
+						}
+					}
+					assert.Equal(t, 1, matches, "all scope must include owner username")
+				} else {
+					for _, item := range page.Items {
+						assert.Empty(t, item.Username, "own scope must keep response shape unchanged")
+					}
+				}
+				for _, item := range page.Items {
+					assert.NotContains(t, item.Key, "root1234abcd5678")
+					assert.NotContains(t, item.Key, "other1234abcd567")
+				}
+			})
+		}
 	}
 }
 
