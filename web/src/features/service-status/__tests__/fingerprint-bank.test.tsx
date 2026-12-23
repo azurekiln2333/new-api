@@ -432,6 +432,50 @@ it('shows the running state and disables the controls while a task already runs 
   expect(checkFingerprintBankUpdate).not.toHaveBeenCalled()
 })
 
+it('shows a checking state and reports a timeout reason when checking takes over 15 seconds', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    getFingerprintBankStatus.mockResolvedValue(builtinStatus)
+    let settle: ((value: FingerprintBankCheck) => void) | null = null
+    checkFingerprintBankUpdate.mockImplementation(
+      () =>
+        new Promise<FingerprintBankCheck>((resolve) => {
+          settle = resolve
+        })
+    )
+    renderPanel()
+    const updateButton = await screen.findByRole('button', {
+      name: 'Update fingerprint bank',
+    })
+    await waitFor(() => expect(updateButton).toBeEnabled())
+    await userEvent.click(updateButton)
+    expect(
+      screen.getByRole('button', { name: 'Checking for updates…' })
+    ).toBeDisabled()
+    // The check settles after the 15 second budget: its reason is reported and
+    // the button is usable again.
+    act(() => {
+      vi.advanceTimersByTime(15_000)
+    })
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Checking for updates timed out after 15 seconds'
+      )
+    )
+    expect(
+      screen.getByRole('button', { name: 'Update fingerprint bank' })
+    ).toBeEnabled()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    // A late response must not open the confirmation after the timeout.
+    act(() => {
+      settle?.(newerCheck)
+    })
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('reports an already up-to-date bank without showing a confirmation dialog', async () => {
   getFingerprintBankStatus.mockResolvedValue(officialStatus)
   checkFingerprintBankUpdate.mockResolvedValue({

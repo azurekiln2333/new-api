@@ -52,6 +52,7 @@ import {
 
 const UPDATE_TASK_QUERY_KEY = ['fingerprint-bank-update-task'] as const
 const UPDATE_TASK_POLL_MS = 1500
+const CHECK_TIMEOUT_MS = 15_000
 
 export function FingerprintBankUpdate() {
   const { t, i18n } = useTranslation()
@@ -133,7 +134,25 @@ export function FingerprintBankUpdate() {
   }
 
   const checkMutation = useMutation({
-    mutationFn: () => checkFingerprintBankUpdate(),
+    mutationFn: async () => {
+      const controller = new AbortController()
+      const timeoutMessage = t('Checking for updates timed out after 15 seconds')
+      let timer = 0
+      const timeout = new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => {
+          controller.abort()
+          reject(new Error(timeoutMessage))
+        }, CHECK_TIMEOUT_MS)
+      })
+      try {
+        return await Promise.race([
+          checkFingerprintBankUpdate(controller.signal),
+          timeout,
+        ])
+      } finally {
+        window.clearTimeout(timer)
+      }
+    },
     onSuccess: (check) => {
       syncStatus(check)
       if (check.up_to_date) {
@@ -296,9 +315,11 @@ export function FingerprintBankUpdate() {
           ) : (
             <RefreshCw aria-hidden='true' />
           )}
-          {updating && !checkMutation.isPending
-            ? t('Updating…')
-            : t('Update fingerprint bank')}
+          {checkMutation.isPending
+            ? t('Checking for updates…')
+            : updating
+              ? t('Updating…')
+              : t('Update fingerprint bank')}
         </Button>
       </div>
       {statusQuery.isError && (
