@@ -18,6 +18,7 @@ const (
 	RequestContentEnabledOptionKey       = "log_setting.request_content_enabled"
 	RequestContentMaxBytesOptionKey      = "log_setting.request_content_max_bytes"
 	RequestContentCapacityBytesOptionKey = "log_setting.request_content_capacity_bytes"
+	TotalCapacityBytesOptionKey           = "log_setting.total_capacity_bytes"
 	UsageEventRetentionDaysOptionKey     = "log_setting.usage_event_retention_days"
 	UsageEventCleanupBatchOptionKey      = "log_setting.usage_event_cleanup_batch"
 
@@ -56,6 +57,10 @@ type LogSetting struct {
 	RequestContentEnabled       bool  `json:"request_content_enabled"`
 	RequestContentMaxBytes      int   `json:"request_content_max_bytes"`
 	RequestContentCapacityBytes int64 `json:"request_content_capacity_bytes"`
+	// TotalCapacityBytes is the rolling ceiling for every table counted by the
+	// log storage summary. Zero disables the total: cleanup falls back to the
+	// per-table day and request-content limits without changing them.
+	TotalCapacityBytes int64 `json:"total_capacity_bytes"`
 	// UsageEventRetentionDays rolls applied usage_events detail older than this
 	// many days into usage_event_archive_hours. Zero keeps every detail row.
 	UsageEventRetentionDays int `json:"usage_event_retention_days"`
@@ -88,6 +93,14 @@ func init() {
 
 func GetLogSetting() *LogSetting {
 	return &logSetting
+}
+
+// SetTotalCapacityBytes updates the in-memory total log capacity ceiling.
+// Production writes the option through the option store; tests use this.
+func SetTotalCapacityBytes(bytes int64) {
+	common.OptionMapRWMutex.Lock()
+	defer common.OptionMapRWMutex.Unlock()
+	logSetting.TotalCapacityBytes = bytes
 }
 
 func (s *LogSetting) MaxRangeSeconds() int64 {
@@ -143,6 +156,14 @@ func LogRequestContentCapacityBytes() int64 {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 	return logSetting.RequestContentCapacityBytes
+}
+
+// LogTotalCapacityBytes snapshots the all-log storage ceiling. Zero disables
+// capacity eviction for the combined log tables.
+func LogTotalCapacityBytes() int64 {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return logSetting.TotalCapacityBytes
 }
 
 // UsageEventRetention snapshots the usage-event detail window and per-batch
@@ -202,6 +223,11 @@ func ValidateLogStorageOption(key, value string) error {
 		bytes, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || bytes < 0 || bytes > MaxRequestContentCapacityBytes {
 			return common.NewMessage("Request content capacity must be a whole number of bytes between 0 and 9007199254740991")
+		}
+	case TotalCapacityBytesOptionKey:
+		bytes, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || bytes < 0 || bytes > MaxRequestContentCapacityBytes {
+			return common.NewMessage("Total log capacity must be a whole number of bytes between 0 and 9007199254740991")
 		}
 	case RequestContentMaxBytesOptionKey:
 		bytes, err := strconv.Atoi(value)
