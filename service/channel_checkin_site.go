@@ -94,7 +94,7 @@ func (adapter *channelCheckinSiteAdapter) httpClient(ctx context.Context, target
 			return nil, ErrChannelCheckinSiteRequest
 		}
 		if proxy == nil {
-			return adapter.directClient(), nil
+			return adapter.directClient(ctx, target)
 		}
 		client, clientErr := NewManagedProxyHTTPClient(proxy)
 		if clientErr != nil {
@@ -110,7 +110,7 @@ func (adapter *channelCheckinSiteAdapter) httpClient(ctx context.Context, target
 		return nil, ErrChannelCheckinSiteRequest
 	}
 	if proxy == nil {
-		return adapter.directClient(), nil
+		return adapter.directClient(ctx, target)
 	}
 	client, clientErr := NewManagedProxyHTTPClient(proxy)
 	if clientErr != nil {
@@ -120,12 +120,43 @@ func (adapter *channelCheckinSiteAdapter) httpClient(ctx context.Context, target
 }
 
 // directClient is the SSRF-protected client used when the account has no bound
-// egress.
-func (adapter *channelCheckinSiteAdapter) directClient() *http.Client {
-	if adapter.client != nil {
-		return adapter.client
+// proxy. A channel whose egress policy restricts it to cluster nodes wraps the
+// transport with the node egress router (WithNodeEgressTransport), so
+// check-in, login and renewal use the channel's bound egress exactly like
+// relay traffic.
+func (adapter *channelCheckinSiteAdapter) directClient(ctx context.Context, target ChannelCheckinTarget) (*http.Client, error) {
+	client := adapter.client
+	if client == nil {
+		client = GetSSRFProtectedHTTPClient()
 	}
-	return GetSSRFProtectedHTTPClient()
+	if client == nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	if adapter.client != nil {
+		return client, nil
+	}
+	channel, err := model.GetChannelById(target.ChannelID, false)
+	if err != nil || channel == nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	settings, err := model.ReadChannelEgressSettings(channel.Setting)
+	if err != nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	if settings.EgressNodeMode == "" || settings.EgressNodeMode == "direct" {
+		return client, nil
+	}
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	wrapped, err := WithNodeEgressTransport(WithNodeEgressChannelTest(ctx), target.ChannelID, settings, transport)
+	if err != nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	clientCopy := *client
+	clientCopy.Transport = wrapped
+	return &clientCopy, nil
 }
 
 // egressProxy resolves the egress node bound to the account of the target, or
