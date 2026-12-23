@@ -59,7 +59,6 @@ import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon } from '@/lib/lobe-icon'
-import { AuthOperationError } from '@/lib/secure-verification'
 import { cn } from '@/lib/utils'
 
 import {
@@ -88,12 +87,14 @@ import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
 import { identityKey, metadataIdentity } from '../lib/account-metadata'
 import { isNativeRateLimited } from '../lib/account-status'
-import { cpaSourceStopCode } from '../lib/cpa-usage'
+import { cpaRefreshFailure } from '../lib/cpa-usage-errors'
+import type { CpaRefreshFailure } from '../lib/cpa-usage-errors'
 import type {
   Account,
   AccountCredentialIdentity,
   AccountCredentialListResponse,
   AccountMetadataPatch,
+  AccountStatCounts,
   AccountUsage,
   AccountUsageBatchItem,
   UnifiedAccountRow,
@@ -126,6 +127,13 @@ const route = getRouteApi('/_authenticated/accounts/')
 const emptyCpaSources: CpaSource[] = []
 const ACCOUNTS_VIEW_MODE_STORAGE_KEY = 'accounts:view-mode'
 const REFRESH_BATCH_SIZE = 100
+const EMPTY_STAT_COUNTS: AccountStatCounts = {
+  all: 0,
+  normal: 0,
+  abnormal: 0,
+  disabled: 0,
+  hidden: 0,
+}
 // Filter-only columns stay hidden; they only bind toolbar faceted filters.
 const hiddenFilterColumns: Record<string, boolean> = {
   group_name: false,
@@ -149,6 +157,35 @@ function refreshItemKey(item: number | CpaUsageItem): string {
   return typeof item === 'number'
     ? `local:${item}`
     : `cpa:${item.source_id}:${item.auth_index}`
+}
+
+/** The refresh item key of a normalized row. */
+function refreshItemKeyForRow(row: UnifiedAccountRow): string {
+  return row.kind === 'native'
+    ? refreshItemKey(row.account.id)
+    : refreshItemKey({
+        source_id: row.sourceId,
+        auth_index: row.credential.auth_index,
+      })
+}
+
+/** Resolves the credential row key for one CPA refresh result. */
+function refreshEntryKey(
+  chunk: (number | CpaUsageItem)[],
+  entry: AccountUsageBatchItem,
+  sources: CpaSource[]
+): string | null {
+  if (entry.kind !== 'cpa' || !entry.auth_index) return null
+  let sourceId = entry.source_id
+  if (!sourceId) {
+    const requested = chunk.find(
+      (item): item is CpaUsageItem =>
+        typeof item !== 'number' && item.auth_index === entry.auth_index
+    )
+    sourceId = requested?.source_id
+  }
+  if (!sourceId && sources.length === 1) sourceId = sources[0]?.id
+  return sourceId ? `cpa:${sourceId}:${entry.auth_index}` : null
 }
 
 export function AccountsTable() {
@@ -214,6 +251,12 @@ function AccountsTableContent() {
     total: number
     failed: number
   } | null>(null)
+  // Failed CPA credential refreshes by row key. Values are message keys and
+  // never include the credential name; the summary adds the credential name
+  // once and row cells read the same key without it.
+  const [cpaRowErrors, setCpaRowErrors] = useState<Map<string, string>>(
+    () => new Map()
+  )
   // Per-row refresh failures that isolate one CPA source until a saved probe
   // succeeds, so further clicks on that source cannot hammer a failing upstream.
   const [cpaSourceStops, setCpaSourceStops] = useState<Map<number, string>>(
@@ -226,9 +269,6 @@ function AccountsTableContent() {
   const [refreshedUsage, setRefreshedUsage] = useState<
     Map<string, AccountUsage>
   >(() => new Map())
-  // Refresh results are written into the list cache before the refetch settles
-  // so the row, its card and the details dialog all show the new snapshot
-  // immediately. The refetch then reconciles with the stored server value.
   const stopCpaSource = useCallback((sourceId: number, code: string) => {
     setCpaSourceStops((previous) => {
       if (previous.get(sourceId) === code) return previous
@@ -237,6 +277,28 @@ function AccountsTableContent() {
       return next
     })
   }, [])
+  const clearCpaRowError = useCallback((key: string) => {
+    setCpaRowErrors((previous) => {
+      if (!previous.has(key)) return previous
+      const next = new Map(previous)
+      next.delete(key)
+      return next
+    })
+  }, [])
+  const clearCpaRowErrors = useCallback((keys: string[]) => {
+    setCpaRowErrors((previous) => {
+      let next: Map<string, string> | null = null
+      for (const key of keys) {
+        if (!previous.has(key)) continue
+        next ??= new Map(previous)
+        next.delete(key)
+      }
+      return next ?? previous
+    })
+  }, [])
+  // The credential keys currently in the list, kept fresh so a failure that
+  // arrives while the list is refetching is not pruned.
+  const liveRowKeysRef = useRef<Set<string> | null>(null)
 
   const state = useTableUrlState({
     search: route.useSearch(),
@@ -518,6 +580,28 @@ function AccountsTableContent() {
     t,
   ])
 
+  // A deleted credential or a source that no longer exists in this scope
+  // cannot keep a stale per-row refresh error on screen. A refresh failure
+  // that arrives while the list is still loading stays until the list settles.
+  useEffect(() => {
+    if (unifiedRows.length === 0) return
+    const liveKeys = new Set<string>()
+    for (const row of unifiedRows) {
+      if (row.kind !== 'cpa' || !row.sourceId) continue
+      liveKeys.add(`cpa:${row.sourceId}:${row.credential.auth_index}`)
+    }
+    liveRowKeysRef.current = liveKeys
+    setCpaRowErrors((previous) => {
+      let next: Map<string, string> | null = null
+      for (const key of previous.keys()) {
+        if (liveKeys.has(key)) continue
+        next ??= new Map(previous)
+        next.delete(key)
+      }
+      return next ?? previous
+    })
+  }, [unifiedRows])
+
   const accounts = useMemo(
     () =>
       unifiedRows.flatMap((row) =>
@@ -582,33 +666,9 @@ function AccountsTableContent() {
 
   const totalCount = credentials?.total ?? 0
 
-  const statCounts = useMemo(() => {
-    const counts = { all: 0, normal: 0, abnormal: 0, disabled: 0, hidden: 0 }
-    for (const row of unifiedRows) {
-      if (row.hidden) {
-        counts.hidden += 1
-        continue
-      }
-      counts.all += 1
-      // Counts use the same stored status the chip filters on, so a chip can
-      // never claim a different set than the list it opens. The endpoint
-      // matches one exact status, so "Abnormal" is exactly `error` and other
-      // states (for example `rate_limited`) are filtered from the status
-      // filter instead of being folded into a chip.
-      const status = (row.status || '').toLowerCase()
-      const account = row.kind === 'native' ? row.account : null
-      if ((account as { quota_paused?: boolean } | null)?.quota_paused) {
-        counts.abnormal += 1
-      } else if (status === 'disabled') {
-        counts.disabled += 1
-      } else if (status === 'error') {
-        counts.abnormal += 1
-      } else if (status === 'active') {
-        counts.normal += 1
-      }
-    }
-    return counts
-  }, [unifiedRows])
+  // The server counts every matching credential across local and CPA sources
+  // before paging, so chip numbers never depend on the current page.
+  const statCounts = credentials?.stats ?? EMPTY_STAT_COUNTS
 
   // The active chip is derived from the current filters instead of stored, so
   // URL navigation and a chip click can never disagree. "All" is the absence
@@ -762,9 +822,6 @@ function AccountsTableContent() {
   // Refresh results are written into the list cache before the refetch settles
   // so the row, its card and the details dialog all show the new snapshot
   // immediately. The refetch then reconciles with the stored server value.
-  // Refresh results are written into the list cache before the refetch settles
-  // so the row, its card and the details dialog all show the new snapshot
-  // immediately. The refetch then reconciles with the stored server value.
   const applyUsageResults = useCallback(
     (results: AccountUsageBatchItem[]) => {
       const byAccount = new Map<number, AccountUsage>()
@@ -807,6 +864,8 @@ function AccountsTableContent() {
         }
         return next
       })
+      // A successful refresh replaces the previous failure of that row.
+      clearCpaRowErrors([...byCredential.keys()].map((key) => `cpa:${key}`))
       // Only the pages currently on screen are rewritten. Other cached pages
       // were invalidated by a filter change; writing them would also clear the
       // invalidated flag and show stale rows again on return.
@@ -863,9 +922,30 @@ function AccountsTableContent() {
         )
       }
     },
-    [client, cpaSources, scope.queryKey, unifiedRows]
+    [clearCpaRowErrors, client, cpaSources, scope.queryKey, unifiedRows]
   )
 
+  // One failure handler for both branches of a row refresh: a source-level
+  // failure stops the whole source, a credential-level failure keeps the source
+  // usable and shows that row's real reason in its meter, the summary alert and
+  // a toast.
+  const applyCpaRefreshFailure = useCallback(
+    (key: string, rowName: string, failure: CpaRefreshFailure) => {
+      if (failure.sourceStopCode) {
+        const sourceId = Number(key.split(':')[1])
+        stopCpaSource(sourceId, failure.sourceStopCode)
+        clearCpaRowError(key)
+        return
+      }
+      setCpaRowErrors((previous) => {
+        const next = new Map(previous)
+        next.set(key, failure.messageKey)
+        return next
+      })
+      toast.error(`${rowName}: ${t(failure.messageKey)}`)
+    },
+    [clearCpaRowError, stopCpaSource, t]
+  )
   // Mixed batch refresh: up to 100 items per request, local ids and CPA
   // credentials in the same call. Progress and the failure count stay visible
   // until the next refresh starts.
@@ -889,6 +969,11 @@ function AccountsTableContent() {
             const results = await batchRefreshAccountUsage(chunk, owner.signal)
             if (!owner.isCurrent()) return
             const list = Array.isArray(results) ? results : []
+            for (const entry of list) {
+              if (entry.success === false) continue
+              const entryKey = refreshEntryKey(chunk, entry, cpaSources)
+              if (entryKey) clearCpaRowError(entryKey)
+            }
             failed += list.filter((entry) => entry.success === false).length
             applyUsageResults(list)
             done += chunk.length
@@ -937,29 +1022,27 @@ function AccountsTableContent() {
       const key = refreshItemKey(item)
       if (row.kind === 'cpa' && cpaSourceStops.has(row.sourceId)) return
       markRefreshing([key], true)
+      clearCpaRowError(key)
       try {
         const results = await batchRefreshAccountUsage([item])
         applyUsageResults(Array.isArray(results) ? results : [])
-        const failedEntry = (results ?? []).find(
-          (entry: AccountUsageBatchItem) => entry.success === false
-        )
-        if (failedEntry) {
+        const failure =
+          (results ?? []).find(
+            (entry: AccountUsageBatchItem) => entry.success === false
+          ) ?? null
+        if (failure) {
           if (row.kind === 'cpa') {
-            stopCpaSource(row.sourceId, 'CPA_AUTH_FAILED')
+            applyCpaRefreshFailure(key, row.name, cpaRefreshFailure(failure))
           } else {
-            handleServerError(new Error(failedEntry.message))
+            handleServerError(new Error(failure.message))
           }
+        } else {
+          clearCpaRowError(key)
         }
         await client.invalidateQueries({ queryKey: scope.queryKey })
       } catch (error) {
         if (row.kind === 'cpa') {
-          const parsed = AuthOperationError.from(error)
-          stopCpaSource(
-            row.sourceId,
-            cpaSourceStopCode(parsed.code)
-              ? parsed.code || 'CPA_AUTH_FAILED'
-              : 'CPA_AUTH_FAILED'
-          )
+          applyCpaRefreshFailure(key, row.name, cpaRefreshFailure(error))
         } else {
           handleServerError(error)
         }
@@ -968,12 +1051,13 @@ function AccountsTableContent() {
       }
     },
     [
+      applyCpaRefreshFailure,
       applyUsageResults,
+      clearCpaRowError,
       client,
       cpaSourceStops,
       markRefreshing,
       scope.queryKey,
-      stopCpaSource,
     ]
   )
 
@@ -1159,6 +1243,7 @@ function AccountsTableContent() {
     sourceRevisionMap,
     refreshingRowIds,
     stoppedSourceIds: new Set(cpaSourceStops.keys()),
+    cpaRowErrors,
     onRefreshUsage: refreshOne,
     onEdit: setEditor,
     onDelete: (account) => setDeleteTargets([account]),
@@ -1594,6 +1679,27 @@ function AccountsTableContent() {
                         failed: refreshFeedback.failed,
                       })}
                 </p>
+              )}
+              {cpaRowErrors.size > 0 && (
+                <Alert variant='destructive'>
+                  <AlertTitle>{t('CPA credential refresh failed')}</AlertTitle>
+                  <AlertDescription>
+                    <ul className='list-inside list-disc text-sm'>
+                      {[...cpaRowErrors.entries()].map(([key, message]) => {
+                        const row = unifiedRows.find(
+                          (candidate) => refreshItemKeyForRow(candidate) === key
+                        )
+                        return (
+                          <li key={key}>
+                            {row
+                              ? `${row.name}: ${t(message)}`
+                              : `${key}: ${t(message)}`}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
               )}
               {cpaErrorAlerts.length > 0 && (
                 <Alert variant='destructive'>

@@ -128,7 +128,7 @@ function localRow(account: Account) {
   }
 }
 
-function credentialsResponse(items: unknown[]) {
+function credentialsResponse(items: unknown[], stats?: Record<string, number>) {
   return {
     data: {
       success: true,
@@ -138,6 +138,13 @@ function credentialsResponse(items: unknown[]) {
         page: 1,
         page_size: 20,
         groups: [],
+        stats: stats ?? {
+          all: items.filter((row) => !(row as { hidden?: boolean }).hidden).length,
+          normal: items.filter((row) => !(row as { hidden?: boolean }).hidden && (row as { status?: string }).status === 'active').length,
+          abnormal: items.filter((row) => !(row as { hidden?: boolean }).hidden && (row as { status?: string }).status === 'error').length,
+          disabled: items.filter((row) => !(row as { hidden?: boolean }).hidden && (row as { status?: string }).status === 'disabled').length,
+          hidden: items.filter((row) => (row as { hidden?: boolean }).hidden).length,
+        },
         errors: [],
       },
     },
@@ -712,7 +719,7 @@ test('stat chip counts match the status each chip filters, and rate limit is sep
   await mountAccounts()
   await screen.findByRole('row', { name: /Local Claude/ })
   const stats = screen.getByRole('group', { name: 'Account statistics' })
-  expect(screen.getByText('Current page statistics')).toBeVisible()
+  expect(screen.getByText('Statistics cover all matching credentials')).toBeVisible()
   expect(within(stats).getByRole('button', { name: /^All/ })).toHaveTextContent(
     '4'
   )

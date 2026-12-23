@@ -112,21 +112,6 @@ export type AccountCredentialIdentity =
   | { kind: 'local'; account_id: number }
   | { kind: 'cpa'; source_id: number; auth_index: string }
 
-export interface AccountCredentialListResponse {
-  items: UnifiedAccountRow[]
-  total: number
-  page: number
-  page_size: number
-  groups: string[]
-  errors: {
-    source_id?: number
-    source_name?: string
-    code?: string
-    error_class?: string
-    message?: string
-  }[]
-}
-
 export interface AccountMetadataPatchResponse {
   updated: number
   items: AccountCredentialIdentity[]
@@ -177,7 +162,33 @@ export interface AccountUsageBatchItem {
   auth_index?: string
   success: boolean
   usage_snapshot?: AccountUsage | null
+  code?: string
+  error_class?: string
   message?: string
+}
+
+export interface AccountStatCounts {
+  all: number
+  normal: number
+  abnormal: number
+  disabled: number
+  hidden: number
+}
+
+export interface AccountCredentialListResponse {
+  items: UnifiedAccountRow[]
+  total: number
+  page: number
+  page_size: number
+  groups: string[]
+  stats: AccountStatCounts
+  errors: {
+    source_id?: number
+    source_name?: string
+    code?: string
+    error_class?: string
+    message?: string
+  }[]
 }
 
 export interface CpaCredentialStatusResult {

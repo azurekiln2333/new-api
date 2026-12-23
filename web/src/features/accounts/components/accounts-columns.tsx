@@ -155,6 +155,8 @@ export function useAccountsColumns(props: {
   refreshingRowIds: Set<string>
   /** CPA sources whose last usage refresh failed; their rows cannot retry. */
   stoppedSourceIds: Set<number>
+  /** Per-credential refresh failure message key, keyed by `cpa:<source_id>:<auth_index>`. */
+  cpaRowErrors: Map<string, string>
   onRefreshUsage: (row: UnifiedAccountRow) => void
   onEdit: (account: Account) => void
   onDelete: (account: Account) => void
@@ -430,11 +432,14 @@ export function useAccountsColumns(props: {
                   original.credential.provider === 'codex'
             }
             errorMessage={
-              original.credential.usage_snapshot?.error_code
+              props.cpaRowErrors.get(
+                `cpa:${original.sourceId}:${original.credential.auth_index}`
+              ) ??
+              (original.credential.usage_snapshot?.error_code
                 ? cpaErrorMessageKey(
                     original.credential.usage_snapshot.error_code
                   )
-                : undefined
+                : undefined)
             }
             className={refreshing ? 'opacity-60' : undefined}
           />

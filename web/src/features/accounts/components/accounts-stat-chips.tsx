@@ -91,7 +91,7 @@ export function AccountsStatChips(props: {
         })}
       </div>
       <p className='text-muted-foreground text-[11px]'>
-        {t('Current page statistics')}
+        {t('Statistics cover all matching credentials')}
       </p>
     </div>
   )

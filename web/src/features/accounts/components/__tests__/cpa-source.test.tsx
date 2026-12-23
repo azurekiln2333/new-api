@@ -28,6 +28,7 @@ import type {
 } from '../../cpa-types'
 import { Accounts } from '../../index'
 import { validateTagItems } from '../../lib/account-metadata'
+import { cpaSourceStopCode } from '../../lib/cpa-usage'
 import type { Account, AccountListParams } from '../../types'
 
 // The bulk enable/disable path reports per-row failures through a toast, so the
@@ -136,13 +137,14 @@ const credTwo: CpaCredential = {
 
 function unifiedResponse(
   items: (
-    | { kind: 'local'; account: Account }
-    | { kind: 'cpa'; credential: CpaCredential }
+    | { kind: 'local'; account: Account; hidden?: boolean }
+    | { kind: 'cpa'; credential: CpaCredential; hidden?: boolean }
   )[],
   options: {
     total?: number
     errors?: { source_id?: number; source_name?: string; code?: string }[]
     groups?: string[]
+    stats?: { all: number; normal: number; abnormal: number; disabled: number; hidden: number }
     usage?: Record<string, CpaUsageSnapshot>
   } = {}
 ) {
@@ -197,24 +199,34 @@ function unifiedResponse(
         page: 1,
         page_size: 20,
         groups: options.groups ?? [],
+        stats: options.stats ?? {
+          all: items.filter((row) => !row.hidden).length,
+          normal: items.filter((row) => !row.hidden && (row.kind === 'local' ? row.account.status : row.credential.status) === 'active').length,
+          abnormal: items.filter((row) => !row.hidden && (row.kind === 'local' ? row.account.status : row.credential.status) === 'error').length,
+          disabled: items.filter((row) => !row.hidden && (row.kind === 'local' ? row.account.status : row.credential.status) === 'disabled').length,
+          hidden: items.filter((row) => row.hidden).length,
+        },
         errors: options.errors ?? [],
       },
     },
   }
 }
 
+interface UnifiedResponseOptions {
+  total?: number
+  errors?: { source_id?: number; source_name?: string; code?: string }[]
+  groups?: string[]
+  pageSize?: number
+  page?: number
+  stats?: { all: number; normal: number; abnormal: number; disabled: number; hidden: number }
+  /** Stored usage snapshots keyed by auth_index, like the server persists. */
+  usage?: Record<string, CpaUsageSnapshot>
+}
+
 function unifiedMock(
   locals: Account[],
   credentials: CpaCredential[],
-  options?: {
-    total?: number
-    errors?: { source_id?: number; source_name?: string; code?: string }[]
-    groups?: string[]
-    pageSize?: number
-    page?: number
-    /** Stored usage snapshots keyed by auth_index, like the server persists. */
-    usage?: Record<string, CpaUsageSnapshot>
-  }
+  options?: UnifiedResponseOptions
 ) {
   const all = [
     ...locals.map((account) => ({ kind: 'local' as const, account })),
@@ -225,10 +237,18 @@ function unifiedMock(
   ]
   const start = ((options?.page ?? 1) - 1) * (options?.pageSize ?? 20)
   const pageItems = all.slice(start, start + (options?.pageSize ?? 20))
+  const implicitStats = {
+    all: locals.filter((account) => !(account as Account & { hidden?: boolean }).hidden).length + credentials.length,
+    normal: locals.filter((account) => account.status === 'active').length + credentials.filter((credential) => !credential.disabled && !credential.unavailable && credential.status === 'active').length,
+    abnormal: locals.filter((account) => account.status === 'error').length + credentials.filter((credential) => !credential.disabled && (credential.unavailable || credential.status !== 'active')).length,
+    disabled: locals.filter((account) => account.status === 'disabled').length + credentials.filter((credential) => credential.disabled).length,
+    hidden: locals.filter((account) => (account as Account & { hidden?: boolean }).hidden).length,
+  }
   return unifiedResponse(pageItems, {
     total: options?.total ?? all.length,
     errors: options?.errors,
     groups: options?.groups,
+    stats: options?.stats ?? implicitStats,
     usage: options?.usage,
   })
 }
@@ -615,6 +635,74 @@ test('a direct mixed page waits for the unified count before rendering the reque
   expect(screen.getByRole('button', { name: 'Go to next page' })).toBeDisabled()
 })
 
+test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN', 'CPA_RATE_LIMITED', 'CPA_INVALID_RESPONSE'])(
+  'CPA %s only stops the whole source for source-level failures',
+  async (code) => {
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          items: [
+            {
+              kind: 'cpa',
+              source_id: credOne.source_id,
+              auth_index: credOne.auth_index,
+              success: false,
+              code,
+              error_class: code === 'CPA_RATE_LIMITED' ? 'rate_limit' : 'response',
+              message: code === 'CPA_RATE_LIMITED' ? 'Too many requests' : 'Invalid response',
+            },
+          ],
+        },
+      },
+    })
+    await mountAccounts()
+    const cpaOneRow = await screen.findByRole('row', {
+      name: 'Synthetic CPA Claude',
+    })
+    const refreshOne = within(cpaOneRow).getByRole('button', {
+      name: 'Refresh usage for Synthetic CPA Claude',
+    })
+    await userEvent.setup().click(refreshOne)
+    const sourceLevel = cpaSourceStopCode(code)
+    if (sourceLevel) {
+      await waitFor(() =>
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          code === 'CPA_AUTH_FAILED'
+            ? 'Primary CPA: CPA rejected the management key'
+            : 'Primary CPA: CPA request outcome is unknown. Test the connection to resume.'
+        )
+      )
+      // The stop survives the list refetch triggered by the click: the row's
+      // refresh button is disabled once the stopped state has been applied.
+      expect(
+        await within(
+          screen.getByRole('row', { name: 'Synthetic CPA Claude' })
+        ).findByRole('button', {
+          name: 'Refresh usage for Synthetic CPA Claude',
+        })
+      ).toBeDisabled()
+      expect(screen.queryByText('CPA credential refresh failed')).toBeNull()
+    } else {
+      await waitFor(() =>
+        expect(screen.getByText('CPA credential refresh failed')).toBeVisible()
+      )
+      expect(refreshOne).toBeEnabled()
+      expect(screen.getByText('CPA credential refresh failed').closest('[role="alert"]')).toHaveTextContent(
+        code === 'CPA_RATE_LIMITED'
+          ? 'Synthetic CPA Claude: Too many requests'
+          : 'Synthetic CPA Claude: Invalid response'
+      )
+      expect(screen.queryByText('CPA source connection issue')).toBeNull()
+      expect(
+        within(screen.getByRole('row', { name: 'Synthetic CPA Codex' })).getByRole('button', {
+          name: 'Refresh usage for Synthetic CPA Codex',
+        })
+      ).toBeEnabled()
+    }
+  }
+)
+
 test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN'])(
   'CPA %s isolates failing source alert while preserving healthy sources and disabling that source usage button',
   async (code) => {
@@ -636,11 +724,14 @@ test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN'])(
           : 'Primary CPA: CPA request outcome is unknown. Test the connection to resume.'
       )
     )
-    expect(
-      within(cpaOneRow).getByRole('button', {
-        name: 'Refresh usage for Synthetic CPA Claude',
-      })
-    ).toBeDisabled()
+    await waitFor(() => {
+      const rowNow = screen.getByRole('row', { name: 'Synthetic CPA Claude' })
+      expect(
+        within(rowNow).getByRole('button', {
+          name: 'Refresh usage for Synthetic CPA Claude',
+        })
+      ).toBeDisabled()
+    })
     // Source 2 and Local account remain completely functional.
     expect(
       screen.getByRole('row', { name: 'Details #17: Local Claude' })
@@ -976,7 +1067,7 @@ test('a failed CPA probe still allows saving the source', async () => {
   await user.type(dialog.getByLabelText('Base URL'), saved.base_url)
   await user.type(dialog.getByLabelText('Management key'), 'synthetic-test')
   await user.click(dialog.getByRole('button', { name: 'Test CPA connection' }))
-  await dialog.findByText('Request failed')
+  await dialog.findByText('Request timed out. Try again later.')
   vi.mocked(api.get)
     .mockResolvedValueOnce(cpaMethods('session'))
     .mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
@@ -2600,6 +2691,31 @@ test('CPA-only batch refresh renders the typed items envelope after a reload', a
   expect(
     within(reloaded).getByRole('progressbar', { name: '5h' })
   ).toHaveAttribute('aria-valuenow', '57')
+})
+
+test('server credential counts stay stable across pages with local and CPA rows', async () => {
+  const stats = { all: 41, normal: 36, abnormal: 2, disabled: 2, hidden: 1 }
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([localAccount], [credOne], { total: 41, stats })
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts('/accounts?page=2&pageSize=20')
+  const chips = await screen.findByRole('group', { name: 'Account statistics' })
+  await waitFor(() =>
+    expect(within(chips).getByRole('button', { name: /^All/ })).toHaveTextContent('41')
+  )
+  expect(within(chips).getByRole('button', { name: /^Normal/ })).toHaveTextContent('36')
+  expect(within(chips).getByRole('button', { name: /^Abnormal/ })).toHaveTextContent('2')
+  expect(within(chips).getByRole('button', { name: /^Disabled/ })).toHaveTextContent('2')
+  expect(within(chips).getByRole('button', { name: /^Hidden/ })).toHaveTextContent('1')
 })
 
 test('a stored CPA usage error code renders its translated message instead of the raw code', async () => {
