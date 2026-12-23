@@ -12,48 +12,65 @@ import (
 
 // channelEgressCoverageRow is one line of the auditable answer to the user's
 // request: every channel request leaves through the channel's proxy and, when
-// bound, its node. An empty test name is a real gap and carries its reason.
+// bound, its node. Every row must name a real success test that drives the
+// entry point and asserts upstreamHits >= 1 && localDirect == 0. An empty test
+// name is a gap and fails the matrix; a pending row is an explicit handoff to
+// the owner of that product change and also keeps the matrix red until filled.
 type channelEgressCoverageRow struct {
 	request       string
 	entry         string
 	proxy         string
 	node          string
 	test          string
+	pendingOwner  string
 	reasonIfEmpty string
 }
 
 var channelEgressCoverageMatrix = []channelEgressCoverageRow{
-	{"single channel test", "controller/channel-test.go testChannelAttempt", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", ""},
-	{"batch channel test", "controller/channel-test.go TestChannels", "unified entry", "bound node or refused", "TestChannelDiagnosticBoundChannelFailsClosed", ""},
-	{"scheduled channel test", "controller/channel-test.go scheduled run", "unified entry", "bound node or refused", "TestChannelDiagnosticBoundChannelFailsClosed", ""},
-	{"per-key channel test", "controller/channel-test.go pinned key", "unified entry", "bound node or refused", "TestChannelDiagnosticBoundChannelFailsClosed", ""},
-	{"per-model channel test", "controller/channel-test.go all models", "unified entry", "bound node or refused", "TestChannelDiagnosticBoundChannelFailsClosed", ""},
-	{"streaming channel test", "controller/channel-test.go stream attempt", "unified entry", "bound node or refused", "TestChannelDiagnosticBoundChannelFailsClosed", ""},
-	{"disabled channel test", "controller/channel-test.go IsChannelTest", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", ""},
-	{"draft channel test", "ChannelEgressClient channelID <= 0", "unified entry", "refused", "TestChannelEgressBoundNodeOfflineFailsWithoutDirectDial", ""},
-	{"playground relay", "controller/playground.go Playground", "unified entry", "bound node or refused", "TestPlaygroundRefusesBoundChannelWithoutEgressPath", ""},
-	{"model discovery", "service.DoChannelManagementRequest", "unified entry", "bound node", "TestChannelEgressFetchModelsRequestLeavesFromBoundNode", ""},
-	{"balance check", "service.DoChannelManagementRequest", "unified entry", "bound node", "TestChannelEgressBalanceRequestLeavesFromBoundNode", ""},
-	{"upstream update check", "service.lookupCodexModelClientVersion", "unified entry", "bound node", "TestChannelEgressUpdateCheckLeavesFromBoundNode", ""},
-	{"Codex usage", "controller/codex_usage.go DoChannelManagementRequest", "unified entry", "bound node or refused", "TestCodexWhamUsageRefusesBoundChannelWithoutEgressPath", ""},
-	{"credential refresh", "service.RefreshCodexOAuthTokenForChannel", "unified entry", "bound node", "TestChannelEgressCredentialRefreshLeavesFromBoundNode", ""},
-	{"ratio sync", "controller/ratio_sync.go DoChannelManagementRequest", "unified entry", "bound node or refused", "TestPricingSyncRefusesBoundChannelWithoutEgressPath", ""},
-	{"site check-in", "service.channelCheckinSiteAdapter.request", "unified entry", "bound node", "TestChannelEgressCheckinLeavesFromBoundNode", ""},
-	{"task plugin fetch", "service.PluginFetcher", "unified entry", "bound node", "TestChannelEgressPluginFetchLeavesFromBoundNode", ""},
-	{"Midjourney request", "service.DoMidjourneyHttpRequest", "unified entry", "bound node", "TestChannelEgressMidjourneyRequestLeavesFromBoundNode", ""},
-	{"Midjourney proxy", "relay/mjproxy_handler.go", "unified entry", "bound node or refused", "TestRelayMidjourneyImageRefusesBoundChannelWithoutEgressPath", ""},
-	{"video proxy", "controller/video_proxy.go", "unified entry", "bound node or refused", "TestProxyTaskMediaRefusesBoundChannelWithoutEgressPath", ""},
-	{"generic relay", "relay/channel.DoApiRequest", "unified entry", "bound node", "TestAPIRequestRefusesBoundChannelWithoutEgressPath", ""},
-	{"WebSocket relay", "service.DialChannelEgressWebSocket", "unified entry", "bound node", "TestChannelEgressWebSocketBidirectional", ""},
-	{"WebSocket version negotiation", "service.nodeEgressWSHandlerForIdentity", "unified entry", "bound node or refused", "TestChannelEgressWebSocketVersionMatrix", ""},
-	{"HTTP version negotiation", "service.nodeEgressTransport.RoundTrip", "unified entry", "bound node or refused", "TestChannelEgressHTTPVersionMatrix", ""},
-	{"outbound client guard", "service/channel_egress_guard_test.go", "source scan", "not applicable", "TestNoUngovernedChannelOutboundClient", ""},
+	{"single channel test", "controller/channel-test.go testChannelAttempt", "unified entry", "bound node", "TestChannelDiagnosticSingleLeavesFromBoundNode", "", ""},
+	{"batch channel test", "controller/channel-test.go performChannelTests", "unified entry", "bound node", "TestChannelDiagnosticBatchLeavesFromBoundNode", "", ""},
+	{"scheduled channel test", "controller/channel-test.go testChannelForHealthCheck", "unified entry", "bound node", "TestChannelDiagnosticScheduledLeavesFromBoundNode", "", ""},
+	{"per-key channel test", "controller/channel-test.go keyIndex", "unified entry", "bound node", "TestChannelDiagnosticPerKeyLeavesFromBoundNode", "", ""},
+	{"per-model channel test", "controller/channel-test.go all models", "unified entry", "bound node", "TestChannelDiagnosticPerModelLeavesFromBoundNode", "", ""},
+	{"streaming channel test", "controller/channel-test.go stream attempt", "unified entry", "bound node", "TestChannelDiagnosticStreamingLeavesFromBoundNode", "", ""},
+	{"disabled channel test", "controller/channel-test.go IsChannelTest", "unified entry", "bound node", "TestChannelEgressDisabledChannelDiagnosticLeavesFromBoundNode", "", ""},
+	{"draft channel test", "ChannelEgressClient channelID <= 0", "unified entry", "refused", "TestChannelEgressBoundNodeOfflineFailsWithoutDirectDial", "", ""},
+	{"playground relay", "controller/playground.go Playground", "unified entry", "bound node", "TestPlaygroundLeavesFromBoundNode", "", ""},
+	{"model discovery", "controller/channel.go FetchUpstreamModels", "unified entry", "bound node", "TestChannelModelDiscoveryLeavesFromBoundNode", "", ""},
+	{"balance check", "controller/channel-billing.go UpdateChannelBalance", "unified entry", "bound node", "TestChannelBalanceLeavesFromBoundNode", "", ""},
+	{"subscription balance", "controller/channel-billing.go updateStandardChannelBalance", "unified entry", "bound node", "TestOpenAISubscriptionBalanceLeavesFromBoundNode", "", ""},
+	{"deepseek balance", "controller/channel-billing.go updateChannelDeepSeekBalance", "unified entry", "bound node", "TestDeepSeekBalanceLeavesFromBoundNode", "", ""},
+	{"upstream update check", "service.lookupCodexModelClientVersion", "unified entry", "bound node", "TestChannelEgressUpdateCheckLeavesFromBoundNode", "", ""},
+	{"Codex usage", "controller/codex_usage.go GetCodexChannelUsage", "unified entry", "bound node", "TestCodexWhamUsageLeavesFromBoundNode", "", ""},
+	{"credential refresh", "service.RefreshCodexOAuthTokenForChannel", "unified entry", "bound node", "TestChannelEgressCredentialRefreshLeavesFromBoundNode", "", ""},
+	{"ratio sync", "controller/ratio_sync.go FetchUpstreamRatios", "unified entry", "bound node", "TestPricingSyncLeavesFromBoundNode", "", ""},
+	{"site check-in", "service.channelCheckinSiteAdapter.request", "unified entry", "bound node", "TestChannelEgressCheckinLeavesFromBoundNode", "", ""},
+	{"fingerprint detection", "controller/channel_fingerprint.go runFingerprintProbe", "unified entry", "bound node", "TestChannelFingerprintProbeLeavesFromBoundNode", "", ""},
+	{"auto recovery health probe", "controller/channel-test.go runChannelTest keyIndex", "unified entry", "bound node", "TestChannelAutoRecoveryHealthCheckLeavesFromBoundNode", "", ""},
+	{"periodic health probe", "controller/channel-test.go performChannelTests", "unified entry", "bound node", "TestChannelHealthProbeLeavesFromBoundNode", "", ""},
+	{"plugin fetch", "service.PluginFetcher", "unified entry", "bound node", "TestChannelEgressPluginFetchLeavesFromBoundNode", "", ""},
+	{"Midjourney request", "service.DoMidjourneyHttpRequest", "unified entry", "bound node", "TestChannelEgressMidjourneyRequestLeavesFromBoundNode", "", ""},
+	{"Midjourney image proxy", "relay/mjproxy_handler.go RelayMidjourneyImage", "unified entry", "bound node", "", "p40", "video and MJ artifact success test owned by p40 (handoff-egress-coverage-20261222 section 4)"},
+	{"video proxy", "controller/video_proxy.go proxyTaskMedia", "unified entry", "bound node", "", "p40", "video and MJ artifact success test owned by p40 (handoff-egress-coverage-20261222 section 4)"},
+	{"generic relay", "relay/channel.DoApiRequest", "unified entry", "bound node", "TestAPIRequestLeavesFromBoundNode", "", ""},
+	{"AWS Bedrock relay", "relay/channel/aws/relay-aws.go newAwsClient", "unified entry", "bound node", "", "", ""},
+	{"Vertex credential", "relay/channel/vertex/service_account.go AcquireChannelAccessToken", "unified entry", "bound node", "", "", ""},
+	{"Baidu credential", "relay/channel/baidu/relay-baidu.go getBaiduAccessTokenHelper", "unified entry", "bound node", "", "", ""},
+	{"Dify file upload", "relay/channel/dify/relay-dify.go uploadDifyFile", "unified entry", "bound node", "", "", ""},
+	{"Replicate file upload", "relay/channel/replicate/adaptor.go uploadFileFromForm", "unified entry", "bound node", "", "", ""},
+	{"plugin token refresh", "service.RefreshPluginCredential", "unified entry", "bound node", "", "", ""},
+	{"WebSocket relay", "relay/channel.DoWssRequest", "unified entry", "bound node", "", "", ""},
+	{"WebSocket bridge", "service.DialChannelEgressWebSocket", "unified entry", "bound node", "TestChannelEgressWebSocketBidirectional", "", ""},
+	{"WebSocket version negotiation", "service.nodeEgressWSHandlerForIdentity", "unified entry", "bound node", "TestChannelEgressWebSocketVersionMatrix", "", ""},
+	{"HTTP version negotiation", "service.nodeEgressTransport.RoundTrip", "unified entry", "bound node", "TestChannelEgressHTTPVersionMatrix", "", ""},
+	{"outbound client guard", "service/channel_egress_guard_test.go", "source scan", "not applicable", "TestNoUngovernedChannelOutboundClient", "", ""},
 }
 
 // TestChannelEgressCoverageMatrixIsComplete protects the matrix itself: every
-// row names its entry point and a test that really exists, and every row is
-// unique. The matrix is the report table kept beside the code, so a new channel
-// entry point without coverage cannot quietly disappear from it.
+// row names its entry point, its proxy/node policy, and a real success test
+// that exists in the repo. Empty test names, "refused" wording, or unowned
+// pending rows fail so a new channel entry point without coverage cannot
+// quietly disappear from the answer.
 func TestChannelEgressCoverageMatrixIsComplete(t *testing.T) {
 	root := ".."
 	require.NotEmpty(t, channelEgressCoverageMatrix)
@@ -63,20 +80,21 @@ func TestChannelEgressCoverageMatrixIsComplete(t *testing.T) {
 	for _, row := range channelEgressCoverageMatrix {
 		assert.NotEmpty(t, row.request)
 		assert.NotEmpty(t, row.entry)
-		assert.NotEmpty(t, row.proxy)
-		assert.NotEmpty(t, row.node)
+		assert.Equal(t, "unified entry", row.proxy, "%s must use the unified channel egress entry", row.request)
+		assert.NotContains(t, row.node, "refused", "%s must have a definite bound-node outcome", row.request)
 		assert.False(t, seen[row.request], "duplicate matrix row: %s", row.request)
 		seen[row.request] = true
 		if row.test == "" {
-			require.NotEmpty(t, row.reasonIfEmpty, "%s has no coverage and no recorded reason", row.request)
+			require.NotEmpty(t, row.reasonIfEmpty, "%s has no success test and no recorded reason", row.request)
+			missing = append(missing, row.request+" -> PENDING ("+row.pendingOwner+"): "+row.reasonIfEmpty)
 			continue
 		}
-		name := strings.SplitN(row.test, "/", 2)[0]
-		if !channelEgressTestExists(t, root, name) {
-			missing = append(missing, row.request+" -> "+name)
+		assert.Empty(t, row.pendingOwner, "%s has both a test and a pending owner", row.request)
+		if !channelEgressTestExists(t, root, row.test) {
+			missing = append(missing, row.request+" -> "+row.test)
 		}
 	}
-	assert.Empty(t, missing, "matrix rows must name an existing test:\n%s", strings.Join(missing, "\n"))
+	assert.Empty(t, missing, "every matrix row must name an existing success test:\n%s", strings.Join(missing, "\n"))
 }
 
 // channelEgressTestExists reports whether a Go test function of that exact name
@@ -84,7 +102,7 @@ func TestChannelEgressCoverageMatrixIsComplete(t *testing.T) {
 func channelEgressTestExists(t *testing.T, root, name string) bool {
 	t.Helper()
 	found := false
-	for _, dir := range []string{"service", "controller", "relay", "relay/channel", "relay/helper"} {
+	for _, dir := range []string{"service", "controller", "relay", "relay/channel", "relay/channel/aws", "relay/channel/baidu", "relay/channel/dify", "relay/channel/replicate", "relay/channel/vertex", "relay/channel/task/jsplugin", "relay/helper"} {
 		entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(dir)))
 		require.NoError(t, err, dir)
 		for _, entry := range entries {

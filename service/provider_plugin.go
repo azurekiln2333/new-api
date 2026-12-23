@@ -137,11 +137,25 @@ func sendPluginFetch(ctx context.Context, plugin *jsplugin.LoadedPlugin, client 
 	return jsplugin.FetchResponse{Status: resp.StatusCode, Headers: headers, Body: responseBody}, nil
 }
 
+// pluginChannelSettingsForEgress reads the channel's own settings from the
+// cache so credential hooks use the same egress node policy and proxy as every
+// other channel request. A direct channel keeps the caller's proxy argument.
+func pluginChannelSettingsForEgress(channelID int, proxy string) dto.ChannelSettings {
+	setting := dto.ChannelSettings{Proxy: proxy}
+	channel, err := model.CacheGetChannel(channelID)
+	if err == nil {
+		stored := channel.GetSetting()
+		setting.EgressNodeMode = stored.EgressNodeMode
+		setting.EgressNodeRefs = stored.EgressNodeRefs
+	}
+	return setting
+}
+
 // PluginCredentialHookContext is the context of a login, refresh or revoke
 // call on a channel: utils.fetch may POST, through the channel proxy, and
 // always verifies TLS whatever the channel's TLS setting is.
 func PluginCredentialHookContext(ctx context.Context, plugin *jsplugin.LoadedPlugin, channelID int, baseURL, proxy string) context.Context {
-	return jsplugin.WithFetcher(ctx, PluginFetcher(plugin, channelID, baseURL, proxy, dto.ChannelSettings{}))
+	return jsplugin.WithFetcher(ctx, PluginFetcher(plugin, channelID, baseURL, proxy, pluginChannelSettingsForEgress(channelID, proxy)))
 }
 
 // PluginCredentialRefresher refreshes plugin credentials with one plugin call
