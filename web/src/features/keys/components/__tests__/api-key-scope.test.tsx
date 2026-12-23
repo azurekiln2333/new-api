@@ -194,6 +194,27 @@ it('requests only the caller tokens by default for an administrator with api_tok
   expect(screen.queryByRole('columnheader', { name: 'User' })).not.toBeInTheDocument()
 })
 
+it('keeps chat and overview key pickers on the default own scope', async () => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/models') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url.startsWith('/api/token/')) {
+      return { data: { success: true, data: { items: [ownerKey], total: 1 } } }
+    }
+    return { data: { success: true, data: {} } }
+  })
+  const { fetchActiveChatKey } = await import('@/features/chat/hooks/use-active-chat-key')
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'fake-key-for-test-only' } },
+  })
+  await fetchActiveChatKey()
+  const calls = get.mock.calls.map(([url]) => String(url))
+  expect(calls).toContain('/api/token/?p=1&size=50')
+  expect(calls.some((url) => url.includes('scope=all'))).toBe(false)
+  get.mockRestore()
+})
+
 it('shows the owner filter only to administrators with api_token.read', async () => {
   await renderKeysPage({ role: 100, permissions: { api_token: { read: true } } })
   expect(screen.getByRole('button', { name: 'Owner' })).toBeInTheDocument()
@@ -232,4 +253,22 @@ it('disables non-delete actions on other users rows in the all view', async () =
   const otherRow = (await screen.findByText('other-production')).closest('tr')!
   expect(within(otherRow).getByRole('button', { name: 'Disable' })).toBeDisabled()
   expect(within(otherRow).getByRole('button', { name: 'Edit' })).toBeDisabled()
+  expect(
+    within(otherRow).getByRole('button', { name: 'Import configuration' })
+  ).toBeDisabled()
+  expect(within(otherRow).getAllByRole('button')[0].tagName).toBe('BUTTON')
+  await user.click(within(otherRow).getByRole('button', { name: 'Open menu' }))
+  const menuItems = screen.getAllByRole('menuitem')
+  expect(menuItems.find((item) => item.textContent?.includes('Copy Key'))).toHaveAttribute('aria-disabled', 'true')
+  expect(menuItems.find((item) => item.textContent?.includes('Rotate Key'))).toHaveAttribute('aria-disabled', 'true')
+  const deleteItem = menuItems.find((item) => item.textContent?.includes('Delete'))
+  expect(deleteItem).not.toHaveAttribute('aria-disabled', 'true')
+  await user.keyboard('{Escape}')
+  const ownRow = screen.getByText('own-production').closest('tr')!
+  expect(within(ownRow).getByRole('button', { name: 'Disable' })).toBeEnabled()
+  expect(within(ownRow).getByRole('button', { name: 'Edit' })).toBeEnabled()
+  expect(within(otherRow).getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true')
+  expect(within(ownRow).getByRole('checkbox')).not.toHaveAttribute('aria-disabled', 'true')
+  await user.click(within(ownRow).getByRole('checkbox'))
+  expect(within(ownRow).getByRole('checkbox')).toBeChecked()
 })
