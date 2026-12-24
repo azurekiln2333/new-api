@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // fakeMihomoBinary writes a stand-in child process for tests. It never
@@ -124,6 +125,39 @@ func TestManagedMihomoProcessRejectsNonLoopbackControllerAndLooseDirectory(t *te
 	process = &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: loose, Controller: "127.0.0.1:19090"}
 	_, _, err = process.Ensure(context.Background())
 	assert.ErrorIs(t, err, ErrManagedMihomoUnavailable, "world-accessible work directories are rejected")
+}
+
+func TestManagedMihomoProcessGeneratedConfigMatchesTheEngineSchema(t *testing.T) {
+	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
+	controller, _ := stubMihomoController(t)
+	workDir := restrictedWorkDir(t)
+	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: workDir, Controller: stubControllerAddress(t, controller), Startup: 5 * time.Second}
+	t.Cleanup(process.Stop)
+
+	_, _, err := process.Ensure(context.Background())
+	require.NoError(t, err)
+
+	raw, err := os.ReadFile(filepath.Join(workDir, "config.yaml"))
+	require.NoError(t, err)
+	var doc struct {
+		LogLevel        string         `yaml:"log-level"`
+		Mode            string         `yaml:"mode"`
+		AllowLAN        bool           `yaml:"allow-lan"`
+		FindProcessMode string         `yaml:"find-process-mode"`
+		Controller      string         `yaml:"external-controller"`
+		Secret          string         `yaml:"secret"`
+		Profile         map[string]any `yaml:"profile"`
+		Rules           []string       `yaml:"rules"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &doc))
+	assert.Equal(t, []string{"MATCH,REJECT"}, doc.Rules, "the matcher must stay one complete rule")
+	assert.Equal(t, process.controller(), doc.Controller)
+	assert.Len(t, doc.Secret, 48)
+	assert.Equal(t, "error", doc.LogLevel)
+	assert.Equal(t, "rule", doc.Mode)
+	assert.False(t, doc.AllowLAN)
+	assert.Equal(t, "off", doc.FindProcessMode)
+	assert.Equal(t, map[string]any{"store-selected": false, "store-fake-ip": false}, doc.Profile)
 }
 
 func TestManagedMihomoProcessStartsOnceAnswersItsSecretAndStopsWithTheLifecycle(t *testing.T) {

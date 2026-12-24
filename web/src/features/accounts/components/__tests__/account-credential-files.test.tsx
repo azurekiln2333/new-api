@@ -502,6 +502,35 @@ test('credential and legacy partial results display only fixed failure messages,
   ).not.toBeInTheDocument()
 })
 
+test('gateway-checkin import result shows bound, ambiguous and per-entry reasons', () => {
+  render(
+    <AccountsImportCredentialResult
+      result={{
+        created: 2,
+        updated: 1,
+        failed: 1,
+        bound: 3,
+        ambiguous: 2,
+        items: [],
+        errors: [
+          {
+            index: 1,
+            kind: 'account',
+            account: 'second@example.com',
+            message: 'Invalid account data',
+          },
+        ],
+      }}
+    />
+  )
+  const status = screen.getByRole('status')
+  expect(status).toHaveTextContent('Updated 1 existing')
+  expect(status).toHaveTextContent('Auto-bound 3 channels')
+  expect(status).toHaveTextContent('2 channels need manual selection')
+  expect(status).toHaveTextContent('Account 2 (second@example.com)')
+  expect(status).toHaveTextContent('Invalid account data')
+})
+
 test('cancelling export verification prevents dispatch and requests a fresh proof on retry', async () => {
   const { get } = mockTransport('password')
   renderDialog('export')

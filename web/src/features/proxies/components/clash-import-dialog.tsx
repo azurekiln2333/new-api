@@ -439,7 +439,11 @@ export function ClashImportDialog(props: {
           )}
         </p>
         {enableProgress && submitting && (
-          <p role='status' aria-live='polite' className='text-muted-foreground text-sm'>
+          <p
+            role='status'
+            aria-live='polite'
+            className='text-muted-foreground text-sm'
+          >
             {t('Updating {{done}} of {{total}}', {
               done: enableProgress.done,
               total: enableProgress.total,

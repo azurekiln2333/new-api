@@ -56,6 +56,7 @@ function signIn(): void {
 }
 
 function renderSubscriptions() {
+  const user = userEvent.setup()
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })

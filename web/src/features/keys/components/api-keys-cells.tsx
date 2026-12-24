@@ -36,6 +36,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { ApiKey } from '../types'
 import { useApiKeys } from './api-keys-provider'
@@ -50,6 +51,12 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
     copiedKeyId,
     markKeyCopied,
   } = useApiKeys()
+  const currentUserId = useAuthStore((state) => state.auth.user?.id)
+  // The backend reveals keys only to the owner.
+  const isForeignRow =
+    currentUserId !== undefined &&
+    apiKey.user_id !== undefined &&
+    apiKey.user_id !== currentUserId
   const [popoverOpen, setPopoverOpen] = useState(false)
 
   const isLoading = !!loadingKeys[apiKey.id]
@@ -59,21 +66,24 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
 
   const handlePopoverOpen = useCallback(
     (open: boolean) => {
+      if (isForeignRow) return
       setPopoverOpen(open)
       if (open && !resolvedFullKey) {
         resolveRealKey(apiKey.id)
       }
     },
-    [resolvedFullKey, resolveRealKey, apiKey.id]
+    [isForeignRow, resolvedFullKey, resolveRealKey, apiKey.id]
   )
 
   const handleCopy = useCallback(async () => {
+    if (isForeignRow) return
     const realKey = resolvedFullKey || (await resolveRealKey(apiKey.id))
     if (!realKey || !isCurrentSession()) return
 
     const ok = await copyToClipboard(realKey)
     if (ok) markKeyCopied(apiKey.id)
   }, [
+    isForeignRow,
     resolvedFullKey,
     resolveRealKey,
     isCurrentSession,
@@ -94,7 +104,7 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   return (
     <div className='flex max-w-full min-w-0 items-center'>
       <Popover open={popoverOpen} onOpenChange={handlePopoverOpen}>
-        <PopoverTrigger render={<MaskedValueTrigger />}>
+        <PopoverTrigger disabled={isForeignRow} render={<MaskedValueTrigger />}>
           <span className='truncate'>{maskedKey}</span>
         </PopoverTrigger>
         <PopoverContent
@@ -130,7 +140,7 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
               size='icon'
               className='size-7 shrink-0'
               onClick={handleCopy}
-              disabled={isLoading}
+              disabled={isLoading || isForeignRow}
             />
           }
         >

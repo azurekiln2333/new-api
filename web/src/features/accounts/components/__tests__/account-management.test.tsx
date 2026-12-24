@@ -22,7 +22,6 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { ProxySessionProvider } from '@/features/proxies/hooks/proxy-session-provider'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
 import { api } from '@/lib/api'
 import { Route as AccountsRoute } from '@/routes/_authenticated/accounts'
@@ -1090,12 +1089,10 @@ test('account details show a bound engine node by node name, never by listener i
   clients.push(client)
   render(
     <QueryClientProvider client={client}>
-      <ProxySessionProvider identity='1:100:proxy-label-session'>
-        <AccountsDetailsDialog
-          account={{ ...account, proxy_id: 42 }}
-          onClose={vi.fn()}
-        />
-      </ProxySessionProvider>
+      <AccountsDetailsDialog
+        account={{ ...account, proxy_id: 42 }}
+        onClose={vi.fn()}
+      />
     </QueryClientProvider>
   )
   const dialog = screen.getByRole('dialog', { name: 'Account details' })

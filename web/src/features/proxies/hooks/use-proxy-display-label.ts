@@ -17,12 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useContext } from 'react'
 
-import { getProxy, getProxyNodes, getProxySubscriptions } from '../api'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { getAllProxyNodes, getProxy, getProxySubscriptions } from '../api'
 import { proxyLabelFor } from '../lib/proxy-name'
-import type { ProxyNode } from '../types'
-import { ProxySessionContext, type ProxySession } from './use-proxy-session'
 
 export interface ProxyDisplayLabel {
   /** Empty when the reference could not be read yet. */
@@ -31,65 +30,54 @@ export interface ProxyDisplayLabel {
 
 const EMPTY: ProxyDisplayLabel = { label: '' }
 
-async function findNode(
-  subscriptions: { id: number }[],
+async function findNodeName(
   nodeId: number,
   signal: AbortSignal
-): Promise<ProxyNode | undefined> {
-  for (const subscription of subscriptions) {
-    const page = await getProxyNodes(subscription.id, 1, signal)
-    const found = page.items.find((node) => node.id === nodeId)
-    if (found) return found
+): Promise<string | undefined> {
+  let seen = 0
+  for (let page = 1; ; page++) {
+    const subscriptions = await getProxySubscriptions(page, signal)
+    for (const subscription of subscriptions.items) {
+      const nodes = await getAllProxyNodes(subscription.id, signal)
+      const found = nodes.items.find((node) => node.id === nodeId)
+      if (found) return found.name
+    }
+    seen += subscriptions.items.length
+    if (subscriptions.items.length === 0 || seen >= subscriptions.total) {
+      return undefined
+    }
   }
-  return undefined
 }
 
 /**
- * Display label for a proxy referenced by an account or channel (by its stored
- * proxy id). The label is derived for display only; the stored id is never
- * replaced. A managed engine listener is shown by its subscription node's name
- * and never by the internal listener address or port; without the node name it
- * falls back to its neutral role. Unknown references return an empty label and
- * the caller keeps its short `#id` form.
+ * Display label for a proxy referenced by an account (by its stored proxy id).
+ * The label is derived for display only; the stored id is never replaced. A
+ * managed engine listener is shown by its subscription node's name and never
+ * by the internal listener address or port; without the node name it falls
+ * back to its neutral role. Unknown references return an empty label and the
+ * caller keeps its short `#id` form. It works on any page: only the root
+ * session, which owns the proxy inventory, reads it.
  */
 export function useProxyDisplayLabel(
   proxyId: number | null | undefined
 ): ProxyDisplayLabel {
-  const session = useContext(ProxySessionContext)
+  const auth = useAuthStore((state) => state.auth)
+  const isRoot = auth.user?.role === 100
   const query = useQuery({
-    queryKey: [
-      ...(session?.queryKey ?? ['proxy-label']),
-      'label',
-      proxyId ?? 0,
-    ],
-    enabled: Boolean(session && proxyId && proxyId > 0),
+    queryKey: ['proxy-label', auth.session?.sid ?? '', proxyId ?? 0],
+    enabled: Boolean(isRoot && proxyId && proxyId > 0),
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
-      const current = session as ProxySession
-      const request = current.beginRequest(signal)
       try {
-        const proxy = await getProxy(proxyId as number, request.signal)
-        let nodeName: string | undefined
-        if (proxy.node_id !== null) {
-          const subscriptions = await getProxySubscriptions(1, request.signal)
-          const node = await findNode(
-            subscriptions.items,
-            proxy.node_id,
-            request.signal
-          )
-          nodeName = node?.name
-        }
-        if (!current.isCurrent()) {
-          throw new DOMException('Aborted', 'AbortError')
-        }
+        const proxy = await getProxy(proxyId as number, signal)
+        const nodeName =
+          proxy.node_id === null
+            ? undefined
+            : await findNodeName(proxy.node_id, signal)
         return { label: proxyLabelFor(proxyId, proxy, nodeName) }
-      } catch {
-        if (!current.isCurrent()) {
-          throw new DOMException('Aborted', 'AbortError')
-        }
+      } catch (error) {
+        if (signal.aborted) throw error
         return EMPTY
-      } finally {
-        request.finish()
       }
     },
   })

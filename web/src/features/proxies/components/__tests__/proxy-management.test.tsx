@@ -836,7 +836,10 @@ test('inline test keeps a failure reason with a retry that runs again', async ()
       attempts += 1
       throw {
         isAxiosError: true,
-        response: { status: 502, data: { success: false, message: 'Bad gateway' } },
+        response: {
+          status: 502,
+          data: { success: false, message: 'Bad gateway' },
+        },
       }
     }
     if (originalPost) return originalPost(url, data, options)
@@ -844,9 +847,7 @@ test('inline test keeps a failure reason with a retry that runs again', async ()
   })
   const user = setup()
   await screen.findByText('Synthetic proxy')
-  await user.click(
-    screen.getByRole('button', { name: 'Test Synthetic proxy' })
-  )
+  await user.click(screen.getByRole('button', { name: 'Test Synthetic proxy' }))
   const alert = await screen.findByText(/Test failed:/)
   expect(alert).toHaveTextContent('Bad gateway')
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

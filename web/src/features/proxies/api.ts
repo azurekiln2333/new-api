@@ -263,9 +263,10 @@ export async function getAllProxyNodes(
 export async function setProxyNodesEnabledBatched(
   ids: number[],
   enabled: boolean,
-  authorize: (
-    ids: number[]
-  ) => Promise<{ proof: string; request: { signal: AbortSignal; finish: () => void } } | null>,
+  authorize: (ids: number[]) => Promise<{
+    proof: string
+    request: { signal: AbortSignal; finish: () => void }
+  } | null>,
   onProgress?: (done: number, total: number) => void
 ): Promise<{
   succeeded: number

@@ -146,11 +146,9 @@ function ProxyManagementBody() {
           }
         }
       }
-      await Promise.all([
-        ...Array.from({ length: Math.min(4, testable.length) }, () =>
-          worker()
-        ),
-      ])
+      await Promise.all(
+        Array.from({ length: Math.min(4, testable.length) }, () => worker())
+      )
       if (!session.isCurrent() || controller.signal.aborted) return
       await queryClient.invalidateQueries({
         queryKey: [...session.queryKey, 'list'],
