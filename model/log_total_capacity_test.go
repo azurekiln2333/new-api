@@ -379,6 +379,7 @@ func TestLogTotalCapacityArchiveThenDeleteKeepsUsageTotals(t *testing.T) {
 	now := common.GetTimestamp()
 	hour := usageTestHour(now) - 30*86400
 	require.NoError(t, db.AutoMigrate(&UsageEventArchiveHour{}, &UsageEventArchiveState{}))
+	installCapacityLineage(t)
 	for i := range 6 {
 		at := hour + int64(i)*10
 		input := usageEventTestInput(int64(6000 + i))
@@ -389,6 +390,11 @@ func TestLogTotalCapacityArchiveThenDeleteKeepsUsageTotals(t *testing.T) {
 		require.NoError(t, ApplyUsageEvent(t.Context(), receipt))
 	}
 	seedTotalCapacityLogs(t, db, 20, hour+3600, 3000)
+	// One billing log inside the archived hour: it can only be deleted through
+	// the archived boundary, so it proves logs and detail advance together.
+	inHour := Log{UserId: totalCapacityTestUser, CreatedAt: hour + 100, Type: LogTypeConsume, Username: "capacity-user",
+		ModelName: "capacity-model", Group: "default", Quota: 1}
+	require.NoError(t, db.Create(&inHour).Error)
 	filter := LogFilter{StartTimestamp: hour, EndTimestamp: hour + 3599}
 	before, err := SumUsageEventQuota(t.Context(), filter)
 	require.NoError(t, err)
@@ -404,6 +410,11 @@ func TestLogTotalCapacityArchiveThenDeleteKeepsUsageTotals(t *testing.T) {
 	var eventsLeft int64
 	require.NoError(t, db.Model(&UsageEvent{}).Where("occurred_at >= ? AND occurred_at < ?", hour, hour+3600).Count(&eventsLeft).Error)
 	assert.Zero(t, eventsLeft, "archived usage detail rows are removed")
+	// Logs inside the archived hour must go in the same sweep that advanced the
+	// boundary, not wait for a later pass: both sides move on one boundary.
+	var logsInArchivedHour int64
+	require.NoError(t, db.Model(&Log{}).Where("created_at >= ? AND created_at < ?", hour, hour+3600).Count(&logsInArchivedHour).Error)
+	assert.Zero(t, logsInArchivedHour, "logs in the archived hour are removed in the same pass")
 	after, err := SumUsageEventQuota(t.Context(), filter)
 	require.NoError(t, err)
 	afterTokens, err := SumUsageEventTokens(t.Context(), filter)
