@@ -71,6 +71,17 @@ for (const width of [1440, 375]) {
           name: `Details #${accountId}: ${org}`,
         })
         await expect(row).toBeVisible()
+        // Design 12-24 rule 9: at 375 the row is a single-column card with no
+        // table header, and the page never scrolls horizontally.
+        if (width < 640) {
+          await expect(page.getByRole('columnheader')).toHaveCount(0)
+          await expect(page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).resolves.toBe(true)
+          const cardBox = (await row.boundingBox())!
+          expect(cardBox.width).toBeLessThanOrEqual(width)
+          expect(cardBox.x).toBeGreaterThanOrEqual(0)
+          expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width)
+          await expect(row.evaluate((element) => element.scrollWidth <= element.clientWidth)).resolves.toBe(true)
+        }
         await expect(row).toContainText('CNB')
         await expect(row).toContainText('Unknown')
         await expect(row).not.toContainText('synthetic-workspace-api-key')
@@ -84,9 +95,12 @@ for (const width of [1440, 375]) {
         await expect(
           row.getByRole('button', { name: 'Test', exact: true })
         ).toHaveCount(0)
-        await row
-          .getByRole('button', { name: `More actions for ${org}`, exact: true })
-          .click()
+        // Design 12-24 rule 4: the More trigger is an icon-only button named
+        // by aria-label. The account row menu trigger is `More actions for <name>`.
+        const rowMore = row.getByRole('button', { name: `More actions for ${org}`, exact: true })
+        await expect(rowMore).toHaveAttribute('aria-label', `More actions for ${org}`)
+        await expect(rowMore).toHaveText('')
+        await rowMore.click()
         for (const name of [
           'Manage',
           'Change group',
@@ -210,6 +224,15 @@ for (const width of [1440, 375]) {
         expect(JSON.stringify(receipt)).not.toContain(nextToken)
         await callback.dispose()
         await expect(page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).resolves.toBe(true)
+        if (width < 640) {
+          // Rule 9: the CNB card keeps its single-column layout after the
+          // rotation and never scrolls horizontally.
+          await expect(page.getByRole('columnheader')).toHaveCount(0)
+          const refreshedCard = (await row.boundingBox())!
+          expect(refreshedCard.width).toBeLessThanOrEqual(width)
+          expect(refreshedCard.x).toBeGreaterThanOrEqual(0)
+          expect(refreshedCard.x + refreshedCard.width).toBeLessThanOrEqual(width)
+        }
       } finally {
         const cleanupProof = await securityProof(page, 'delete', [accountId!])
         await apiRequest(page, '/api/account/batch/delete', {
