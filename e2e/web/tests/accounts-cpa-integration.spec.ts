@@ -172,6 +172,10 @@ integration('CPA usage survives a page reload and non-codex platforms show numbe
   const { page } = backend
   await page.goto('/accounts')
   await expect(page.getByRole('heading', { name: 'Accounts', exact: true })).toBeVisible()
+  // Design 12-24: statistics come from the server over all matching
+  // credentials, across local accounts and CPA sources.
+  await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toBeVisible()
+  await expect(page.getByText('Statistics cover all matching credentials', { exact: true })).toBeVisible()
 
   // The usage values come from the fixed samples on the fake CPA upstream.
   // Every platform except claude/codex uses quota buckets instead of windows.
@@ -184,7 +188,12 @@ integration('CPA usage survives a page reload and non-codex platforms show numbe
   ]
   for (const item of usageRows) {
     const row = page.getByRole('row', { name: new RegExp(item.name.replace('.', '\\.')) })
-    await row.getByRole('button', { name: `Refresh usage for ${item.name}`, exact: true }).click()
+    // Design 12-24 rule 4: every row action is an icon-only button named by
+    // its aria-label; the refresh button is `Refresh usage for <name>`.
+    const refresh = row.getByRole('button', { name: `Refresh usage for ${item.name}`, exact: true })
+    await expect(refresh).toHaveAttribute('aria-label', `Refresh usage for ${item.name}`)
+    await expect(refresh).toHaveText('')
+    await refresh.click()
     await expect(row.locator(`[data-usage-window="${item.window}"]`)).toContainText(item.value)
   }
 
@@ -212,23 +221,43 @@ integration('mixed local and CPA selection toggles both and names the failure', 
     exact: true,
   })
   await expect(localRow).toBeVisible()
+  // Design 12-24: statistics are the server's counts over all matching
+  // credentials, not the counts of the current page.
+  await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toBeVisible()
+  await expect(page.getByText('Statistics cover all matching credentials', { exact: true })).toBeVisible()
   const kimiRow = page.getByRole('row', { name: /kimi\.json/ })
   const xaiRow = page.getByRole('row', { name: /xai\.json/ })
+  // Design 12-24 rule 4: the local row keeps its icon-only Edit action, and
+  // the batch edit button stays in the bulk toolbar.
+  const localEdit = localRow.getByRole('button', { name: 'Edit', exact: true })
+  await expect(localEdit).toHaveAttribute('aria-label', 'Edit')
+  await expect(localEdit).toHaveText('')
+  const localMore = localRow.getByRole('button', { name: 'More actions for Local mix account', exact: true })
+  await expect(localMore).toHaveAttribute('aria-label', 'More actions for Local mix account')
+  await expect(localMore).toHaveText('')
+  for (const [row, label] of [
+    [localRow, 'Local mix account'],
+    [kimiRow, 'kimi.json'],
+    [xaiRow, 'xai.json'],
+  ] as const) {
+    await expect(row.getByRole('button', { name: `Refresh usage for ${label}`, exact: true })).toHaveAttribute('aria-label', `Refresh usage for ${label}`)
+  }
 
   // One CPA credential fails on the upstream status endpoint; the other
   // credentials in the same source must still be toggled, and the toast must
   // name the failed one.
   cpa.failStatusAuthIndex = 'xai-row'
-  await localRow.getByRole('checkbox').check()
-  await kimiRow.getByRole('checkbox').check()
-  await xaiRow.getByRole('checkbox').check()
+  await expect(localRow.getByRole('checkbox').first()).toBeVisible()
+  await localRow.getByRole('checkbox').first().check()
+  await kimiRow.getByRole('checkbox').first().check()
+  await xaiRow.getByRole('checkbox').first().check()
   await page.getByRole('toolbar', { name: 'Bulk actions for 3 selected records', exact: true })
     .getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Disable', exact: true }).click()
 
   const toast = page.locator('[data-sonner-toast]').filter({ hasText: 'xai.json' })
   await expect(toast).toBeVisible()
-  await expect(toast).toContainText('Invalid response')
+  await expect(toast).toContainText('Content not found.')
   expect(cpa.statusCalls.some((call) => call.auth_index === 'xai-row' && call.disabled)).toBe(true)
   expect(cpa.statusCalls.some((call) => call.auth_index === 'kimi-row' && call.disabled)).toBe(true)
 
@@ -252,7 +281,15 @@ integration('batch edit persists after a reload', async ({ backend }) => {
     exact: true,
   })
   await expect(row).toBeVisible()
-  await row.getByRole('checkbox').check()
+  // Design 12-24 rule 4: the local row keeps its icon-only Edit action; the
+  // Batch edit button stays in the bulk toolbar.
+  const edit = row.getByRole('button', { name: 'Edit', exact: true })
+  await expect(edit).toHaveAttribute('aria-label', 'Edit')
+  await expect(edit).toHaveText('')
+  const more = row.getByRole('button', { name: 'More actions for Batch edit target', exact: true })
+  await expect(more).toHaveAttribute('aria-label', 'More actions for Batch edit target')
+  await expect(more).toHaveText('')
+  await row.getByRole('checkbox').first().check()
   await page.getByRole('button', { name: 'Batch edit', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Batch edit', exact: true })
   await dialog.getByRole('checkbox', { name: 'Rate multiplier', exact: true }).check()
