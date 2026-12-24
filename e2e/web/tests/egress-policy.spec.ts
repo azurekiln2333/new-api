@@ -242,11 +242,7 @@ for (const width of [1440, 375]) {
       endpoint_ids: [endpoint.id],
       revision: group!.revision + 1,
     })
-    await page
-      .locator('div.bg-card')
-      .filter({ hasText: `${groupName}-edited` })
-      .getByRole('button', { name: 'Open menu', exact: true })
-      .click()
+    await page.getByRole('button', { name: `Actions for ${groupName}-edited`, exact: true }).click()
     await page.getByRole('menuitem', { name: `Delete group ${groupName}-edited`, exact: true }).click()
     const confirm = page.getByRole('alertdialog')
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click()

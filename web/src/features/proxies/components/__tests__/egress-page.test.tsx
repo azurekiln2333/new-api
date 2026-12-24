@@ -757,7 +757,9 @@ test('region groups render as a responsive card grid below the node table', asyn
   expect(
     screen.getByRole('button', { name: 'Edit group Hong Kong' })
   ).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Actions for Hong Kong' })
+  )
   expect(
     await screen.findByRole('menuitem', { name: 'Delete group Hong Kong' })
   ).toBeVisible()
@@ -958,7 +960,9 @@ test('deleting a group still requires its single-use proof', async () => {
       </ProxySessionContext.Provider>
     </QueryClientProvider>
   )
-  await user.click(await screen.findByRole('button', { name: 'Open menu' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Actions for Hong Kong' })
+  )
   await user.click(
     await screen.findByRole('menuitem', { name: 'Delete group Hong Kong' })
   )

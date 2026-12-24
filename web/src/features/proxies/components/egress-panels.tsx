@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -17,7 +18,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Pencil, Trash2 } from 'lucide-react'
-import { useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -541,7 +541,7 @@ export function EgressGroupsPanel(props: {
                 </div>
                 <div className='flex shrink-0 items-center gap-1'>
                   <RowIconActions
-                    menuLabel={t('Open menu')}
+                    menuLabel={t('Actions for {{name}}', { name: group.name })}
                     actions={[
                       {
                         id: 'edit',
