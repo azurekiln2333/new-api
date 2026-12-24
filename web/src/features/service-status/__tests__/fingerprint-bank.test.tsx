@@ -137,7 +137,13 @@ function localStamp(iso: string): string {
 let client: QueryClient
 
 function renderPanel() {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return renderPanelWithClient(
+    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  )
+}
+
+function renderPanelWithClient(queryClient: QueryClient) {
+  client = queryClient
   return render(
     <QueryClientProvider client={client}>
       <I18nextProvider i18n={i18next}>
@@ -147,6 +153,52 @@ function renderPanel() {
   )
 }
 
+it('does not toast a failed task that finished before this page mounted but still shows its reason', async () => {
+  getFingerprintBankStatus.mockResolvedValue(builtinStatus)
+  getFingerprintBankUpdateTask.mockResolvedValue({
+    task_id: 'task-old',
+    status: 'failed',
+    active: false,
+    error: 'bundle.json returned HTTP 503',
+  })
+  const first = renderPanel()
+  expect(
+    await screen.findByText(
+      'Failed to update the fingerprint reference bank: bundle.json returned HTTP 503'
+    )
+  ).toBeVisible()
+  expect(toast.error).not.toHaveBeenCalled()
+  expect(toast.success).not.toHaveBeenCalled()
+  first.unmount()
+
+  // A fresh page load reads the same finished task back: still no toast.
+  renderPanelWithClient(
+    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  )
+  expect(
+    await screen.findByText(
+      'Failed to update the fingerprint reference bank: bundle.json returned HTTP 503'
+    )
+  ).toBeVisible()
+  expect(toast.error).not.toHaveBeenCalled()
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it('does not toast a succeeded task that finished before this page mounted', async () => {
+  getFingerprintBankStatus.mockResolvedValue(officialStatus)
+  getFingerprintBankUpdateTask.mockResolvedValue(
+    summaryTask('succeeded', officialStatus)
+  )
+  renderPanel()
+  expect(
+    await screen.findByRole('button', { name: 'Reference bank: Official' })
+  ).toBeEnabled()
+  await waitFor(() => expect(getFingerprintBankUpdateTask).toHaveBeenCalled())
+  expect(toast.success).not.toHaveBeenCalled()
+  expect(
+    screen.queryByText('Fingerprint reference bank updated')
+  ).not.toBeInTheDocument()
+})
 function renderSnapshotSection() {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
@@ -322,9 +374,7 @@ it('labels the official bank and closes the confirmation dialog as soon as the b
   await waitFor(() =>
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   )
-  expect(
-    screen.getByRole('button', { name: 'Updating…' })
-  ).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Updating…' })).toBeDisabled()
 })
 
 it('polls while the running task stays active, then stops and reports success with the refreshed bank', async () => {
@@ -358,10 +408,16 @@ async function pollRunningTaskCase() {
   await userEvent.click(
     within(dialog).getByRole('button', { name: 'Update fingerprint bank' })
   )
-  await waitFor(() => expect(
-    screen.getByRole('button', { name: 'Updating…' })
-  ).toBeDisabled())
-  await waitFor(() => expect(getFingerprintBankUpdateTask.mock.calls.length).toBeGreaterThanOrEqual(4), { timeout: 5000 })
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Updating…' })).toBeDisabled()
+  )
+  await waitFor(
+    () =>
+      expect(
+        getFingerprintBankUpdateTask.mock.calls.length
+      ).toBeGreaterThanOrEqual(4),
+    { timeout: 5000 }
+  )
   await waitFor(() =>
     expect(toast.success).toHaveBeenCalledWith(
       'Fingerprint reference bank updated'
@@ -376,7 +432,7 @@ async function pollRunningTaskCase() {
     await new Promise((resolve) => setTimeout(resolve, 3500))
   })
   expect(getFingerprintBankUpdateTask.mock.calls.length).toBe(callsAfterFinish)
-} 
+}
 
 it('reports a failed update with its real reason and lets the operator retry', async () => {
   checkFingerprintBankUpdate.mockResolvedValue(newerCheck)
@@ -404,10 +460,13 @@ it('reports a failed update with its real reason and lets the operator retry', a
   )
   // The failed task the page reads back (the poll that finds it failed) is
   // reported with its real reason.
-  await waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith(
-      'Failed to update the fingerprint reference bank: bundle.json returned HTTP 503'
-    ), { timeout: 6000 })
+  await waitFor(
+    () =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Failed to update the fingerprint reference bank: bundle.json returned HTTP 503'
+      ),
+    { timeout: 6000 }
+  )
   expect(
     screen.getByText(
       'Failed to update the fingerprint reference bank: bundle.json returned HTTP 503'
@@ -611,9 +670,7 @@ function summaryTask(
     task_id: 'task-1',
     status,
     active: false,
-    ...(status === 'failed'
-      ? { error: 'bundle.json returned HTTP 503' }
-      : {}),
+    ...(status === 'failed' ? { error: 'bundle.json returned HTTP 503' } : {}),
     ...(bankStatus ? { bank_status: bankStatus } : {}),
   }
 }
