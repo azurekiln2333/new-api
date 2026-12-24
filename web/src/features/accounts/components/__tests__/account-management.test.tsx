@@ -22,6 +22,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { ProxySessionProvider } from '@/features/proxies/hooks/proxy-session-provider'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
 import { api } from '@/lib/api'
 import { Route as AccountsRoute } from '@/routes/_authenticated/accounts'
@@ -1024,6 +1025,86 @@ test('editing metadata keeps raw numbers, explicit zero settings and a disabled 
     rate_multiplier: 0,
     schedulable: false,
   })
+})
+
+test('account details show a bound engine node by node name, never by listener id or port', async () => {
+  useAuthStore.getState().auth.setBundle({
+    access_token: 'synthetic-browser-access',
+    token_type: 'Bearer',
+    access_expires_at: 2100000000,
+    user: { id: 1, username: 'root', role: 100 },
+    session: {
+      sid: 'proxy-label-session',
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: 1,
+      last_active_at: 1,
+      expires_at: 2100000000,
+    },
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const path = String(url)
+    if (path === '/api/proxy/42') {
+      return {
+        data: {
+          success: true,
+          data: {
+            id: 42,
+            name: 'mihomo-node-11',
+            node_id: 11,
+            host: '127.0.0.1',
+            port: 17890,
+          },
+        },
+      }
+    }
+    if (path === '/api/proxy/subscriptions') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [{ id: 3, name: 'Synthetic subscription' }],
+            total: 1,
+          },
+        },
+      }
+    }
+    if (path === '/api/proxy/subscriptions/3/nodes') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [{ id: 11, name: 'Hong Kong 01' }],
+            total: 1,
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <ProxySessionProvider identity='1:100:proxy-label-session'>
+        <AccountsDetailsDialog
+          account={{ ...account, proxy_id: 42 }}
+          onClose={vi.fn()}
+        />
+      </ProxySessionProvider>
+    </QueryClientProvider>
+  )
+  const dialog = screen.getByRole('dialog', { name: 'Account details' })
+  const proxyValue = await within(dialog).findByText('Proxy')
+  await waitFor(() =>
+    expect(proxyValue.nextElementSibling).toHaveTextContent('Hong Kong 01')
+  )
+  expect(dialog).not.toHaveTextContent('Engine listener')
+  expect(dialog).not.toHaveTextContent('17890')
 })
 
 test('account details expose scheduling settings and expiry without exposing credential values', () => {
