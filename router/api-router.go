@@ -286,6 +286,7 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(optionRoute, http.MethodGet, "/fingerprint_bank/stored", authz.SystemSettingRead, middleware.DisableCache(), controller.GetFingerprintBankStored)
 			handlePermissionRoute(optionRoute, http.MethodPost, "/fingerprint_bank/check", authz.SystemSettingRead, middleware.DisableCache(), controller.CheckFingerprintBankUpdate)
 			handlePermissionRoute(optionRoute, http.MethodPost, "/fingerprint_bank/update", authz.SystemSettingWrite, middleware.DisableCache(), controller.UpdateFingerprintBank)
+			handlePermissionRoute(optionRoute, http.MethodGet, "/fingerprint_bank/update", authz.SystemSettingRead, middleware.DisableCache(), controller.GetFingerprintBankUpdateTask)
 			handlePermissionRoute(optionRoute, http.MethodPost, "/fingerprint_bank/reset", authz.SystemSettingWrite, middleware.DisableCache(), controller.ResetFingerprintBank)
 		}
 

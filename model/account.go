@@ -598,14 +598,23 @@ func updateAccountTx(tx *gorm.DB, id int, input AccountInput) (*Account, error) 
 // the management projection starts masking only the replacement credential.
 // Redact while the old document is still available under the same row lock.
 func (account *Account) redactCredentialEchoes(previous, current map[string]common.RawMessage) error {
-	secrets := []string{}
-	for _, value := range previous {
-		secrets = append(secrets, accountCredentialEchoValues(value)...)
+	// The non-secret fields of a check-in site account (site URL, username,
+	// email, user ID, mode) are identity metadata, not secrets: they must not
+	// redact the account's own name or notes when they change.
+	secretValues := func(values map[string]common.RawMessage) []string {
+		out := []string{}
+		for key, value := range values {
+			if account.Platform == "newapi" || account.Platform == "sub2api" {
+				if accountCheckinMetadataKey(key) {
+					continue
+				}
+			}
+			out = append(out, accountCredentialEchoValues(value)...)
+		}
+		return out
 	}
-	retained := []string{}
-	for _, value := range current {
-		retained = append(retained, accountCredentialEchoValues(value)...)
-	}
+	secrets := secretValues(previous)
+	retained := secretValues(current)
 	secrets = slices.DeleteFunc(secrets, func(secret string) bool { return slices.Contains(retained, secret) })
 	if len(secrets) == 0 {
 		return nil
@@ -631,6 +640,16 @@ func (account *Account) redactCredentialEchoes(previous, current map[string]comm
 		}
 	}
 	return nil
+}
+
+// accountCheckinMetadataKey reports whether a credential key of a check-in
+// site account is non-secret identity metadata rather than a secret.
+func accountCheckinMetadataKey(key string) bool {
+	switch key {
+	case "site_url", "username", "email", "user_id", "auth_mode":
+		return true
+	}
+	return false
 }
 
 func accountCredentialEchoValues(raw common.RawMessage) []string {

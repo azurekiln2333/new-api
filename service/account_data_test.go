@@ -1034,3 +1034,281 @@ func TestAccountUsageTimeoutExpiryAndObsoleteResponse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, current.UsageSnapshot)
 }
+
+func TestGatewayCheckinExportImportUpdatesBySiteAndAccountAndBindsChannels(t *testing.T) {
+	db := accountStoreFixture(t)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.ChannelCheckinState{}, &model.ChannelCheckinAttempt{}))
+	if common.MainDatabaseType() != common.DatabaseTypeSQLite {
+		t.Skip("SQLite-only synthetic binding fixture")
+	}
+	subSite, newSite, mixedSite := "https://chatflows.example.invalid", "https://newapi.example.invalid", "https://mixed.example.invalid"
+	newBase, subBase, none := newSite+"/api", subSite+"/", ""
+	// One channel per platform on its own site; a second sub2api account on the
+	// first site makes that channel ambiguous; the mixed site already has a
+	// newapi channel and its accounts span both platforms.
+	subType, newType := "sub2api", "newapi"
+	mkBase := func(value string) *string { return &value }
+	channels := []model.Channel{
+		{Name: "ch-sub", Type: 1, Models: "m", Key: "k", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: mkBase(subBase), SiteType: &subType},
+		{Name: "ch-new-unset", Type: 1, Models: "m", Key: "k", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: mkBase(newBase), SiteType: &none},
+		{Name: "ch-mixed", Type: 1, Models: "m", Key: "k", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: mkBase(mixedSite), SiteType: &newType},
+		{Name: "ch-other", Type: 1, Models: "m", Key: "k", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &none},
+	}
+	for i := range channels {
+		require.NoError(t, db.Create(&channels[i]).Error)
+	}
+	document := func(accounts string) []byte {
+		return []byte(`{"format":"gateway-checkin-accounts","version":2,"exportedAt":"2026-12-24T00:00:00.000Z","accounts":[` + accounts + `]}`)
+	}
+	first := document(`
+{"provider":"chatflows","site":"https://chatflows.example.invalid/","id":"1001","name":"Chat 1","email":"one@example.invalid","username":"one@example.invalid","password":"synthetic-sub-password","auth_mode":"password","totp":"jbsw y3dp ehpk 3pxp"},
+{"provider":"newapi","site":"https://newapi.example.invalid/api","id":"2002","user_id":"42","email":"two@example.invalid","token":"synthetic-new-token","refresh_token":"synthetic-new-refresh","auth_mode":"token"},
+{"provider":"chatflows","id":"3003","email":"three@example.invalid","password":"synthetic-three-password","auth_mode":"password"},
+{"provider":"newapi","site":"https://mixed.example.invalid","id":"4004","user_id":"77","token":"synthetic-mixed-new"},
+{"provider":"chatflows","site":"https://mixed.example.invalid","id":"5005","email":"five@example.invalid","password":"synthetic-mixed-sub","auth_mode":"password"},
+{"provider":"chatflows","site":"https://chatflows.example.invalid","id":"6006","name":"Chat 2","email":"one@example.invalid","username":"second@example.invalid","password":"synthetic-sub-password-2","auth_mode":"password"},
+{"provider":"newapi","site":"https://plain.example.invalid","id":"7007","token":"synthetic-plain","user_id":"9"}`)
+	result, err := ImportAccountGatewayCheckin(t.Context(), first)
+	require.NoError(t, err)
+	assert.Equal(t, 7, result.Created, "all accounts of a valid document are stored")
+	require.Empty(t, result.Errors)
+
+	// Site + account identity updates the existing rows instead of duplicating.
+	second := document(`
+{"provider":"chatflows","site":"https://chatflows.example.invalid","id":"1001","username":"one@example.invalid","password":"synthetic-sub-password-2","auth_mode":"password"},
+{"provider":"newapi","site":"https://newapi.example.invalid","id":"2002","user_id":"42","token":"synthetic-new-token-2","auth_mode":"token"}`)
+	updated, err := ImportAccountGatewayCheckin(t.Context(), second)
+	require.NoError(t, err)
+	assert.Equal(t, 0, updated.Created)
+	assert.Equal(t, 2, updated.Updated)
+
+	var rows []model.Account
+	require.NoError(t, db.Order("id").Find(&rows).Error)
+	require.Len(t, rows, 7)
+	credentials, err := rows[0].OpenCredentials()
+	require.NoError(t, err)
+	assert.Equal(t, `"synthetic-sub-password-2"`, string(credentials[AccountCredentialPassword]))
+	assert.Equal(t, `"JBSWY3DPEHPK3PXP"`, string(credentials[AccountCredentialTOTP]))
+	assert.Equal(t, `"https://chatflows.example.invalid"`, string(credentials[AccountCredentialSiteURL]))
+	newCredentials, err := rows[1].OpenCredentials()
+	require.NoError(t, err)
+	assert.Equal(t, `"synthetic-new-token-2"`, string(newCredentials[AccountCredentialAccessToken]))
+	assert.Equal(t, `"synthetic-new-refresh"`, string(newCredentials[AccountCredentialRefreshToken]))
+	assert.Equal(t, `"42"`, string(newCredentials[AccountCredentialUserID]))
+	assert.Equal(t, `"https://newapi.example.invalid"`, string(newCredentials[AccountCredentialSiteURL]))
+	assert.Equal(t, "newapi", rows[1].Platform)
+	assert.Equal(t, "sub2api", rows[0].Platform)
+
+	// The unset channel got the unique platform of its site and was bound to its
+	// only account; the sub2api site has two accounts and stayed unbound.
+	require.NoError(t, db.Where("id = ?", channels[1].Id).Take(&channels[1]).Error)
+	assert.Equal(t, "newapi", channels[1].SiteTypeValue())
+	var bound model.ChannelCheckinState
+	require.NoError(t, db.Where("channel_id = ?", channels[1].Id).Take(&bound).Error)
+	assert.Equal(t, rows[1].Id, bound.AccountID)
+	var count int64
+	require.NoError(t, db.Model(&model.ChannelCheckinState{}).Where("channel_id IN ?", []int{channels[0].Id, channels[3].Id}).Count(&count).Error)
+	assert.Zero(t, count, "channels with several candidates or no matches stay unbound")
+	// The mixed site has one account per platform; the channel's picked site
+	// type leaves exactly one candidate.
+	var mixed model.ChannelCheckinState
+	require.NoError(t, db.Where("channel_id = ?", channels[2].Id).Take(&mixed).Error)
+	assert.Equal(t, rows[3].Id, mixed.AccountID)
+	assert.Equal(t, 2, result.Bound+updated.Bound)
+	assert.Equal(t, 1, result.Ambiguous)
+
+	// A later export that carries only a token must not clear the stored
+	// password, refresh token or TOTP of an existing account.
+	partial := document(`{"provider":"chatflows","site":"https://chatflows.example.invalid","id":"1001","username":"one@example.invalid","token":"synthetic-sub-access","auth_mode":"token"}`)
+	partialResult, err := ImportAccountGatewayCheckin(t.Context(), partial)
+	require.NoError(t, err)
+	assert.Equal(t, 1, partialResult.Updated)
+	partialCredentials, err := model.GetAccount(t.Context(), rows[0].Id)
+	require.NoError(t, err)
+	partialValues, err := partialCredentials.OpenCredentials()
+	require.NoError(t, err)
+	assert.Equal(t, `"synthetic-sub-access"`, string(partialValues[AccountCredentialAccessToken]))
+	assert.Equal(t, `"synthetic-sub-password-2"`, string(partialValues[AccountCredentialPassword]))
+	assert.Equal(t, `"JBSWY3DPEHPK3PXP"`, string(partialValues[AccountCredentialTOTP]))
+	newPartialAccount, err := model.GetAccount(t.Context(), rows[1].Id)
+	require.NoError(t, err)
+	newPartialValues, err := newPartialAccount.OpenCredentials()
+	require.NoError(t, err)
+	assert.Equal(t, `"synthetic-new-refresh"`, string(newPartialValues[AccountCredentialRefreshToken]))
+}
+
+func TestGatewayCheckinExportValidationRejectsWholeFilesBeforeWrites(t *testing.T) {
+	db := accountStoreFixture(t)
+	valid := `{"provider":"newapi","site":"https://site.example.invalid","id":"1","user_id":"7","token":"synthetic-token","auth_mode":"token"}`
+	for name, body := range map[string]string{
+		"wrong format":   `{"format":"other","version":2,"accounts":[]}`,
+		"wrong version":  `{"format":"gateway-checkin-accounts","version":1,"accounts":[]}`,
+		"missing array":  `{"format":"gateway-checkin-accounts","version":2}`,
+		"telegram auth":  `{"format":"gateway-checkin-accounts","version":2,"accounts":[` + valid + `,{"provider":"newapi","site":"https://site.example.invalid","id":"2","token":"t","user_id":"8","telegram_auth":{}}]}`,
+		"bad provider":   `{"format":"gateway-checkin-accounts","version":2,"accounts":[` + valid + `,{"provider":"other","id":"3","token":"t"}]}`,
+		"missing site":   `{"format":"gateway-checkin-accounts","version":2,"accounts":[` + valid + `,{"provider":"newapi","id":"4","token":"t","user_id":"9"}]}`,
+		"bad totp":       `{"format":"gateway-checkin-accounts","version":2,"accounts":[` + valid + `,{"provider":"chatflows","id":"5","password":"p","username":"u","totp":"short"}]}`,
+		"missing secret": `{"format":"gateway-checkin-accounts","version":2,"accounts":[` + valid + `,{"provider":"newapi","id":"6","user_id":"10","auth_mode":"token"}]}`,
+		"duplicate":      `{"format":"gateway-checkin-accounts","version":2,"accounts":[` + valid + `,` + valid + `]}`,
+		"not json":       `{"format":"gateway-checkin-accounts","version":2,"accounts":[`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ImportAccountGatewayCheckin(t.Context(), []byte(body))
+			assert.ErrorIs(t, err, ErrAccountGatewayCheckinInvalid)
+			var count int64
+			require.NoError(t, db.Model(&model.Account{}).Count(&count).Error)
+			assert.Zero(t, count, "nothing is written when the document fails validation")
+		})
+	}
+}
+
+func TestPreflightAccountCheckinCredentialsKeepsOlderAccountsEditable(t *testing.T) {
+	accountStoreFixture(t)
+	older, err := model.CreateAccount(t.Context(), model.AccountInput{Name: common.GetPointer("older"), Platform: common.GetPointer("newapi"), Type: common.GetPointer("apikey"),
+		Credentials: map[string]common.RawMessage{"api_key": common.RawMessage(`"synthetic-token"`), AccountCredentialUserID: common.RawMessage(`"73"`)}})
+	require.NoError(t, err)
+
+	rename := &model.AccountInput{Name: common.GetPointer("renamed"), Status: common.GetPointer("disabled"), Type: common.GetPointer("apikey")}
+	require.NoError(t, PreflightAccountCheckinCredentials(t.Context(), rename, older.Id), "an edit without credentials needs no site address")
+	assert.Empty(t, rename.Credentials, "the stored credentials are not rewritten")
+
+	addSite := &model.AccountInput{Credentials: map[string]common.RawMessage{AccountCredentialSiteURL: common.RawMessage(`"https://site.example.invalid"`)}}
+	require.NoError(t, PreflightAccountCheckinCredentials(t.Context(), addSite, older.Id), "the stored api_key still signs in")
+	assert.Equal(t, `"synthetic-token"`, string(addSite.Credentials["api_key"]))
+	assert.Equal(t, `"token"`, string(addSite.Credentials[AccountCredentialAuthMode]))
+
+	require.ErrorIs(t, PreflightAccountCheckinCredentials(t.Context(), &model.AccountInput{ClearCredentials: []string{"api_key"}}, older.Id), model.ErrAccountInvalid)
+}
+
+func TestPreflightAccountCheckinCredentialsAcceptsPasswordOrTokenAndKeepsStoredSecrets(t *testing.T) {
+	accountStoreFixture(t)
+	platform, kind := "sub2api", "upstream"
+	create := func(credentials map[string]string) *model.AccountInput {
+		values := map[string]common.RawMessage{}
+		for key, value := range credentials {
+			if key == AccountCredentialUsername || key == AccountCredentialEmail || key == AccountCredentialUserID {
+				continue
+			}
+			raw, err := common.Marshal(value)
+			require.NoError(t, err)
+			values[key] = raw
+		}
+		for key, value := range credentials {
+			if key != AccountCredentialUsername && key != AccountCredentialEmail && key != AccountCredentialUserID {
+				continue
+			}
+			raw, err := common.Marshal(value)
+			require.NoError(t, err)
+			values[key] = raw
+		}
+		return &model.AccountInput{Platform: &platform, Type: &kind, Credentials: values}
+	}
+	require.ErrorIs(t, PreflightAccountCheckinCredentials(t.Context(), create(map[string]string{AccountCredentialSiteURL: "https://site.example.invalid"}), 0), model.ErrAccountInvalid, "site without any credential")
+	require.ErrorIs(t, PreflightAccountCheckinCredentials(t.Context(), create(map[string]string{AccountCredentialSiteURL: "http://site.example.invalid", AccountCredentialUsername: "u", AccountCredentialPassword: "p", AccountCredentialAuthMode: "password"}), 0), model.ErrAccountInvalid)
+	passwordType := "upstream"
+	input := create(map[string]string{AccountCredentialSiteURL: "site.example.invalid/api", AccountCredentialUsername: "u@example.invalid", AccountCredentialPassword: "synthetic-password", AccountCredentialAuthMode: "password", AccountCredentialTOTP: "otpauth://totp/x?secret=jbswy3dpehpk3pxp"})
+	input.Type = &passwordType
+	require.NoError(t, PreflightAccountCheckinCredentials(t.Context(), input, 0))
+	assert.Equal(t, `"https://site.example.invalid"`, string(input.Credentials[AccountCredentialSiteURL]))
+	assert.Equal(t, `"password"`, string(input.Credentials[AccountCredentialAuthMode]))
+	assert.Equal(t, `"JBSWY3DPEHPK3PXP"`, string(input.Credentials[AccountCredentialTOTP]))
+	name := "site account"
+	input.Name = &name
+	created, err := model.CreateAccount(t.Context(), *input)
+	require.NoError(t, err)
+	// An update that only changes the token method keeps the stored password
+	// and TOTP and switches the mode.
+	update := &model.AccountInput{Type: &passwordType, Credentials: map[string]common.RawMessage{AccountCredentialAccessToken: common.RawMessage(`"synthetic-access"`), AccountCredentialAuthMode: common.RawMessage(`"token"`)}}
+	stored, err := created.OpenCredentials()
+	require.NoError(t, err)
+	assert.NotEqual(t, `"synthetic-password"`, string(update.Credentials[AccountCredentialPassword]), "the update input carries no stored secret")
+	require.NoError(t, PreflightAccountCheckinCredentials(t.Context(), update, created.Id))
+	assert.Equal(t, `"synthetic-access"`, string(update.Credentials[AccountCredentialAccessToken]))
+	assert.Equal(t, `"synthetic-password"`, string(update.Credentials[AccountCredentialPassword]))
+	assert.Equal(t, `"JBSWY3DPEHPK3PXP"`, string(update.Credentials[AccountCredentialTOTP]))
+	_, err = model.UpdateAccount(t.Context(), created.Id, *update)
+	require.NoError(t, err)
+	reloaded, err := model.GetAccount(t.Context(), created.Id)
+	require.NoError(t, err)
+	after, err := reloaded.OpenCredentials()
+	require.NoError(t, err)
+	assert.Equal(t, `"token"`, string(after[AccountCredentialAuthMode]))
+	assert.Equal(t, `"synthetic-access"`, string(after[AccountCredentialAccessToken]))
+	assert.Equal(t, `"synthetic-password"`, string(after[AccountCredentialPassword]), "the stored password survives an update")
+	assert.Equal(t, `"JBSWY3DPEHPK3PXP"`, string(after[AccountCredentialTOTP]), "the stored TOTP survives an update")
+	assert.Equal(t, `"synthetic-password"`, string(stored[AccountCredentialPassword]))
+	view, viewErr := AccountManagementView(reloaded)
+	require.NoError(t, viewErr)
+	encoded, encErr := common.Marshal(view)
+	require.NoError(t, encErr)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "synthetic-access")
+	assert.NotContains(t, string(encoded), "synthetic-password")
+	assert.NotContains(t, string(encoded), "JBSWY3DPEHPK3PXP")
+}
+
+// A re-import updates paused accounts instead of duplicating them, aligns the
+// account type with the imported credential mode, keeps a channel's schedule on
+// rebinding and leaves the account name readable.
+func TestGatewayCheckinReimportKeepsStatusScheduleAndName(t *testing.T) {
+	db := accountStoreFixture(t)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.ChannelCheckinState{}, &model.ChannelCheckinAttempt{}))
+	const site = "https://reimport.example.invalid"
+	document := func(account string) []byte {
+		return []byte(`{"format":"gateway-checkin-accounts","version":2,"exportedAt":"2026-12-24T00:00:00.000Z","accounts":[` + account + `]}`)
+	}
+	parsed, err := ParseAccountGatewayCheckinExport(document(`{"provider":"newapi","site":"` + site + `","id":"1","user_id":"7","token":"synthetic-token"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "2026-12-24T00:00:00.000Z", parsed.ExportedAt)
+
+	raw := func(value string) common.RawMessage {
+		encoded, err := common.Marshal(value)
+		require.NoError(t, err)
+		return encoded
+	}
+	console := model.AccountInput{Name: common.GetPointer("user@example.invalid"), Platform: common.GetPointer("newapi"), Type: common.GetPointer("apikey"), Credentials: map[string]common.RawMessage{
+		AccountCredentialSiteURL: raw(site), AccountCredentialUsername: raw("user@example.invalid"), AccountCredentialUserID: raw("7"), AccountCredentialAccessToken: raw("synthetic-old-token"),
+	}}
+	require.NoError(t, PreflightAccountCheckinCredentials(t.Context(), &console, 0))
+	account, err := model.CreateAccount(t.Context(), console)
+	require.NoError(t, err)
+	_, err = model.UpdateAccount(t.Context(), account.Id, model.AccountInput{Status: common.GetPointer("disabled")})
+	require.NoError(t, err)
+
+	channel := model.Channel{Name: "ch-reimport", Type: 1, Models: "m", Key: "k", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: common.GetPointer(site + "/v1"), SiteType: common.GetPointer("none")}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, db.Create(&model.ChannelCheckinState{ChannelID: channel.Id, AccountID: 999999, BindingID: "stale-binding", SiteURL: site + "/old", TimeZone: "Asia/Shanghai", DailyTime: "09:30", JitterSeconds: 600, PlanVersion: 1}).Error)
+
+	entry := document(`{"provider":"newapi","site":"` + site + `","id":"7","user_id":"7","username":"user@example.invalid","password":"synthetic-password","auth_mode":"password"}`)
+	result, err := ImportAccountGatewayCheckin(t.Context(), entry)
+	require.NoError(t, err)
+	require.Empty(t, result.Errors)
+	assert.Zero(t, result.Created)
+	assert.Equal(t, 1, result.Updated)
+	assert.Zero(t, result.Bound, "a paused account is never bound automatically")
+	account, err = model.GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "disabled", account.Status)
+	assert.Equal(t, "upstream", account.Type, "a password account is an upstream account")
+	view, err := AccountManagementView(account)
+	require.NoError(t, err)
+	assert.Equal(t, "user@example.invalid", view.Name)
+	require.NotNil(t, view.SiteAccount)
+	assert.Equal(t, AccountCheckinSiteView{SiteURL: site, Username: "user@example.invalid", UserID: "7", AuthMode: "password"}, *view.SiteAccount)
+
+	_, err = model.UpdateAccount(t.Context(), account.Id, model.AccountInput{Status: common.GetPointer("active")})
+	require.NoError(t, err)
+	result, err = ImportAccountGatewayCheckin(t.Context(), entry)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Bound)
+	var state model.ChannelCheckinState
+	require.NoError(t, db.Where("channel_id = ?", channel.Id).Take(&state).Error)
+	assert.Equal(t, account.Id, state.AccountID)
+	assert.Equal(t, []any{"Asia/Shanghai", "09:30", 600}, []any{state.TimeZone, state.DailyTime, state.JitterSeconds})
+	endpoint, err := channelCheckinEndpoint(state.SiteURL, "/api/user/checkin")
+	require.NoError(t, err)
+	assert.Equal(t, site+"/api/user/checkin", endpoint, "a /v1 channel URL still reaches the site root")
+
+	// Clearing the password leaves a password account without its credential.
+	require.ErrorIs(t, PreflightAccountCheckinCredentials(t.Context(), &model.AccountInput{ClearCredentials: []string{AccountCredentialPassword}, Credentials: map[string]common.RawMessage{AccountCredentialAuthMode: raw("password")}}, account.Id), model.ErrAccountInvalid)
+}

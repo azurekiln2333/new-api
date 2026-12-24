@@ -25,6 +25,8 @@ export interface Account {
   platform: string
   type: string
   credentials_masked: Record<string, string>
+  /** Non-secret check-in site fields for newapi/sub2api accounts. */
+  site_account?: Record<string, string>
   extra: Record<string, unknown>
   extra_json?: string
   proxy_id: number | null

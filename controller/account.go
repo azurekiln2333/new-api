@@ -37,6 +37,7 @@ func accountSession(c *gin.Context) bool {
 
 func accountError(c *gin.Context, err error) {
 	status, message := http.StatusInternalServerError, "Account storage is unavailable"
+	var gatewayImport *service.AccountGatewayCheckinInvalidError
 	switch {
 	case errors.Is(err, model.ErrUserSessionInactive):
 		status, message = http.StatusUnauthorized, "The current session is no longer active"
@@ -44,7 +45,10 @@ func accountError(c *gin.Context, err error) {
 		status, message = http.StatusConflict, model.ErrAccountConflict.Error()
 	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, model.ErrAccountMetadataNotFound):
 		status, message = http.StatusNotFound, "Account was not found"
-	case errors.Is(err, model.ErrAccountInvalid), errors.Is(err, service.ErrAccountDataInvalid), errors.Is(err, model.ErrAccountCNBRegistrationInvalid):
+	case errors.As(err, &gatewayImport):
+		// The reason names the entry field only; it never carries a value.
+		status, message = http.StatusBadRequest, gatewayImport.Error()
+	case errors.Is(err, model.ErrAccountInvalid), errors.Is(err, service.ErrAccountDataInvalid), errors.Is(err, service.ErrAccountGatewayCheckinInvalid), errors.Is(err, model.ErrAccountCNBRegistrationInvalid):
 		status, message = http.StatusBadRequest, "Invalid account data"
 	case errors.Is(err, common.ErrSecretBoxUnconfigured):
 		status, message = http.StatusBadRequest, common.ErrSecretBoxUnconfigured.Error()
@@ -194,7 +198,7 @@ func CreateAccount(c *gin.Context) {
 		return
 	}
 	var input model.AccountInput
-	if !accountBody(c, &input) || !accountMutationAudit(c, "create", []int{}) {
+	if !accountBody(c, &input) || !accountPreflightCheckinCredentials(c, &input, 0) || !accountMutationAudit(c, "create", []int{}) {
 		return
 	}
 	account, err := model.CreateAccount(c.Request.Context(), input)
@@ -214,7 +218,7 @@ func UpdateAccount(c *gin.Context) {
 		return
 	}
 	var input model.AccountInput
-	if !accountBody(c, &input) || !accountMutationAudit(c, "update", []int{id}) {
+	if !accountBody(c, &input) || !accountPreflightCheckinCredentials(c, &input, id) || !accountMutationAudit(c, "update", []int{id}) {
 		return
 	}
 	account, err := model.UpdateAccount(c.Request.Context(), id, input)
@@ -223,6 +227,19 @@ func UpdateAccount(c *gin.Context) {
 		return
 	}
 	accountResponse(c, account)
+}
+
+// accountPreflightCheckinCredentials validates the credential object of a
+// check-in site account (platform sub2api or newapi) before the mutation audit
+// and the write. On update the stored object is merged so the secrets the
+// request omits keep their stored values. A credential error is reported as
+// invalid account data and never echoes a value.
+func accountPreflightCheckinCredentials(c *gin.Context, input *model.AccountInput, accountID int) bool {
+	if err := service.PreflightAccountCheckinCredentials(c.Request.Context(), input, accountID); err != nil {
+		accountError(c, err)
+		return false
+	}
+	return true
 }
 
 func DeleteAccount(c *gin.Context) {
@@ -551,6 +568,32 @@ func ImportAccounts(c *gin.Context) {
 	}
 	if len(envelope.Data) > 0 {
 		raw = envelope.Data
+	}
+	if source := c.Query("source"); source != "" {
+		if source != service.AccountGatewayCheckinFormat {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+		// The gateway check-in export is validated as a whole before any write;
+		// the raw document is read so exact secret bytes and numbers survive.
+		encoded, err := common.Marshal(raw)
+		if err != nil || !accountMutationAudit(c, "import", []int{}) {
+			if err != nil {
+				accountError(c, model.ErrAccountInvalid)
+			}
+			return
+		}
+		result, err := service.ImportAccountGatewayCheckin(c.Request.Context(), encoded)
+		clear(encoded)
+		if err != nil {
+			accountError(c, err)
+			return
+		}
+		if !accountAudit(c, "import", result.Created+result.Updated) {
+			return
+		}
+		common.ApiSuccess(c, result)
+		return
 	}
 	var payload service.AccountDataPayload
 	if common.Unmarshal(raw, &payload) != nil {
