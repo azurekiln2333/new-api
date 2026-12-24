@@ -78,9 +78,8 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	assert.True(t, cluster.Nodes[0].Online)
 	assert.Equal(t, "disabled", cluster.Nodes[0].Status)
 
-	// 3. PUT /api/proxy/cluster/mihomo enables and disables local mode with proof & audit.
-	enableProof := proxyEgressProof(t, identity, "mihomo_deploy", []int{})
-	resp = adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":true}`, enableProof, identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
+	// 3. PUT /api/proxy/cluster/mihomo enables and disables local mode with the root session & audit.
+	resp = adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":true}`, "", identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	require.NoError(t, common.Unmarshal(decodeProxyEgressResponse(t, resp).Data, &cluster))
 	assert.True(t, cluster.LocalEnabled)
@@ -88,8 +87,7 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, enabled)
 
-	disableProof := proxyEgressProof(t, identity, "mihomo_deploy", []int{})
-	resp = adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":false}`, disableProof, identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
+	resp = adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":false}`, "", identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	require.NoError(t, common.Unmarshal(decodeProxyEgressResponse(t, resp).Data, &cluster))
 	assert.False(t, cluster.LocalEnabled)

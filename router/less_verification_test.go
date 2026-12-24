@@ -316,7 +316,6 @@ func TestRetainedDisclosureRoutesStillRequireProof(t *testing.T) {
 			if write.name == "export proxies" {
 				body = fmt.Sprintf(`{"ids":[%d]}`, proxyID)
 			}
-			t.Logf("send %s %s body=%s", write.method, path, body)
 			response := fixture.request(t, write.method, path, rootToken, "", body)
 			if write.name == "export proxies" {
 				response = tableRequest(t, fixture.engine, rootToken, write.method, path, body)

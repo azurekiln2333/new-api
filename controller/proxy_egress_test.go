@@ -171,8 +171,7 @@ func TestProxyEgressGroupHandlersCRUDAndStringEndpointIDs(t *testing.T) {
 	assert.Equal(t, "North", stored.Name)
 	assert.Equal(t, int64(3), stored.Revision)
 
-	deleteProof := proxyEgressProof(t, identity, "egress_group_delete", []int{mustProxyEgressID(t, created.ID)})
-	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+created.ID+"?expected_revision=3", "", deleteProof,
+	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+created.ID+"?expected_revision=3", "", "",
 		identity, common.RoleRootUser, proxyEgressGroupParams(created.ID), DeleteEgressGroup)
 	result = decodeProxyEgressResponse(t, response)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -253,37 +252,42 @@ func TestProxyEgressHandlersRequireRootBrowserSession(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, response.Code, "a token-authenticated caller cannot use the browser management endpoint")
 }
 
-func TestProxyEgressProofBindsActionAndIsSingleUse(t *testing.T) {
+func TestProxyExportProofBindsTargetsAndIsSingleUse(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-controller-export-secret-32bytes!!")
 	_, identity, _ := setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
-	group := &model.EgressGroup{Name: "Proof-bound", NameKey: "proof-bound-key", Description: "", Enabled: true, Revision: 1}
-	otherGroup := &model.EgressGroup{Name: "Other-proof-target", NameKey: "other-proof-target-key", Description: "", Enabled: true, Revision: 1}
-	require.NoError(t, model.DB.Create(group).Error)
-	require.NoError(t, model.DB.Create(otherGroup).Error)
-	id := fmt.Sprint(group.Id)
-	otherID := fmt.Sprint(otherGroup.Id)
-	// The proof is minted for the delete of one group; the still-proven delete
-	// action rejects it for another target and rejects its reuse.
-	proof := proxyEgressProof(t, identity, "egress_group_delete", []int{group.Id})
-
-	response := adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+otherID+"?expected_revision=1", "", proof,
-		identity, common.RoleRootUser, proxyEgressGroupParams(otherID), DeleteEgressGroup)
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
-	var stored model.EgressGroup
-	require.NoError(t, model.DB.First(&stored, group.Id).Error)
-
-	// A now-session-only action cannot consume a proof minted for delete.
-	response = adminUserRequest(http.MethodPut, "/api/proxy/egress/groups/"+id,
-		`{"expected_revision":1,"description":"authorized"}`, proof, identity, common.RoleRootUser, proxyEgressGroupParams(id), UpdateEgressGroup)
-	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+id+"?expected_revision=2", "", proof,
-		identity, common.RoleRootUser, proxyEgressGroupParams(id), DeleteEgressGroup)
-	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+id+"?expected_revision=3", "", proof,
-		identity, common.RoleRootUser, proxyEgressGroupParams(id), DeleteEgressGroup)
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
+	ids := make([]int, 0, 2)
+	for _, name := range []string{"export-target", "export-other"} {
+		protocol, host, port, password := "http", "127.0.0.1", 8080, "synthetic-export-password"
+		proxy, err := model.CreateProxy(t.Context(), model.ProxyInput{Name: &name, Protocol: &protocol, Host: &host, Port: &port, Password: &password})
+		require.NoError(t, err)
+		ids = append(ids, proxy.Id)
+	}
+	export := func(id int, proof string) *httptest.ResponseRecorder {
+		return adminUserRequest(http.MethodPost, "/api/proxy/export", fmt.Sprintf(`{"ids":[%d]}`, id), proof, identity, common.RoleRootUser, nil, ExportManagedProxies)
+	}
+	// Exporting discloses clear passwords, so its proof names the exact rows and works once.
+	proof := proxyEgressProof(t, identity, "export", []int{ids[0]})
+	for _, test := range []struct {
+		name, proof, code string
+		id                int
+	}{
+		{name: "missing", id: ids[0], code: "SECURITY_PROOF_REQUIRED"},
+		{name: "another target", id: ids[1], proof: proof, code: "SECURITY_PROOF_CONTEXT_MISMATCH"},
+	} {
+		response := export(test.id, test.proof)
+		assert.Equal(t, http.StatusForbidden, response.Code, test.name)
+		assert.Contains(t, response.Body.String(), test.code, test.name)
+		assert.NotContains(t, response.Body.String(), "synthetic-export-password", test.name)
+	}
+	response := export(ids[0], proof)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "synthetic-export-password")
+	response = export(ids[0], proof)
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+	assert.NotContains(t, response.Body.String(), "synthetic-export-password")
 }
 
 func TestProxyEgressBoundGroupsCannotBeDisabledEmptiedOrDeleted(t *testing.T) {
@@ -316,8 +320,7 @@ func TestProxyEgressBoundGroupsCannotBeDisabledEmptiedOrDeleted(t *testing.T) {
 			assert.Equal(t, http.StatusConflict, response.Code, response.Body.String())
 		})
 	}
-	deleteProof := proxyEgressProof(t, identity, "egress_group_delete", []int{groupID})
-	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+group.ID+"?expected_revision=1", "", deleteProof,
+	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+group.ID+"?expected_revision=1", "", "",
 		identity, common.RoleRootUser, proxyEgressGroupParams(group.ID), DeleteEgressGroup)
 	assert.Equal(t, http.StatusConflict, response.Code, response.Body.String())
 	var stored model.EgressGroup

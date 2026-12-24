@@ -396,8 +396,7 @@ func TestAccountManagementListAndBatchContracts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `9007199254740993`, string(credentials["large"]))
 	assert.NotContains(t, credentials, "access_token")
-	proof = accountManagementProof(t, identity, "delete", ids)
-	response = accountManagementRequest(t, router, "POST", "/api/account/batch/delete", token, proof, map[string]any{"ids": ids})
+	response = accountManagementRequest(t, router, "POST", "/api/account/batch/delete", token, "", map[string]any{"ids": ids})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	for _, id := range ids {
 		_, err := model.GetAccount(t.Context(), id)
@@ -488,20 +487,24 @@ func TestAccountManagementProofExpiryReplayTargetAndAuditFailure(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), `"success":true`)
 
-	// Destructive delete and plaintext export still strictly enforce single-use operation-bound proofs.
+	// Deleting needs only the live root session; plaintext export still enforces single-use operation-bound proofs.
+	response = accountManagementRequest(t, router, "DELETE", fmt.Sprintf("/api/account/%d", createdEnvelope.Data.Id), token, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	_, err = model.GetAccount(t.Context(), createdEnvelope.Data.Id)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	for _, scenario := range []string{"missing", "other target", "expired", "other session", "replay"} {
 		t.Run(scenario, func(t *testing.T) {
 			target, err := model.CreateAccount(t.Context(), model.AccountInput{
-				Name: common.GetPointer("delete proof target " + scenario), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+				Name: common.GetPointer("export proof target " + scenario), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
 				Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-proof-access"`)},
 			})
 			require.NoError(t, err)
-			targetPath := fmt.Sprintf("/api/account/%d", target.Id)
+			targetPath := fmt.Sprintf("/api/account/export?ids=%d", target.Id)
 			ids := []int{target.Id}
 			if scenario == "other target" {
 				ids[0]++
 			}
-			proof := accountManagementProof(t, identity, "delete", ids)
+			proof := accountManagementProof(t, identity, "export", ids)
 			if scenario == "missing" {
 				proof = ""
 			}
@@ -515,15 +518,12 @@ func TestAccountManagementProofExpiryReplayTargetAndAuditFailure(t *testing.T) {
 				credential = bundle.AccessToken
 			}
 			if scenario == "replay" {
-				first := accountManagementRequest(t, router, "DELETE", targetPath, token, proof, nil)
-				require.Contains(t, first.Body.String(), `"success":true`)
+				first := accountManagementRequest(t, router, "GET", targetPath, token, proof, nil)
+				require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 			}
-			response := accountManagementRequest(t, router, "DELETE", targetPath, credential, proof, nil)
+			response := accountManagementRequest(t, router, "GET", targetPath, credential, proof, nil)
 			assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-			if scenario != "replay" {
-				_, err := model.GetAccount(t.Context(), target.Id)
-				assert.NoError(t, err, "unauthorized delete must preserve the account")
-			}
+			assert.NotContains(t, response.Body.String(), "synthetic-proof-access", "an unauthorized export must disclose nothing")
 		})
 	}
 	proof := accountManagementProof(t, identity, "export", []int{account.Id})
