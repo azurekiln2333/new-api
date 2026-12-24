@@ -115,7 +115,11 @@ export function siteAccountMissingCredential(
   }
   const hasPassword = Boolean(credentials.password?.trim())
   if (hasPassword) {
-    if (platform === 'newapi') return undefined
+    if (platform === 'newapi') {
+      // New API signs in with the username only.
+      if (credentials.username?.trim() || hasSaved('username')) return undefined
+      return 'username'
+    }
     // Sub2API signs in with username or email; either one plus the password.
     const identity = credentials.username?.trim() || credentials.email?.trim()
     if (identity) return undefined

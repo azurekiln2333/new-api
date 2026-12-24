@@ -629,6 +629,11 @@ func normalizeAccountCheckinCredentials(platform string, values map[string]commo
 		return model.ErrAccountInvalid
 	}
 	accessToken := effective(AccountCredentialAccessToken)
+	if accessToken == "" {
+		// Accounts created before site accounts carry the token as api_key, and
+		// check-in still signs in with it.
+		accessToken = effective("api_key")
+	}
 	refreshToken := effective(AccountCredentialRefreshToken)
 	for _, token := range []string{accessToken, refreshToken} {
 		if token != "" && (len(token) > 8192 || strings.ContainsAny(token, " \t\r\n\x00\v\f")) {
@@ -1162,6 +1167,12 @@ func PreflightAccountCheckinCredentials(ctx context.Context, input *model.Accoun
 		stored = row
 		if platform == "" {
 			platform = row.Platform
+		}
+		// An edit that leaves the credentials alone is not judged by them, so an
+		// account saved before these rules keeps its name, status and notes editable.
+		if row.Platform == platform && (input.Type == nil || *input.Type == row.Type) &&
+			len(input.Credentials) == 0 && len(input.ClearCredentials) == 0 {
+			return nil
 		}
 		if row.Platform == platform {
 			kind = row.Type
