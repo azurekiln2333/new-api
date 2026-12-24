@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,12 +15,16 @@ import (
 // cadence. The refresh never runs on a request hot path: a scheduled system
 // task owns it, one credential per source at a time, with a randomized delay
 // and a backoff after a rate-limit, authentication, management or transport
-// failure. A run that stops at its deadline pins the last snapshot id it
-// examined and the next run resumes after it.
+// failure. Examined rows move to the back of the queue (last_attempt_at), so a
+// run that stops at its deadline is continued by the next one.
+//
+// The cutoff is shorter than the interval on purpose: a row fetched during one
+// run is slightly younger than the interval when the next run starts, and an
+// equal cutoff would skip it and refresh only every second run.
 const (
 	cpaUsageRefreshTaskType  = "cpa_usage_refresh"
 	cpaUsageRefreshInterval  = 30 * time.Minute
-	cpaUsageRefreshCutoff    = 30 * time.Minute
+	cpaUsageRefreshCutoff    = 25 * time.Minute
 	cpaUsageRefreshBatchSize = 200
 	cpaUsageRefreshBackoff   = 15 * time.Minute
 	cpaUsageRefreshJitterMax = 250 * time.Millisecond
@@ -36,13 +39,6 @@ type cpaUsageRefreshHandler struct{}
 func (cpaUsageRefreshHandler) Type() string            { return cpaUsageRefreshTaskType }
 func (cpaUsageRefreshHandler) Interval() time.Duration { return cpaUsageRefreshInterval }
 func (cpaUsageRefreshHandler) NewPayload() any         { return nil }
-
-// cpaUsageRefreshPayload carries the snapshot cursor between runs. A run that
-// stopped early writes its cursor into the payload of the next task so the
-// next run continues from the row after it.
-type cpaUsageRefreshPayload struct {
-	AfterSnapshotID int `json:"after_snapshot_id,omitempty"`
-}
 
 // Enabled keeps the schedule on the master node and only while at least one CPA
 // source is enabled; a node without CPA must not create empty tasks. The source
@@ -66,22 +62,10 @@ func (cpaUsageRefreshHandler) Enabled() bool {
 }
 
 func (cpaUsageRefreshHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	payload := cpaUsageRefreshPayload{}
-	if task.DecodePayload(&payload) != nil || payload.AfterSnapshotID < 0 {
-		failSystemTask(task, runnerID, errors.New("invalid cpa usage refresh payload"))
-		return
-	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	cursorBefore := cpaUsageRefreshCursor(DefaultCPAClient.database())
-	if payload.AfterSnapshotID > cursorBefore {
-		cursorBefore = payload.AfterSnapshotID
-	}
-	setCPAUsageRefreshCursor(DefaultCPAClient.database(), cursorBefore)
 	refreshed, failed, skipped, err := refreshCPAUsageSnapshotsWithHook(ctx, DefaultCPAClient, time.Now().Add(-cpaUsageRefreshCutoff), cpaUsageRefreshBatchSize, nil)
 	if err != nil {
-		// A timeout or cancellation leaves the cursor pinned so the next run
-		// resumes from the row that was interrupted rather than from the head.
 		failSystemTask(task, runnerID, err)
 		return
 	}
@@ -143,38 +127,28 @@ func RefreshCPAUsageSnapshotsForTest(ctx context.Context, database *gorm.DB, cut
 	return refreshed, err
 }
 
-// refreshCPAUsageSnapshots refreshes stale snapshots. Credentials are grouped by
-// source and each source is processed sequentially, so one source never
-// receives concurrent provider probes. Disabled credentials and credentials in
-// backoff are skipped without a request. A provider refusal is persisted and
-// counted as refreshed; a management or transport failure also persists an
-// error class (so the row enters its backoff) and is counted as failed, so the
-// task result never claims work it did not do.
+// refreshCPAUsageSnapshots refreshes stale snapshots, then pulls usage for
+// credentials of enabled sources that have no snapshot yet. Credentials are
+// grouped by source and each source is processed sequentially, so one source
+// never receives concurrent provider probes. Disabled credentials and
+// credentials in backoff are skipped without a request. A provider refusal is
+// persisted and counted as refreshed; a management or transport failure also
+// persists an error class (so the row enters its backoff) and is counted as
+// failed, so the task result never claims work it did not do.
 func refreshCPAUsageSnapshots(ctx context.Context, client *CPAClient, cutoff time.Time, limit int) (refreshed, failed, skipped int, err error) {
 	return refreshCPAUsageSnapshotsWithHook(ctx, client, cutoff, limit, nil)
 }
 
 // refreshCPAUsageSnapshotsWithHook is refreshCPAUsageSnapshots with an optional
 // post-probe hook so tests can stop a cycle mid-batch without sleeping.
-func refreshCPAUsageSnapshotsWithHook(ctx context.Context, client *CPAClient, cutoff time.Time, limit int, afterProbe func(model.CPAUsageRefreshCandidate)) (refreshed, failed, skipped int, err error) {
+func refreshCPAUsageSnapshotsWithHook(ctx context.Context, client *CPAClient, cutoff time.Time, limit int, afterProbe func(authIndex string)) (refreshed, failed, skipped int, err error) {
 	if client == nil {
 		client = DefaultCPAClient
 	}
-	cursor := cpaUsageRefreshCursor(client.database())
-	candidates, err := model.ListCPAUsageRefreshCandidatesAfter(ctx, client.database(), cutoff.Unix(), limit, cursor)
+	candidates, err := model.ListCPAUsageRefreshCandidates(ctx, client.database(), cutoff.Unix(), limit)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if cursor > 0 && len(candidates) == 0 {
-		// Nothing left after the pinned cursor: wrap around to the head instead of
-		// waiting one full interval with an empty cycle.
-		setCPAUsageRefreshCursor(client.database(), 0)
-		candidates, err = model.ListCPAUsageRefreshCandidatesAfter(ctx, client.database(), cutoff.Unix(), limit, 0)
-		if err != nil {
-			return 0, 0, 0, err
-		}
-	}
-	examined := 0
 	groups := make(map[int][]model.CPAUsageRefreshCandidate, len(candidates))
 	order := make([]int, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -184,169 +158,165 @@ func refreshCPAUsageSnapshotsWithHook(ctx context.Context, client *CPAClient, cu
 		groups[candidate.SourceID] = append(groups[candidate.SourceID], candidate)
 	}
 	// Rotate every examined candidate to the back of the queue even when this
-	// cycle skips it or fails to touch the provider: otherwise a batch full of
-	// skipped rows would pin the head and starve every other source.
+	// cycle skipped it or failed to touch the provider: otherwise a batch full
+	// of skipped rows would pin the head and starve every other source. Rows a
+	// stopped cycle never reached keep their place and come first next time.
+	examined := make([]model.CPAUsageRefreshCandidate, 0, len(candidates))
 	defer func() {
-		if len(candidates) == 0 || client.database() == nil {
-			return
-		}
-		// A cancelled cycle still rotates what it examined, but a probe that was
-		// never reached must not be touched: the cursor resumes right after the
-		// last examined row, so those rows come back on the next cycle.
-		ready := candidates
-		if len(ready) > 0 && examined < len(ready) {
-			ready = ready[:examined]
-		}
 		touchCtx := context.WithoutCancel(ctx)
-		if touchErr := model.TouchCPAUsageRefreshAttempt(touchCtx, client.database(), ready); touchErr != nil && common.DebugEnabled {
-			logger.LogDebug(touchCtx, "cpa usage refresh: could not rotate queue: %s", touchErr.Error())
+		if touchErr := model.TouchCPAUsageRefreshAttempt(touchCtx, client.database(), examined); touchErr != nil {
+			logger.LogWarn(touchCtx, common.LogText("cpa usage refresh could not rotate its queue: %v", touchErr))
 		}
 	}()
-	finished := true
-	for _, sourceID := range order {
-		if ctx.Err() != nil {
-			finished = false
-			break
+	probe := func(sourceID int, revision, authIndex string) error {
+		// Spacing keeps a large source from probing every credential in one burst.
+		timer := time.NewTimer(cpaUsageJitter(authIndex))
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
 		}
-		source, sourceErr := model.GetCPASource(ctx, sourceID, client.database())
-		if sourceErr != nil {
-			// A deleted or now-disabled source drops out of the queue on the next
-			// pass; it is skipped, not an error for the whole cycle.
-			skipped += len(groups[sourceID])
+		_, refreshErr := client.RefreshCredentialUsageWithSnapshot(ctx, sourceID, revision, authIndex, true)
+		if afterProbe != nil {
+			afterProbe(authIndex)
+		}
+		switch {
+		case refreshErr == nil:
+			refreshed++
+		case errors.Is(refreshErr, ErrCPAUsageUnsupported), errors.Is(refreshErr, ErrCPACredentialNotFound):
+			skipped++
+		case errors.Is(refreshErr, ErrCPAUsageAuth), errors.Is(refreshErr, ErrCPARateLimited), errors.Is(refreshErr, ErrCPAResponse):
+			// The provider answered with a refusal; the outcome was persisted as
+			// an error class that keeps the last good usage.
+			refreshed++
+		default:
+			// Management, gate, busy, uncertain or transport failure: not
+			// refreshed work.
+			failed++
+		}
+		return nil
+	}
+	unavailable := map[int]bool{}
+	for _, sourceID := range order {
+		// Rows inside their backoff are settled before the credential list is
+		// requested, so a source that just failed is left alone completely.
+		due := make([]model.CPAUsageRefreshCandidate, 0, len(groups[sourceID]))
+		for _, candidate := range groups[sourceID] {
+			if cpaUsageInBackoff(candidate, time.Now()) {
+				skipped++
+				examined = append(examined, candidate)
+				continue
+			}
+			due = append(due, candidate)
+		}
+		if len(due) == 0 {
 			continue
 		}
-		if !source.Enabled {
-			skipped += len(groups[sourceID])
+		if ctx.Err() != nil {
+			return refreshed, failed, skipped, ctx.Err()
+		}
+		source, sourceErr := model.GetCPASource(ctx, sourceID, client.database())
+		if sourceErr != nil || !source.Enabled {
+			// A source deleted or disabled during the cycle is skipped, not an
+			// error for the whole cycle.
+			skipped += len(due)
+			examined = append(examined, due...)
 			continue
 		}
 		listed, listErr := client.ListSourceCredentials(ctx, sourceID)
+		if ctx.Err() != nil {
+			return refreshed, failed, skipped, ctx.Err()
+		}
 		if listErr != nil {
 			// Without the credential list nothing can be probed, so the whole
 			// source is a management failure rather than refreshed work.
-			failed += len(groups[sourceID])
+			unavailable[sourceID] = true
+			failed += len(due)
+			examined = append(examined, due...)
 			continue
 		}
 		known := make(map[string]CPACredential, len(listed.Items))
 		for _, credential := range listed.Items {
 			known[credential.AuthIndex] = credential
 		}
-		for _, candidate := range groups[sourceID] {
-			if ctx.Err() != nil {
-				finished = false
-				break
-			}
+		for _, candidate := range due {
 			credential, found := known[candidate.AuthIndex]
 			if !found || credential.Disabled || !CPAUsageSupported(credential.Provider) {
 				skipped++
-				examined++
+				examined = append(examined, candidate)
 				continue
 			}
-			if cpaUsageInBackoff(candidate, time.Now()) {
-				// The row is inside its failure backoff: it stays a candidate
-				// (the error is still on it) but must not be probed again.
-				skipped++
-				examined++
+			if probeErr := probe(sourceID, source.Revision, candidate.AuthIndex); probeErr != nil {
+				return refreshed, failed, skipped, probeErr
+			}
+			examined = append(examined, candidate)
+			if ctx.Err() != nil {
+				return refreshed, failed, skipped, ctx.Err()
+			}
+		}
+	}
+
+	// A credential nobody opened yet has no snapshot row and therefore never
+	// becomes a candidate, so the rest of the batch goes to those.
+	remaining := limit - len(candidates)
+	if remaining <= 0 {
+		return refreshed, failed, skipped, nil
+	}
+	sources, err := model.ListCPASources(ctx, client.database())
+	if err != nil {
+		return refreshed, failed, skipped, err
+	}
+	for _, source := range sources {
+		if !source.Enabled || source.BaseURL == "" || !source.KeyConfigured || unavailable[source.Id] {
+			continue
+		}
+		stored, storedErr := model.GetCPAUsageSnapshots(ctx, client.database(), source.Id, source.Revision)
+		if storedErr != nil {
+			return refreshed, failed, skipped, storedErr
+		}
+		if cpaUsageSourceInBackoff(stored, time.Now()) {
+			continue
+		}
+		listed, listErr := client.ListSourceCredentials(ctx, source.Id)
+		if ctx.Err() != nil {
+			return refreshed, failed, skipped, ctx.Err()
+		}
+		if listErr != nil {
+			logger.LogWarn(ctx, common.LogText("cpa usage refresh could not list source %d: %v", source.Id, listErr))
+			continue
+		}
+		for _, credential := range listed.Items {
+			if stored[credential.AuthIndex] != nil || credential.Disabled || !CPAUsageSupported(credential.Provider) {
 				continue
 			}
-			// Backoff expired, or there was none: probe the provider.
-			// Randomized spacing keeps a large source from probing every
-			// credential in one burst. The delay is context-aware.
-			if delay := cpaUsageJitter(candidate.AuthIndex); delay > 0 {
-				timer := time.NewTimer(delay)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					finished = false
-					break
-				case <-timer.C:
-				}
-				if ctx.Err() != nil {
-					finished = false
-					break
-				}
+			if remaining == 0 {
+				return refreshed, failed, skipped, nil
 			}
-			_, refreshErr := client.RefreshCredentialUsageWithSnapshot(ctx, sourceID, source.Revision, candidate.AuthIndex, true)
-			if afterProbe != nil {
-				afterProbe(candidate)
-			}
-			examined++
-			switch {
-			case refreshErr == nil:
-				refreshed++
-			case errors.Is(refreshErr, ErrCPAUsageUnsupported), errors.Is(refreshErr, ErrCPACredentialNotFound):
-				skipped++
-			case errors.Is(refreshErr, ErrCPAUsageAuth), errors.Is(refreshErr, ErrCPARateLimited), errors.Is(refreshErr, ErrCPAResponse):
-				// The provider answered with a refusal; the outcome was persisted as
-				// an error class that keeps the last good usage.
-				refreshed++
-			default:
-				// Management, gate, busy, uncertain or transport failure. The
-				// failure is persisted as an error class so the row enters its
-				// backoff, but it is not refreshed work.
-				failed++
+			remaining--
+			if probeErr := probe(source.Id, source.Revision, credential.AuthIndex); probeErr != nil {
+				return refreshed, failed, skipped, probeErr
 			}
 			if ctx.Err() != nil {
-				finished = false
-				break
+				return refreshed, failed, skipped, ctx.Err()
 			}
 		}
-		if ctx.Err() != nil {
-			finished = false
-			break
-		}
-	}
-	if finished {
-		setCPAUsageRefreshCursor(client.database(), 0)
-	} else {
-		setCPAUsageRefreshCursor(client.database(), model.CPAUsageRefreshNextCursor(candidates, examined))
-	}
-	// A context that ran out stops the cycle and is reported to the caller so
-	// the task records it as interrupted with the cursor pinned; the cursor
-	// still resumes from the last examined row on the next run.
-	if !finished {
-		return refreshed, failed, skipped, ctx.Err()
-	}
-	if common.DebugEnabled {
-		logger.LogDebug(ctx, "cpa usage refresh: refreshed=%d failed=%d skipped=%d", refreshed, failed, skipped)
 	}
 	return refreshed, failed, skipped, nil
 }
 
-// CPA usage refresh resume cursor. A cycle that stopped because its context
-// ran out pins the snapshot id it last examined so the next cycle continues
-// after it instead of re-probing the same head rows. It is an in-process hint
-// only: the database stays the single source of truth, and a restart simply
-// resets the cursor to zero.
-var (
-	cpaUsageRefreshCursorMu   sync.Mutex
-	cpaUsageRefreshCursorByDB = map[*gorm.DB]int{}
-)
-
-func cpaUsageRefreshCursor(database *gorm.DB) int {
-	if database == nil {
-		return 0
+// cpaUsageSourceInBackoff reports whether the management endpoint itself failed
+// moments ago. Provider refusals only concern their own credential.
+func cpaUsageSourceInBackoff(stored map[string]*model.CPACredentialUsageSnapshot, now time.Time) bool {
+	for _, row := range stored {
+		switch row.ErrorCode {
+		case "network", "timeout", "uncertain":
+			if cpaUsageInBackoff(model.CPAUsageRefreshCandidate{ErrorCode: row.ErrorCode, ErrorAt: row.ErrorAt}, now) {
+				return true
+			}
+		}
 	}
-	cpaUsageRefreshCursorMu.Lock()
-	defer cpaUsageRefreshCursorMu.Unlock()
-	return cpaUsageRefreshCursorByDB[database]
-}
-
-func setCPAUsageRefreshCursor(database *gorm.DB, id int) {
-	if database == nil {
-		return
-	}
-	cpaUsageRefreshCursorMu.Lock()
-	defer cpaUsageRefreshCursorMu.Unlock()
-	if id <= 0 {
-		delete(cpaUsageRefreshCursorByDB, database)
-		return
-	}
-	cpaUsageRefreshCursorByDB[database] = id
-}
-
-// lastCPAUsageRefreshCursor is the test-facing view of the resume cursor.
-func lastCPAUsageRefreshCursor(ctx context.Context) int {
-	return cpaUsageRefreshCursor(DefaultCPAClient.database())
+	return false
 }
 
 // cpaUsageInBackoff reports whether a previous refusal or failure is still

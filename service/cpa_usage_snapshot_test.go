@@ -466,6 +466,7 @@ func TestCPAUsageScheduledHandlerInterval(t *testing.T) {
 	handler := cpaUsageRefreshHandler{}
 	assert.Equal(t, cpaUsageRefreshTaskType, handler.Type())
 	assert.Equal(t, 30*time.Minute, handler.Interval())
+	assert.Less(t, cpaUsageRefreshCutoff, handler.Interval(), "rows fetched by one run must be due again on the next run")
 	_, scheduled := any(handler).(ScheduledSystemTaskHandler)
 	assert.True(t, scheduled)
 }
@@ -476,11 +477,9 @@ func (upstream *cpaSnapshotUpstream) setFailCalls(fail bool) {
 	upstream.failCalls = fail
 }
 
-// TestCPAUsageRefreshPersistsManagementFailureAndBacksOff covers a transport
-// failure on the provider probe: the credential must be remembered as failed so
-// the next cycle waits for the backoff instead of probing it again, and the
-// last good usage must survive.
-func TestCPAUsageRefreshContinuesFromCursorAfterDeadline(t *testing.T) {
+// A cycle that ran out of time must leave the rows it never reached at the head
+// of the queue for the next one.
+func TestCPAUsageRefreshContinuesAfterDeadline(t *testing.T) {
 	database := newCPAUsageStore(t)
 	const key = "synthetic-cpa-usage-key"
 	files := `{"files":[`
@@ -510,11 +509,10 @@ func TestCPAUsageRefreshContinuesFromCursorAfterDeadline(t *testing.T) {
 	cutoff := time.Now().Add(-30 * time.Minute)
 
 	// Cycle one runs out of time right after the first credential: the cycle is
-	// cut short before the rest of the batch is examined, and the cursor must
-	// point at the last examined row so the next cycle resumes there.
+	// cut short before the rest of the batch is examined.
 	ctx, cancel := context.WithCancel(context.Background())
-	refreshed, _, _, err := refreshCPAUsageSnapshotsWithHook(ctx, client, cutoff, 4, func(candidate model.CPAUsageRefreshCandidate) {
-		if candidate.AuthIndex == "row-0" {
+	refreshed, _, _, err := refreshCPAUsageSnapshotsWithHook(ctx, client, cutoff, 4, func(authIndex string) {
+		if authIndex == "row-0" {
 			cancel()
 		}
 	})
@@ -527,10 +525,6 @@ func TestCPAUsageRefreshContinuesFromCursorAfterDeadline(t *testing.T) {
 	for _, authIndex := range []string{"row-1", "row-2", "row-3"} {
 		assert.Contains(t, stored[authIndex].UsageJSON, `"stale":true`, authIndex+" is not refreshed yet")
 	}
-	cursor := lastCPAUsageRefreshCursor(context.Background())
-	require.Greater(t, cursor, 0, "a stopped cycle pins the last row it examined")
-	assert.Equal(t, stored["row-0"].Id, cursor, "the cursor points at the last examined row")
-
 	// Cycle two picks up where cycle one stopped, so the next batch starts
 	// after row-0; the cancelled cycle must not have rotated the untouched
 	// rows to the back of the queue.
@@ -546,8 +540,7 @@ func TestCPAUsageRefreshContinuesFromCursorAfterDeadline(t *testing.T) {
 	assert.Contains(t, stored["row-1"].UsageJSON, `"kimi-weekly"`)
 	assert.Contains(t, stored["row-2"].UsageJSON, `"stale":true`)
 
-	// Cycle three reaches row-2 and then wraps: with no cursor left, cycle
-	// four is back at row-3, the only stale row remaining.
+	// Cycles three and four reach the two remaining stale rows in order.
 	refreshed, _, _, err = refreshCPAUsageSnapshots(context.Background(), client, cutoff, 1)
 	require.NoError(t, err)
 	assert.Equal(t, 1, refreshed)
@@ -560,9 +553,12 @@ func TestCPAUsageRefreshContinuesFromCursorAfterDeadline(t *testing.T) {
 	callsAfter = upstream.calls()[callsBefore+2:]
 	require.Len(t, callsAfter, 1)
 	assert.Equal(t, "row-3", callsAfter[0]["auth_index"])
-	assert.Empty(t, lastCPAUsageRefreshCursor(context.Background()), "the cursor clears once the cycle finishes")
 }
 
+// TestCPAUsageRefreshPersistsManagementFailureAndBacksOff covers a transport
+// failure on the provider probe: the credential must be remembered as failed so
+// the next cycle waits for the backoff instead of probing it again, and the
+// last good usage must survive.
 func TestCPAUsageRefreshPersistsManagementFailureAndBacksOff(t *testing.T) {
 	database := newCPAUsageStore(t)
 	const key = "synthetic-cpa-usage-key"
@@ -605,7 +601,7 @@ func TestCPAUsageRefreshPersistsManagementFailureAndBacksOff(t *testing.T) {
 	assert.Zero(t, failed, "the failed row is skipped inside its backoff")
 	assert.Equal(t, 1, skipped, "the failed row is skipped inside its backoff")
 	assert.Len(t, upstream.calls(), callsBefore, "backed-off row is not probed again")
-	candidates, err := model.ListCPAUsageRefreshCandidatesAfter(context.Background(), database, time.Now().Add(-30*time.Minute).Unix(), 50, 0)
+	candidates, err := model.ListCPAUsageRefreshCandidates(context.Background(), database, time.Now().Add(-30*time.Minute).Unix(), 50)
 	require.NoError(t, err)
 	inBackoff := false
 	for _, candidate := range candidates {
@@ -619,4 +615,49 @@ func TestCPAUsageRefreshPersistsManagementFailureAndBacksOff(t *testing.T) {
 	assert.Equal(t, 1, len(stored))
 	assert.NotEmpty(t, stored["kimi-row"].ErrorCode)
 	assert.Contains(t, []string{"network", "uncertain", "auth", "timeout", "cancelled", "response"}, stored["kimi-row"].ErrorCode)
+}
+
+// A source that was configured before usage snapshots existed, or a credential
+// added to CPA later, has no row yet. The schedule must pull it on its own.
+func TestCPAUsageRefreshPullsCredentialsWithoutSnapshot(t *testing.T) {
+	database := newCPAUsageStore(t)
+	const key = "synthetic-cpa-usage-key"
+	files := `{"files":[
+		{"auth_index":"new-a","name":"A","provider":"kimi","status":"active"},
+		{"auth_index":"new-b","name":"B","provider":"kimi","status":"active"},
+		{"auth_index":"off","name":"Off","provider":"kimi","status":"disabled","disabled":true},
+		{"auth_index":"unsupported","name":"Vertex","provider":"vertex","status":"active"}
+	]}`
+	usage := `{"usage":{"limit":200,"remaining":150}}`
+	upstream := newCPASnapshotUpstream(t, key, files, map[string]string{"new-a": usage, "new-b": usage})
+	source := model.CPASource{Name: "source", BaseURL: upstream.server.URL, SealedKey: sealCPAUsageTestKey(t, key), Enabled: true, Revision: "rev-1", CreatedTime: 1, UpdatedTime: 1}
+	require.NoError(t, database.Create(&source).Error)
+	paused := model.CPASource{Name: "paused", BaseURL: upstream.server.URL, SealedKey: sealCPAUsageTestKey(t, key), Enabled: true, Revision: "rev-2", CreatedTime: 1, UpdatedTime: 1}
+	require.NoError(t, database.Create(&paused).Error)
+	require.NoError(t, database.Model(&paused).UpdateColumn("enabled", false).Error)
+	client := &CPAClient{Database: database}
+	cutoff := time.Now().Add(-cpaUsageRefreshCutoff)
+
+	// The batch limit also bounds first-time pulls.
+	refreshed, failed, _, err := refreshCPAUsageSnapshots(context.Background(), client, cutoff, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 1, refreshed)
+	assert.Zero(t, failed)
+	refreshed, _, _, err = refreshCPAUsageSnapshots(context.Background(), client, cutoff, 50)
+	require.NoError(t, err)
+	assert.Equal(t, 1, refreshed)
+
+	stored, err := model.GetCPAUsageSnapshots(context.Background(), database, source.Id, "rev-1")
+	require.NoError(t, err)
+	require.Len(t, stored, 2, "disabled and unsupported credentials get no row")
+	assert.Contains(t, stored["new-a"].UsageJSON, `"kimi-weekly"`)
+	assert.Contains(t, stored["new-b"].UsageJSON, `"kimi-weekly"`)
+	other, err := model.GetCPAUsageSnapshots(context.Background(), database, paused.Id, "rev-2")
+	require.NoError(t, err)
+	assert.Empty(t, other, "a disabled source is never probed")
+
+	refreshed, _, _, err = refreshCPAUsageSnapshots(context.Background(), client, cutoff, 50)
+	require.NoError(t, err)
+	assert.Zero(t, refreshed, "fresh rows are not pulled again")
+	assert.Len(t, upstream.calls(), 2)
 }

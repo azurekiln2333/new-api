@@ -338,6 +338,11 @@ func UpdateCPASource(c *gin.Context) {
 		return
 	}
 	service.DefaultCPAClient.InvalidateSourceCache(id)
+	// Saving starts a new revision that hides the stored usage, so pull it again
+	// instead of leaving the page empty until the next scheduled run.
+	if saved.Enabled {
+		service.RefreshCPAUsageForNewSource(model.DB, id)
+	}
 	markAuditLogged(c)
 	common.ApiSuccess(c, saved)
 }

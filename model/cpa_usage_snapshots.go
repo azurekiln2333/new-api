@@ -72,10 +72,6 @@ type CPAUsageRefreshCandidate struct {
 	ErrorCode string
 	ErrorAt   int64
 	FetchedAt int64
-	// SnapshotID is the snapshot row id, stable within one cycle and used as
-	// the cursor so a cycle that stopped at its deadline resumes where it left
-	// off instead of re-examining the rows it already touched.
-	SnapshotID int
 }
 
 // SaveCPAUsageSnapshot writes one snapshot only if the source still carries the
@@ -243,49 +239,17 @@ func GetCPAUsageSnapshotsByRevisions(ctx context.Context, database *gorm.DB, sou
 	return result, nil
 }
 
-// ListCPAUsageSourcesWithRefreshRows returns the enabled sources that already
-// have at least one usage snapshot row. It lets the scheduler enqueue a manual
-// refresh right after a source is added instead of waiting for the fixed
-// cadence. A source without rows has nothing to refresh yet; the per-source
-// init path creates its rows.
-func ListCPAUsageSourcesWithRefreshRows(ctx context.Context, database *gorm.DB) ([]int, error) {
-	if database == nil {
-		return nil, ErrAccountStorage
-	}
-	var ids []int
-	err := database.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
-		Table("cpa_credential_usage_snapshot AS s").
-		Select("DISTINCT s.source_id AS source_id").
-		Joins("JOIN cpa_sources AS sr ON sr.id = s.source_id").
-		Where("sr.enabled = ?", true).
-		Order("s.source_id ASC").Pluck("source_id", &ids).Error
-	if err != nil {
-		return nil, ErrAccountStorage
-	}
-	return ids, nil
-}
-
 // ListCPAUsageRefreshCandidates returns enabled-source rows that are stale,
 // errored, or have an older revision than their source. Ordering by
 // last_attempt_at keeps a bounded batch moving: rows a cycle already examined
 // rotate behind rows nobody looked at yet, even when that cycle skipped them or
 // failed before writing anything.
 func ListCPAUsageRefreshCandidates(ctx context.Context, database *gorm.DB, cutoff int64, limit int) ([]CPAUsageRefreshCandidate, error) {
-	return ListCPAUsageRefreshCandidatesAfter(ctx, database, cutoff, limit, 0)
-}
-
-// ListCPAUsageRefreshCandidatesAfter is ListCPAUsageRefreshCandidates starting
-// after one snapshot id. A cycle that ran out of time before finishing its
-// batch pins the last id it examined as the cursor, and the next cycle resumes
-// from there with the cursor row first. The cursor and ordering are stable
-// because snapshot rows are only updated in place and never re-keyed.
-func ListCPAUsageRefreshCandidatesAfter(ctx context.Context, database *gorm.DB, cutoff int64, limit int, afterSnapshotID int) ([]CPAUsageRefreshCandidate, error) {
 	if database == nil {
 		return nil, ErrAccountStorage
 	}
 	limit = max(1, min(limit, 1000))
 	type joinedRow struct {
-		Id             int
 		SourceID       int
 		Revision       string
 		AuthIndex      string
@@ -297,12 +261,9 @@ func ListCPAUsageRefreshCandidatesAfter(ctx context.Context, database *gorm.DB, 
 	}
 	query := database.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
 		Table("cpa_credential_usage_snapshot AS s").
-		Select("s.id AS id, s.source_id AS source_id, sr.revision AS revision, s.auth_index AS auth_index, s.provider AS provider, s.error_code AS error_code, s.error_at AS error_at, s.fetched_at AS fetched_at, s.source_revision AS source_revision").
+		Select("s.source_id AS source_id, sr.revision AS revision, s.auth_index AS auth_index, s.provider AS provider, s.error_code AS error_code, s.error_at AS error_at, s.fetched_at AS fetched_at, s.source_revision AS source_revision").
 		Joins("JOIN cpa_sources AS sr ON sr.id = s.source_id").
 		Where("sr.enabled = ? AND (s.fetched_at < ? OR s.error_at >= ? OR s.source_revision <> sr.revision)", true, cutoff, cutoff)
-	if afterSnapshotID > 0 {
-		query = query.Where("s.id > ?", afterSnapshotID)
-	}
 	var rows []joinedRow
 	if err := query.Order("s.last_attempt_at ASC, s.id ASC").Limit(limit).Scan(&rows).Error; err != nil {
 		return nil, ErrAccountStorage
@@ -311,24 +272,10 @@ func ListCPAUsageRefreshCandidatesAfter(ctx context.Context, database *gorm.DB, 
 	for _, row := range rows {
 		candidates = append(candidates, CPAUsageRefreshCandidate{
 			SourceID: row.SourceID, Revision: row.Revision, AuthIndex: row.AuthIndex, Provider: row.Provider,
-			ErrorCode: row.ErrorCode, ErrorAt: row.ErrorAt, FetchedAt: row.FetchedAt, SnapshotID: row.Id,
+			ErrorCode: row.ErrorCode, ErrorAt: row.ErrorAt, FetchedAt: row.FetchedAt,
 		})
 	}
 	return candidates, nil
-}
-
-// ListCPAUsageRefreshCursorRowID returns the snapshot id that follows the last
-// examined row within one candidate batch. It is what a cycle pins as its resume
-// cursor when it had to stop early. Passing zero candidates or the batch tail
-// returns zero so the next cycle starts from the beginning.
-func CPAUsageRefreshNextCursor(candidates []CPAUsageRefreshCandidate, examinedThrough int) int {
-	if len(candidates) == 0 || examinedThrough <= 0 {
-		return 0
-	}
-	if examinedThrough >= len(candidates) {
-		return 0
-	}
-	return candidates[examinedThrough-1].SnapshotID
 }
 
 // DeleteCPAUsageSnapshotsForSourceTx removes every snapshot of one source inside
