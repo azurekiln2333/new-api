@@ -35,6 +35,11 @@ const (
 	fingerprintBankUpdateTimeout      = 180 * time.Second
 )
 
+// fingerprintBankCheckTimeout bounds one comparison of the active bank with
+// the published release, across every source it tries. The variable exists so
+// a test can shorten the wait.
+var fingerprintBankCheckTimeout = 15 * time.Second
+
 // fingerprintBankFetcher reads one published release. Tests build it against a
 // local server; production always uses the two fixed bases and the project's
 // SSRF-protected client.

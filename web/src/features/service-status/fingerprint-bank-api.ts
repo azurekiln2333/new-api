@@ -41,6 +41,15 @@ export interface FingerprintBankCheck extends FingerprintBankStatus {
   latest?: FingerprintBankStatus
 }
 
+export interface FingerprintBankUpdateTask {
+  task_id: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed'
+  active: boolean
+  error?: string
+  created?: boolean
+  bank_status?: FingerprintBankStatus
+}
+
 const BANK_PATH = '/api/option/fingerprint_bank'
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -113,6 +122,28 @@ export function updateFingerprintBank(
     api.post<{ success: boolean; data: FingerprintBankStatus }>(
       `${BANK_PATH}/update`,
       detectorSha256 ? { detector_sha256: detectorSha256 } : {},
+      { signal }
+    )
+  )
+}
+
+export function startFingerprintBankUpdate(
+  detectorSha256?: string,
+  signal?: AbortSignal
+) {
+  return readBankResponse(
+    api.post<{ success: boolean; data: FingerprintBankUpdateTask }>(
+      `${BANK_PATH}/update`,
+      detectorSha256 ? { detector_sha256: detectorSha256 } : {},
+      { signal }
+    )
+  )
+}
+
+export function getFingerprintBankUpdateTask(signal?: AbortSignal) {
+  return readBankResponse(
+    api.get<{ success: boolean; data: FingerprintBankUpdateTask | null }>(
+      `${BANK_PATH}/update`,
       { signal }
     )
   )

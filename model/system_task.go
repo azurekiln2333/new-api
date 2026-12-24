@@ -33,6 +33,10 @@ const (
 	// orchestration task. It has no scheduled handler: any runner claims it and
 	// drives one or more nodes through their local manual updater webhook.
 	SystemTaskTypeNodeUpdate = "node_update"
+	// SystemTaskTypeFingerprintBankUpdate downloads, verifies and adopts the
+	// published reference bank. One active task per type is enforced by
+	// ActiveKey, so repeated clicks share the running update.
+	SystemTaskTypeFingerprintBankUpdate = "fingerprint_bank_update"
 
 	systemTaskCleanupBatchSize = 500
 )
@@ -148,6 +152,20 @@ func CreateSystemTask(taskType string, payload any, state any) (*SystemTask, err
 func GetSystemTaskByTaskID(taskID string) (*SystemTask, error) {
 	var task SystemTask
 	if err := DB.Where("task_id = ?", taskID).First(&task).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &task, nil
+}
+
+// FindLatestSystemTask returns the most recent task of the given type in any
+// status. It is nil when no such task has ever run.
+func FindLatestSystemTask(taskType string) (*SystemTask, error) {
+	var task SystemTask
+	err := DB.Where("type = ?", taskType).Order("id desc").First(&task).Error
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
