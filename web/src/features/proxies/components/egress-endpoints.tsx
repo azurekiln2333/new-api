@@ -115,9 +115,9 @@ function endpointLocal(endpoint: EgressEndpoint, selfNodeName?: string) {
 
 /**
  * The egress node table: online/stale visibility toggle persisted in
- * localStorage, keyword search, batch test and batch domain edit. Rows keep
- * the order the API returned (the system instance order); a polling refresh
- * never replaces a domain draft that is being edited.
+ * localStorage, keyword search, batch test and batch domain edit. Rows are
+ * ordered master first then natural name; a polling refresh never replaces a
+ * domain draft that is being edited.
  *
  * Reachability is decided by the instance heartbeat first and the standalone
  * domain second, the same rule as the system-instance heartbeat check.
@@ -172,9 +172,8 @@ export function EgressEndpointsPanel(props: {
     )
   }
   const loaded = props.loaded ?? !props.isIncomplete
-  // The directory order is the system-instance order: the master instance
-  // first, then natural name order. An explicit master flag on a row wins; the
-  // node-name set covers servers that only mark the role on the instance list.
+  // The directory's own `is_master` wins; the node-name set covers servers
+  // that only mark the role on the instance list.
   const masterNames = props.masterNodes
   const endpoints = [...props.endpoints].sort((left, right) => {
     const leftMaster =
