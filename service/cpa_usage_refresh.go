@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -227,11 +226,6 @@ func refreshCPAUsageSnapshotsWithHook(ctx context.Context, client *CPAClient, cu
 			failed += len(groups[sourceID])
 			continue
 		}
-		logger.LogDebug(ctx, "cpa usage refresh debug: source=%d items=%d candidates=%d", sourceID, len(listed.Items), len(groups[sourceID]))
-		common.SysError(fmt.Sprintf("cpa usage refresh debug: source=%d items=%d candidates=%d", sourceID, len(listed.Items), len(groups[sourceID])))
-		for _, credential := range listed.Items {
-			common.SysError(fmt.Sprintf("cpa usage refresh debug: item auth=%q provider=%q disabled=%v", credential.AuthIndex, credential.Provider, credential.Disabled))
-		}
 		known := make(map[string]CPACredential, len(listed.Items))
 		for _, credential := range listed.Items {
 			known[credential.AuthIndex] = credential
@@ -306,10 +300,11 @@ func refreshCPAUsageSnapshotsWithHook(ctx context.Context, client *CPAClient, cu
 	} else {
 		setCPAUsageRefreshCursor(client.database(), model.CPAUsageRefreshNextCursor(candidates, examined))
 	}
-	// The returned error is the one that stops the cycle; a probe cancelled by
-	// the deadline is expected and is not an error of its own.
+	// A context that ran out stops the cycle and is reported to the caller so
+	// the task records it as interrupted with the cursor pinned; the cursor
+	// still resumes from the last examined row on the next run.
 	if !finished {
-		return refreshed, failed, skipped, nil
+		return refreshed, failed, skipped, ctx.Err()
 	}
 	if common.DebugEnabled {
 		logger.LogDebug(ctx, "cpa usage refresh: refreshed=%d failed=%d skipped=%d", refreshed, failed, skipped)
@@ -359,9 +354,6 @@ func lastCPAUsageRefreshCursor(ctx context.Context) int {
 // management/transport classes (network, timeout, uncertain) and management
 // gate rejections all back off; a plain skipped row never does.
 func cpaUsageInBackoff(candidate model.CPAUsageRefreshCandidate, now time.Time) bool {
-	if candidate.AuthIndex != "" {
-		common.SysError(fmt.Sprintf("cpa usage refresh debug: inBackoff auth=%s code=%q at=%d", candidate.AuthIndex, candidate.ErrorCode, candidate.ErrorAt))
-	}
 	if candidate.ErrorCode == "" || candidate.ErrorAt <= 0 {
 		return false
 	}
