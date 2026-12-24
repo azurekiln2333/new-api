@@ -868,19 +868,6 @@ function SelectFilter(props: {
   )
 }
 
-function sortColumnLabel(key: NodeSortKey): string {
-  switch (key) {
-    case 'name':
-      return 'Name'
-    case 'type':
-      return 'Type'
-    case 'status':
-      return 'Status'
-    default:
-      return 'Latency'
-  }
-}
-
 function NodeRow(props: {
   node: ProxyNode
   selected: boolean

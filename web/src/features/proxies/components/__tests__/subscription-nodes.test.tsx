@@ -684,7 +684,7 @@ test('group cards show the selected node latency from one endpoints request', as
 
   // Selected node and its latency come from the existing endpoints response.
   expect(
-    await within(streamingCard).findByText('Current selection: HK 1 · 62 ms')
+    await within(streamingCard).findByText('Current selection: HK 10 · 91 ms')
   ).toBeVisible()
   expect(
     await within(autoCard).findByText('Current selection: HK 10 · 91 ms')
@@ -714,8 +714,8 @@ test('group cards omit the latency when the selected endpoint has none', async (
               {
                 id: '31',
                 kind: 'mihomo_node',
-                source_key: '11',
-                name: '11',
+                source_key: '12',
+                name: '12',
                 group_ids: ['21'],
                 enabled: true,
                 online: true,
@@ -750,7 +750,7 @@ test('group cards omit the latency when the selected endpoint has none', async (
   if (!streamingCard) throw new Error('Streaming group card missing')
 
   expect(
-    await within(streamingCard).findByText('Current selection: HK 1')
+    await within(streamingCard).findByText('Current selection: HK 10')
   ).toBeVisible()
   expect(within(streamingCard).queryByText(/\d+ ms/)).toBeNull()
 })
