@@ -154,6 +154,7 @@ func init() {
 	RegisterSystemTaskHandler(instanceDNSHandler{})
 	RegisterSystemTaskHandler(logCleanupHandler{})
 	RegisterSystemTaskHandler(usageStatisticsVerifyHandler{})
+	RegisterSystemTaskHandler(fingerprintBankUpdateHandler{})
 }
 
 type UsageStatisticsVerifyPayload struct {
