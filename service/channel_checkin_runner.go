@@ -504,16 +504,15 @@ func runChannelCheckinBinding(ctx context.Context, state *model.ChannelCheckinSt
 	}
 	status, err := executor.CheckStatus(ctx, target)
 	if err != nil {
-		if errors.Is(err, ErrChannelCheckinCredentialExpired) || errors.Is(err, ErrChannelCheckinCredential) || errors.Is(err, ErrChannelCheckinRequiresHuman) {
-			return settleChannelCheckinResult(ctx, state, ChannelCheckinResultRequiresHuman, nil, "", false, false, false, now, lease, true)
-		}
-		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return settleChannelCheckinFailure(ctx, state, now, lease)
+		return settleChannelCheckinRenewalFailure(ctx, state, err, now, lease)
 	}
 	if status.RequiresHuman {
 		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultRequiresHuman, status.Balance, status.BalanceUnit, false, false, false, now, lease, true)
+	}
+	if status.Result == ChannelCheckinResultUnsupported {
+		// The site has no check-in endpoint: retrying the same day is useless,
+		// so a manual request ends and the daily plan moves to its next slot.
+		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultUnsupported, nil, "", false, false, false, now, lease, true)
 	}
 	if status.Disabled {
 		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultUnavailable, status.Balance, status.BalanceUnit, false, false, false, now, lease, true)
@@ -602,8 +601,14 @@ func runChannelCheckinBinding(ctx context.Context, state *model.ChannelCheckinSt
 		advance := !sameChannelCheckinDay(state.LastConfirmedAt, now, *state)
 		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultCheckedIn, final.Balance, final.BalanceUnit, advance, false, true, now, lease, true)
 	}
-	if errors.Is(submitErr, ErrChannelCheckinSiteDisabled) || errors.Is(submitErr, ErrChannelCheckinUnavailable) {
-		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultUnavailable, final.Balance, final.BalanceUnit, false, false, false, now, lease, true)
+	if errors.Is(submitErr, ErrChannelCheckinSiteDisabled) || errors.Is(submitErr, ErrChannelCheckinSiteUnsupported) || errors.Is(submitErr, ErrChannelCheckinUnavailable) {
+		// The site explicitly refused the single POST: a definitive outcome,
+		// never pending. The settlement audit records the cause.
+		result := ChannelCheckinResultUnavailable
+		if errors.Is(submitErr, ErrChannelCheckinSiteUnsupported) {
+			result = ChannelCheckinResultUnsupported
+		}
+		return settleChannelCheckinResultReason(ctx, state, result, final.Balance, final.BalanceUnit, false, false, false, now, lease, true, final.FailureReason)
 	}
 	// A claim was sent but its outcome is not confirmed (timeout, lost
 	// connection, 409, or a result not yet visible). Keep the period pending:
@@ -707,6 +712,20 @@ func settleChannelCheckinPending(ctx context.Context, state *model.ChannelChecki
 	return applyChannelCheckinSettlement(ctx, state, updates, ChannelCheckinResultPending, period, now, lease, true)
 }
 
+// settleChannelCheckinRenewalFailure classifies a renewal-stage error: only an
+// explicit human challenge is terminal, a canceled context propagates, and
+// every other credential or site failure stays on the bounded transient path.
+// A credential that requires renewal is never reported as a human challenge.
+func settleChannelCheckinRenewalFailure(ctx context.Context, state *model.ChannelCheckinState, err error, now time.Time, lease model.ChannelCheckinTaskLease) error {
+	if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultRequiresHuman, nil, "", false, false, false, now, lease, true)
+	}
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return settleChannelCheckinFailure(ctx, state, now, lease)
+}
+
 // settleChannelCheckinReview records an automatic read-only confirmation of a
 // period whose claim is already reserved or unconfirmed. It never posts.
 func settleChannelCheckinReview(ctx context.Context, state *model.ChannelCheckinState, status ChannelCheckinSiteStatus, period string, now time.Time, lease model.ChannelCheckinTaskLease) error {
@@ -732,6 +751,12 @@ func settleChannelCheckinFailure(ctx context.Context, state *model.ChannelChecki
 // 15, 45 minutes. A manual request keeps its pending action with the backoff
 // or is completed.
 func settleChannelCheckinResult(ctx context.Context, state *model.ChannelCheckinState, result string, balance *float64, unit string, confirmed bool, terminal bool, rearm bool, now time.Time, lease model.ChannelCheckinTaskLease, audit bool) error {
+	return settleChannelCheckinResultReason(ctx, state, result, balance, unit, confirmed, terminal, rearm, now, lease, audit, "")
+}
+
+// settleChannelCheckinResultReason is settleChannelCheckinResult with the safe,
+// non-provider cause recorded in the settlement audit.
+func settleChannelCheckinResultReason(ctx context.Context, state *model.ChannelCheckinState, result string, balance *float64, unit string, confirmed bool, terminal bool, rearm bool, now time.Time, lease model.ChannelCheckinTaskLease, audit bool, reason string) error {
 	updates := map[string]any{"last_checked_at": now.Unix(), "result": result}
 	if balance != nil {
 		updates["balance"] = *balance
@@ -751,13 +776,11 @@ func settleChannelCheckinResult(ctx context.Context, state *model.ChannelCheckin
 			updates["pending_next_run_at"] = int64(0)
 			updates["retry_count"] = 0
 			if result == ChannelCheckinResultCheckedIn {
-				if err := rearmChannelCheckinPlan(updates, state, now); err != nil {
-					return err
-				}
+				rearmChannelCheckinPlan(updates, state, now)
 			} else {
 				updates["review_next_run_at"] = int64(0)
 			}
-			return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
+			return applyChannelCheckinSettlementWithReason(ctx, state, updates, result, "", now, lease, audit, reason)
 		}
 		retry := state.RetryCount + 1
 		if retry > 3 {
@@ -765,60 +788,30 @@ func settleChannelCheckinResult(ctx context.Context, state *model.ChannelCheckin
 			updates["request_id"] = ""
 			updates["pending_next_run_at"] = int64(0)
 			updates["retry_count"] = 0
-			return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
+			return applyChannelCheckinSettlementWithReason(ctx, state, updates, result, "", now, lease, audit, reason)
 		}
 		updates["retry_count"] = retry
 		updates["pending_next_run_at"] = now.Add(channelCheckinRetryDelay(retry)).Unix()
-		return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
+		return applyChannelCheckinSettlementWithReason(ctx, state, updates, result, "", now, lease, audit, reason)
 	}
-	if confirmed && terminal {
-		// A confirmed check-in re-arms the next daily slot.
-		next := *state
-		next.LastConfirmedAt = now.Unix()
-		next.ReviewNextRunAt = 0
-		next.PlanVersion = state.PlanVersion + 1
-		updates["plan_version"] = next.PlanVersion
-		updates["review_next_run_at"] = int64(0)
-		updates["scheduled_day"], updates["next_run_at"] = "", 0
-		if day, at, err := NextChannelCheckinRun(next, now, rand.Float64); err == nil {
-			updates["scheduled_day"], updates["next_run_at"] = day, at
-		}
-		updates["retry_count"] = 0
-		return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
-	}
-	if !rearm && !terminal {
-		// A non-terminal outcome observed before reserving: the plan keeps its
-		// schedule; only the observed state is recorded.
-		return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
-	}
-	if !rearm {
-		updates["review_next_run_at"] = int64(0)
-		updates["retry_count"] = 0
-		return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
-	}
-	// Automatic result without a fresh confirmation: retry at 5, 15, 45
-	// minutes, recalculating the plan across the period boundary.
-	retry := state.RetryCount + 1
-	next := *state
-	next.PlanVersion = state.PlanVersion + 1
-	updates["plan_version"] = next.PlanVersion
-	updates["review_next_run_at"] = int64(0)
-	if retry <= 3 {
+	// Automatic plan. A transient failure retries after 5, 15 and 45 minutes
+	// while that stays on the same local day; every other outcome, exhausted
+	// retries included, moves to the next daily slot, so a settled plan is
+	// never left due in the past.
+	if retry := state.RetryCount + 1; rearm && result != ChannelCheckinResultCheckedIn && retry <= 3 {
 		nextAt := now.Add(channelCheckinRetryDelay(retry))
-		updates["retry_count"] = retry
-		if day, at, err := NextChannelCheckinRun(next, nextAt, rand.Float64); err == nil {
-			updates["scheduled_day"], updates["next_run_at"] = day, at
-		} else {
-			updates["scheduled_day"], updates["next_run_at"] = state.ScheduledDay, nextAt.Unix()
+		if sameChannelCheckinDay(now.Unix(), nextAt, *state) {
+			updates["plan_version"] = state.PlanVersion + 1
+			updates["review_next_run_at"] = int64(0)
+			updates["retry_count"] = retry
+			updates["scheduled_day"] = nominalChannelCheckinPeriod(state, now)
+			updates["next_run_at"] = nextAt.Unix()
+			return applyChannelCheckinSettlementWithReason(ctx, state, updates, result, "", now, lease, audit, reason)
 		}
-		return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
 	}
-	// Retries exhausted: re-arm the nominal next slot.
+	rearmChannelCheckinPlan(updates, state, now)
 	updates["retry_count"] = 0
-	if day, at, err := NextChannelCheckinRun(next, now, rand.Float64); err == nil {
-		updates["scheduled_day"], updates["next_run_at"] = day, at
-	}
-	return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
+	return applyChannelCheckinSettlementWithReason(ctx, state, updates, result, "", now, lease, audit, reason)
 }
 
 func nominalChannelCheckinPeriod(state *model.ChannelCheckinState, now time.Time) string {
@@ -842,12 +835,16 @@ func channelCheckinRetryDelay(retry int) time.Duration {
 // automatic plan) is the compare-and-set condition; a stale outcome writes
 // nothing. Automatic results never write the manual queue fields.
 func applyChannelCheckinSettlement(ctx context.Context, state *model.ChannelCheckinState, updates map[string]any, result string, period string, now time.Time, lease model.ChannelCheckinTaskLease, audit bool) error {
+	return applyChannelCheckinSettlementWithReason(ctx, state, updates, result, period, now, lease, audit, "")
+}
+
+func applyChannelCheckinSettlementWithReason(ctx context.Context, state *model.ChannelCheckinState, updates map[string]any, result string, period string, now time.Time, lease model.ChannelCheckinTaskLease, audit bool, reason string) error {
 	manual := state.PendingAction != ""
 	input := model.CheckinSettleInput{
 		ChannelID: state.ChannelID, AccountID: state.AccountID, BindingID: state.BindingID,
 		Manual: manual, RequestID: state.RequestID, PlanVersion: state.PlanVersion,
 		Action: state.PendingAction, Updates: updates, Lease: lease, Now: now.Unix(),
-		Audit: audit, AuditResult: result,
+		Audit: audit, AuditResult: result, AuditReason: reason,
 	}
 	if period != "" {
 		input.AuditAction = "checkin"
@@ -914,41 +911,27 @@ func persistChannelCheckinBalance(ctx context.Context, target ChannelCheckinTarg
 	})
 }
 
-// rearmChannelCheckinPlan computes the next daily slot for a confirmed
-// check-in, bumping plan_version so any stale automatic settlement is rejected.
-func rearmChannelCheckinPlan(updates map[string]any, state *model.ChannelCheckinState, now time.Time) error {
-	next := *state
-	next.LastConfirmedAt = now.Unix()
-	next.ReviewNextRunAt = 0
-	next.PlanVersion = state.PlanVersion + 1
-	updates["plan_version"] = next.PlanVersion
+// rearmChannelCheckinPlan moves the plan to the next daily slot after today,
+// bumping plan_version so any stale automatic settlement is rejected. The
+// persisted slot is cleared first: NextChannelCheckinRun returns a stored slot
+// unchanged. A slot already planned for a later day is kept.
+func rearmChannelCheckinPlan(updates map[string]any, state *model.ChannelCheckinState, now time.Time) {
+	updates["plan_version"] = state.PlanVersion + 1
 	updates["review_next_run_at"] = int64(0)
-	if state.ScheduledDay != "" {
-		day, at, err := NextChannelCheckinRun(next, now, rand.Float64)
-		if err == nil && day != "" && at > now.Unix() {
-			updates["scheduled_day"], updates["next_run_at"] = day, at
-			return nil
-		}
+	today := nominalChannelCheckinPeriod(state, now)
+	if state.ScheduledDay > today && state.NextRunAt > now.Unix() {
+		return
 	}
-	if state.ScheduledDay == "" && state.NextRunAt == 0 {
-		next.TimeZone = state.TimeZone
-		if next.TimeZone == "" {
-			next.TimeZone = "UTC"
-		}
-		if day, at, err := NextChannelCheckinRun(next, now, rand.Float64); err == nil {
-			updates["scheduled_day"], updates["next_run_at"] = day, at
-			return nil
-		}
-	}
-	// The persisted schedule carries no valid future slot: store a concrete day
-	// and timestamp so the next calculation reads them back.
-	location, err := time.LoadLocation(firstNonEmpty(next.TimeZone, "UTC"))
+	next := *state
+	next.TimeZone, next.DailyTime = firstNonEmpty(state.TimeZone, "UTC"), firstNonEmpty(state.DailyTime, "08:00")
+	next.ScheduledDay, next.NextRunAt, next.LastConfirmedAt = "", 0, now.Unix()
+	day, at, err := NextChannelCheckinRun(next, now, rand.Float64)
 	if err != nil {
-		location = time.UTC
+		// An unreadable stored schedule still advances by one day.
+		tomorrow := now.Add(24 * time.Hour)
+		day, at = nominalChannelCheckinPeriod(state, tomorrow), tomorrow.Unix()
 	}
-	day, at := now.In(location).AddDate(0, 0, 1).Format(time.DateOnly), now.Add(24*time.Hour).Unix()
 	updates["scheduled_day"], updates["next_run_at"] = day, at
-	return nil
 }
 
 func firstNonEmpty(values ...string) string {

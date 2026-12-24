@@ -47,6 +47,7 @@ import {
 import { encodeChannelConnectionInfo } from '@/lib/channel-connection-info'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { updateApiKeyStatus } from '../api'
 import { API_KEY_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
@@ -84,6 +85,13 @@ export function DataTableRowActions<TData>({
     isCurrentSession,
     loadingKeys,
   } = useApiKeys()
+  const currentUserId = useAuthStore((state) => state.auth.user?.id)
+  // The backend only allows deleting other users' keys; every other action is
+  // owner-scoped.
+  const isForeignRow =
+    currentUserId !== undefined &&
+    apiKey.user_id !== undefined &&
+    apiKey.user_id !== currentUserId
   const isEnabled = apiKey.status === API_KEY_STATUS.ENABLED
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
@@ -140,7 +148,7 @@ export function DataTableRowActions<TData>({
               variant='ghost'
               size='icon-sm'
               onClick={handleToggleStatus}
-              disabled={isTogglingStatus}
+              disabled={isTogglingStatus || isForeignRow}
               aria-label={toggleLabel}
               className={
                 isEnabled
@@ -165,6 +173,7 @@ export function DataTableRowActions<TData>({
                 setCurrentRow(apiKey)
                 setOpen('update')
               }}
+              disabled={isForeignRow}
               aria-label={t('Edit')}
             />
           }
@@ -181,7 +190,7 @@ export function DataTableRowActions<TData>({
               variant='ghost'
               size='icon-sm'
               onClick={handleImportConfig}
-              disabled={isRealKeyLoading}
+              disabled={isRealKeyLoading || isForeignRow}
               aria-busy={isRealKeyLoading}
               aria-label={t('Import configuration')}
             />
@@ -202,7 +211,7 @@ export function DataTableRowActions<TData>({
         modal={false}
       >
         <DropdownMenuItem
-          disabled={isRealKeyLoading}
+          disabled={isRealKeyLoading || isForeignRow}
           onClick={async () => {
             const realKey = await resolveRealKey(apiKey.id)
             if (!realKey || !isCurrentSession()) return
@@ -216,7 +225,7 @@ export function DataTableRowActions<TData>({
           </DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={isRealKeyLoading}
+          disabled={isRealKeyLoading || isForeignRow}
           onClick={async () => {
             const realKey = await resolveRealKey(apiKey.id)
             if (!realKey || !isCurrentSession()) return
@@ -235,6 +244,7 @@ export function DataTableRowActions<TData>({
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
+          disabled={isForeignRow}
           onClick={() => {
             setCurrentRow(apiKey)
             setOpen('rotate')

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -10,7 +10,7 @@ import { ROLE } from '@/lib/roles'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { deleteProxy, getMihomoSettings } from './api'
+import { deleteProxy, getMihomoSettings, getProxies, testProxy } from './api'
 import { ClashImportDialog } from './components/clash-import-dialog'
 import { EgressManagement } from './components/egress-panels'
 import { MihomoSettingsDialog } from './components/mihomo-settings-dialog'
@@ -43,6 +43,19 @@ function ProxyManagementBody() {
   const [mihomoOpen, setMihomoOpen] = useState(false)
   const [deleting, setDeleting] = useState<ProxyView | null>(null)
   const [deleteProofRequested, setDeleteProofRequested] = useState(false)
+  const [testingAll, setTestingAll] = useState(false)
+  const [testAllProgress, setTestAllProgress] = useState<{
+    done: number
+    total: number
+  } | null>(null)
+  const [testAllNotice, setTestAllNotice] = useState('')
+  const testAllController = useRef<AbortController | null>(null)
+  useEffect(
+    () => () => {
+      testAllController.current?.abort()
+    },
+    []
+  )
   const mihomo = useQuery({
     queryKey: [...session.queryKey, 'mihomo-settings'],
     queryFn: async ({ signal }) => {
@@ -85,7 +98,85 @@ function ProxyManagementBody() {
   })
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: session.queryKey })
-
+  const testAllProxies = async () => {
+    if (testingAll || !mihomoEnabled || !session.isCurrent()) return
+    const controller = new AbortController()
+    testAllController.current = controller
+    setTestingAll(true)
+    setTestAllNotice('')
+    setTestAllProgress(null)
+    const request = session.beginRequest(controller.signal)
+    try {
+      const first = await getProxies({ p: 1, page_size: 100 }, request.signal)
+      const proxies = [...first.items]
+      for (let next = 2; proxies.length < first.total; next++) {
+        const page = await getProxies(
+          { p: next, page_size: 100 },
+          request.signal
+        )
+        if (page.items.length === 0) break
+        proxies.push(...page.items)
+      }
+      if (!session.isCurrent() || controller.signal.aborted) return
+      const testable = proxies.filter(
+        (proxy) => proxy.selectable && !proxy.node_id
+      )
+      setTestAllProgress({ done: 0, total: testable.length })
+      let passed = 0
+      let failed = 0
+      let next = 0
+      let done = 0
+      const worker = async () => {
+        for (;;) {
+          if (controller.signal.aborted || !session.isCurrent()) return
+          const index = next++
+          if (index >= testable.length) return
+          const proxy = testable[index]
+          try {
+            const result = await testProxy(proxy.id, controller.signal)
+            if (result.success) passed++
+            else failed++
+          } catch {
+            if (controller.signal.aborted) return
+            failed++
+          }
+          done++
+          if (session.isCurrent() && !controller.signal.aborted) {
+            setTestAllProgress({ done, total: testable.length })
+          }
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(4, testable.length) }, () => worker())
+      )
+      if (!session.isCurrent() || controller.signal.aborted) return
+      await queryClient.invalidateQueries({
+        queryKey: [...session.queryKey, 'list'],
+      })
+      setTestAllNotice(
+        t('Test all finished: {{passed}} passed, {{failed}} failed', {
+          passed,
+          failed,
+        })
+      )
+    } catch (failure) {
+      if (session.isCurrent() && !controller.signal.aborted) {
+        setTestAllNotice(
+          getServerErrorMessage(failure, t('Failed to test proxies'))
+        )
+      }
+    } finally {
+      request.finish()
+      if (testAllController.current === controller) {
+        testAllController.current = null
+      }
+      if (session.isCurrent()) {
+        setTestingAll(false)
+        setTestAllProgress(null)
+      }
+    }
+  }
+  const mihomoEnabled = mihomo.data?.controller_url.trim() !== ''
   return (
     <>
       <SectionPageLayout fixedContent stackActionsOnMobile>
@@ -101,6 +192,13 @@ function ProxyManagementBody() {
           )}
           {tab === 'proxies' && (
             <>
+              <Button
+                variant='outline'
+                disabled={testingAll || !mihomoEnabled}
+                onClick={() => void testAllProxies()}
+              >
+                {t(testingAll ? 'Testing...' : 'Test all')}
+              </Button>
               <Button
                 variant='outline'
                 onClick={() => setProxyImportOpen(true)}
@@ -135,6 +233,24 @@ function ProxyManagementBody() {
                 <TabsTrigger value='egress'>{t('IP / Egress')}</TabsTrigger>
               </TabsList>
               <TabsContent value='proxies' className='min-h-0'>
+                {testingAll && testAllProgress && (
+                  <p
+                    role='status'
+                    aria-live='polite'
+                    className='text-muted-foreground text-sm'
+                    data-testid='test-all-progress'
+                  >
+                    {t('Testing {{done}} of {{total}}', {
+                      done: testAllProgress.done,
+                      total: testAllProgress.total,
+                    })}
+                  </p>
+                )}
+                {testAllNotice && (
+                  <p role='status' className='text-muted-foreground text-sm'>
+                    {testAllNotice}
+                  </p>
+                )}
                 <ProxyTable
                   onDetails={setSelected}
                   onEdit={setEditing}
@@ -142,7 +258,9 @@ function ProxyManagementBody() {
                     remove.reset()
                     setDeleting(proxy)
                   }}
-                  onCheckDialog={(proxy) => setChecking({ proxy, kind: 'quality' })}
+                  onCheckDialog={(proxy) =>
+                    setChecking({ proxy, kind: 'quality' })
+                  }
                 />
               </TabsContent>
               <TabsContent

@@ -70,7 +70,10 @@ function useGroupRatios(): Record<string, number | string> {
   return data ?? EMPTY_GROUP_RATIOS
 }
 
-export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
+export function useApiKeysColumns(
+  now: number,
+  showOwnerColumn = false
+): ColumnDef<ApiKey>[] {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
@@ -81,22 +84,51 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
   const justNowLabel = t('Just now')
   return useMemo<ColumnDef<ApiKey>[]>(
     () => [
+      ...(showOwnerColumn
+        ? [
+            {
+              id: 'user',
+              header: t('User'),
+              cell: ({ row }) => (
+                <span className='text-muted-foreground truncate text-xs'>
+                  {row.original.username ||
+                    (row.original.user_id !== undefined
+                      ? `#${row.original.user_id}`
+                      : '-')}
+                </span>
+              ),
+              enableSorting: false,
+              size: 160,
+              meta: { mobileHidden: true },
+            } satisfies ColumnDef<ApiKey>,
+          ]
+        : []),
       {
         id: 'select',
-        header: ({ table }) => (
-          <Checkbox
-            checked={table.getIsAllPageRowsSelected()}
-            indeterminate={table.getIsSomePageRowsSelected()}
-            onCheckedChange={(value) =>
-              table.toggleAllPageRowsSelected(!!value)
-            }
-            aria-label={t('Select all')}
-            className='translate-y-[2px]'
-          />
-        ),
+        header: ({ table }) => {
+          const selectableRows = table
+            .getRowModel()
+            .rows.filter((row) => row.getCanSelect())
+          return (
+            <Checkbox
+              checked={
+                selectableRows.length > 0 &&
+                selectableRows.every((row) => row.getIsSelected())
+              }
+              indeterminate={selectableRows.some((row) => row.getIsSelected())}
+              disabled={selectableRows.length === 0}
+              onCheckedChange={(value) =>
+                table.toggleAllPageRowsSelected(!!value)
+              }
+              aria-label={t('Select all')}
+              className='translate-y-[2px]'
+            />
+          )
+        },
         cell: ({ row }) => (
           <Checkbox
             checked={row.getIsSelected()}
+            disabled={!row.getCanSelect()}
             onCheckedChange={(value) => row.toggleSelected(!!value)}
             aria-label={t('Select row')}
             className='translate-y-[2px]'
@@ -236,6 +268,15 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         meta: { pinned: 'right' as const },
       },
     ],
-    [t, quotaUnit, now, groupRatios, shouldReduceMotion, locale, justNowLabel]
+    [
+      t,
+      quotaUnit,
+      now,
+      groupRatios,
+      shouldReduceMotion,
+      locale,
+      justNowLabel,
+      showOwnerColumn,
+    ]
   )
 }

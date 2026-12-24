@@ -311,6 +311,85 @@ test('a new account uses platform, connection and details steps before validatio
   expect(post).not.toHaveBeenCalled()
 })
 
+test('a site account is created step by step for the platform the operator picked', async () => {
+  const user = userEvent.setup()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: account } })
+  const onClose = vi.fn()
+  render(
+    wrapper(
+      <AccountsProvider>
+        <AccountsMutateDrawer onClose={onClose} />
+      </AccountsProvider>
+    )
+  )
+  await user.click(screen.getByRole('combobox', { name: 'Platform' }))
+  await user.click(await screen.findByRole('option', { name: 'New API site' }))
+  expect(screen.queryByLabelText('Site address')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+
+  expect(
+    screen.getByRole('combobox', { name: 'Connection method' })
+  ).toBeEnabled()
+  expect(
+    screen.queryByText('Leave a secret empty to keep its saved value.')
+  ).not.toBeInTheDocument()
+  await user.type(
+    screen.getByLabelText('Site address'),
+    'https://site.example.invalid'
+  )
+  await user.type(screen.getByLabelText('Password'), 'synthetic-password')
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+  expect(
+    await screen.findByText('Account credentials are required')
+  ).toBeVisible()
+  await user.type(screen.getByLabelText('Username'), 'synthetic-user')
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+
+  expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(await screen.findByText('Account name is required')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+  await user.type(screen.getByLabelText('Name', { exact: true }), 'Site user')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(onClose).toHaveBeenCalled())
+  expect(post.mock.calls[0][1]).toMatchObject({
+    name: 'Site user',
+    platform: 'newapi',
+    type: 'upstream',
+    credentials: {
+      site_url: 'https://site.example.invalid',
+      username: 'synthetic-user',
+      password: 'synthetic-password',
+      auth_mode: 'password',
+    },
+  })
+})
+
+test('the check-in panel opens the site account form at its connection step', async () => {
+  const user = userEvent.setup()
+  render(
+    wrapper(
+      <AccountsProvider>
+        <AccountsMutateDrawer
+          initialPlatform='newapi'
+          initialSiteUrl='https://site.example.invalid'
+          onClose={vi.fn()}
+        />
+      </AccountsProvider>
+    )
+  )
+  expect(screen.getByLabelText('Site address')).toHaveValue(
+    'https://site.example.invalid'
+  )
+  expect(
+    screen.getByRole('combobox', { name: 'Connection method' })
+  ).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Previous step' }))
+  expect(screen.getByRole('combobox', { name: 'Platform' })).toBeEnabled()
+})
+
 test('a new OAuth account cannot advance when only its refresh token is entered', async () => {
   const user = userEvent.setup()
   render(
@@ -1024,6 +1103,84 @@ test('editing metadata keeps raw numbers, explicit zero settings and a disabled 
     rate_multiplier: 0,
     schedulable: false,
   })
+})
+
+test('account details show a bound engine node by node name, never by listener id or port', async () => {
+  useAuthStore.getState().auth.setBundle({
+    access_token: 'synthetic-browser-access',
+    token_type: 'Bearer',
+    access_expires_at: 2100000000,
+    user: { id: 1, username: 'root', role: 100 },
+    session: {
+      sid: 'proxy-label-session',
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: 1,
+      last_active_at: 1,
+      expires_at: 2100000000,
+    },
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const path = String(url)
+    if (path === '/api/proxy/42') {
+      return {
+        data: {
+          success: true,
+          data: {
+            id: 42,
+            name: 'mihomo-node-11',
+            node_id: 11,
+            host: '127.0.0.1',
+            port: 17890,
+          },
+        },
+      }
+    }
+    if (path === '/api/proxy/subscriptions') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [{ id: 3, name: 'Synthetic subscription' }],
+            total: 1,
+          },
+        },
+      }
+    }
+    if (path === '/api/proxy/subscriptions/3/nodes') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [{ id: 11, name: 'Hong Kong 01' }],
+            total: 1,
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <AccountsDetailsDialog
+        account={{ ...account, proxy_id: 42 }}
+        onClose={vi.fn()}
+      />
+    </QueryClientProvider>
+  )
+  const dialog = screen.getByRole('dialog', { name: 'Account details' })
+  const proxyValue = await within(dialog).findByText('Proxy')
+  await waitFor(() =>
+    expect(proxyValue.nextElementSibling).toHaveTextContent('Hong Kong 01')
+  )
+  expect(dialog).not.toHaveTextContent('Engine listener')
+  expect(dialog).not.toHaveTextContent('17890')
 })
 
 test('account details expose scheduling settings and expiry without exposing credential values', () => {

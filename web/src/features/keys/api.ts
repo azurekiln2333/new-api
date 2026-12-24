@@ -37,8 +37,9 @@ import type {
 export async function getApiKeys(
   params: GetApiKeysParams = {}
 ): Promise<GetApiKeysResponse> {
-  const { p = 1, size = 10 } = params
-  const res = await api.get(`/api/token/?p=${p}&size=${size}`)
+  const { p = 1, size = 10, scope } = params
+  const scopeParam = scope === 'all' ? '&scope=all' : ''
+  const res = await api.get(`/api/token/?p=${p}&size=${size}${scopeParam}`)
   return res.data
 }
 
@@ -46,12 +47,13 @@ export async function getApiKeys(
 export async function searchApiKeys(
   params: SearchApiKeysParams
 ): Promise<GetApiKeysResponse> {
-  const { keyword = '', token = '', p, size } = params
+  const { keyword = '', token = '', p, size, scope } = params
   const queryParams = new URLSearchParams()
   if (keyword) queryParams.set('keyword', keyword)
   if (token) queryParams.set('token', token)
   if (p != null) queryParams.set('p', String(p))
   if (size != null) queryParams.set('size', String(size))
+  if (scope === 'all') queryParams.set('scope', 'all')
   const res = await api.get(`/api/token/search?${queryParams.toString()}`)
   return res.data
 }

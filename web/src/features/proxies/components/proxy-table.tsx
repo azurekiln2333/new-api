@@ -13,11 +13,11 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
 import { DataTablePage, useDataTable } from '@/components/data-table'
+import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -47,10 +47,7 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 import { getProxies, testProxy } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import { proxyAvailabilityLabel } from '../lib/proxy-availability'
-import {
-  proxyDisplayTitle,
-  proxyEndpointLabel,
-} from '../lib/proxy-display'
+import { proxyDisplayTitle, proxyEndpointLabel } from '../lib/proxy-display'
 import {
   proxyRegionLabel,
   sortProxies,
@@ -213,59 +210,62 @@ export function ProxyTable(props: {
     },
     enabled: session.isCurrent(),
   })
-  const runTest = async (proxy: ProxyView) => {
-    if (!session.isCurrent()) return
-    checkRequests.current[proxy.id]?.abort()
-    const controller = new AbortController()
-    checkRequests.current[proxy.id] = controller
-    const request = session.beginRequest(controller.signal)
-    setChecks((previous) => ({
-      ...previous,
-      [proxy.id]: { state: 'running' },
-    }))
-    let outcome: ProxyTestOutcome
-    try {
-      const result = await testProxy(proxy.id, request.signal)
-      outcome = result.success
-        ? {
-            success: true,
-            latencyMs: result.latency_ms,
-            exitIp: result.exit_ip,
-            country: result.country,
-            failure: '',
-          }
-        : {
-            success: false,
-            latencyMs: null,
-            exitIp: '',
-            country: '',
-            failure: t('Connection test failed'),
-          }
-    } catch (failure) {
+  const runTest = useCallback(
+    async (proxy: ProxyView) => {
+      if (!session.isCurrent()) return
+      checkRequests.current[proxy.id]?.abort()
+      const controller = new AbortController()
+      checkRequests.current[proxy.id] = controller
+      const request = session.beginRequest(controller.signal)
+      setChecks((previous) => ({
+        ...previous,
+        [proxy.id]: { state: 'running' },
+      }))
+      let outcome: ProxyTestOutcome
+      try {
+        const result = await testProxy(proxy.id, request.signal)
+        outcome = result.success
+          ? {
+              success: true,
+              latencyMs: result.latency_ms,
+              exitIp: result.exit_ip,
+              country: result.country,
+              failure: '',
+            }
+          : {
+              success: false,
+              latencyMs: null,
+              exitIp: '',
+              country: '',
+              failure: t('Connection test failed'),
+            }
+      } catch (failure) {
+        if (!session.isCurrent() || controller.signal.aborted) return
+        markServerErrorHandled(failure)
+        outcome = {
+          success: false,
+          latencyMs: null,
+          exitIp: '',
+          country: '',
+          failure: getServerErrorMessage(failure, t('Failed to check proxy')),
+        }
+      } finally {
+        request.finish()
+        if (checkRequests.current[proxy.id] === controller) {
+          delete checkRequests.current[proxy.id]
+        }
+      }
       if (!session.isCurrent() || controller.signal.aborted) return
-      markServerErrorHandled(failure)
-      outcome = {
-        success: false,
-        latencyMs: null,
-        exitIp: '',
-        country: '',
-        failure: getServerErrorMessage(failure, t('Failed to check proxy')),
-      }
-    } finally {
-      request.finish()
-      if (checkRequests.current[proxy.id] === controller) {
-        delete checkRequests.current[proxy.id]
-      }
-    }
-    if (!session.isCurrent() || controller.signal.aborted) return
-    setChecks((previous) => ({
-      ...previous,
-      [proxy.id]: { state: 'done', outcome, checkedAt: Date.now() },
-    }))
-    void queryClient.invalidateQueries({
-      queryKey: [...session.queryKey, 'list'],
-    })
-  }
+      setChecks((previous) => ({
+        ...previous,
+        [proxy.id]: { state: 'done', outcome, checkedAt: Date.now() },
+      }))
+      void queryClient.invalidateQueries({
+        queryKey: [...session.queryKey, 'list'],
+      })
+    },
+    [queryClient, session, t]
+  )
   const rows = sortProxies(visibleProxies(query.data?.items ?? []), sortKey)
   const columns = useMemo<ColumnDef<ProxyView, unknown>[]>(
     () => [
@@ -338,9 +338,7 @@ export function ProxyTable(props: {
           return (
             <div className='flex min-w-0 flex-col items-start gap-0.5 text-sm'>
               <div className='flex items-center gap-1.5'>
-                <Badge
-                  variant={proxy.selectable ? 'secondary' : 'outline'}
-                >
+                <Badge variant={proxy.selectable ? 'secondary' : 'outline'}>
                   {t(proxyAvailabilityLabel(proxy))}
                 </Badge>
                 {proxy.expiring_soon && (
@@ -367,9 +365,7 @@ export function ProxyTable(props: {
           const latency = proxy.last_latency_ms
           const region = proxyRegionLabel(proxy)
           const detail = [
-            latency === null
-              ? ''
-              : `${formatNumber(latency, locale)} ms`,
+            latency === null ? '' : `${formatNumber(latency, locale)} ms`,
             region,
           ]
             .filter(Boolean)
@@ -396,7 +392,9 @@ export function ProxyTable(props: {
       },
       {
         id: 'bound',
-        header: () => <span className='flex justify-end'>{t('Bound accounts')}</span>,
+        header: () => (
+          <span className='flex justify-end'>{t('Bound accounts')}</span>
+        ),
         cell: ({ row }) => (
           <div className='text-right tabular-nums'>
             {formatNumber(row.original.bound_account_count, locale)}
@@ -525,10 +523,7 @@ export function ProxyTable(props: {
               if (value) setSortKey(value as ProxySortKey)
             }}
           >
-            <SelectTrigger
-              className='h-8 w-[168px]'
-              aria-label={t('Sort by')}
-            >
+            <SelectTrigger className='h-8 w-[168px]' aria-label={t('Sort by')}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent alignItemWithTrigger={false}>

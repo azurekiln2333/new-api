@@ -4,6 +4,7 @@ import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { useProxyDisplayLabel } from '@/features/proxies/hooks/use-proxy-display-label'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
@@ -28,9 +29,10 @@ export function AccountsDetailsDialog(props: {
   if (account.status === 'active') status = t('Active')
   if (account.status === 'disabled') status = t('Disabled')
   let proxy = t('None')
+  const proxyLabel = useProxyDisplayLabel(account.proxy_id)
   if (account.proxy_pending) proxy = t('Pending')
   else if (account.proxy_id !== null) {
-    proxy = formatNumber(account.proxy_id, locale)
+    proxy = proxyLabel.label || formatNumber(account.proxy_id, locale)
   }
   const cnb = props.cnb
   const cnbStatus = cnb

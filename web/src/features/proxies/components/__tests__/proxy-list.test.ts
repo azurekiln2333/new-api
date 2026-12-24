@@ -18,10 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { expect, test } from 'vitest'
 
-import {
-  proxyDisplayTitle,
-  proxyEndpointLabel,
-} from '../../lib/proxy-display'
+import { proxyDisplayTitle, proxyEndpointLabel } from '../../lib/proxy-display'
 import {
   proxyRegionLabel,
   sortProxies,
