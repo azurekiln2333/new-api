@@ -892,7 +892,10 @@ func MaintainLogTotalCapacity(ctx context.Context, now int64, limit int) error {
 	}
 
 	sweepDeadline := time.Now().Add(logTotalCapacitySweepTimeBudget)
-	measurement, err := measureLogStorageBytesCached(ctx, true)
+	// Honour the measurement cache: live row deltas keep the estimate fresh
+	// between samples, so the whole sweep never re-measures the tables every
+	// minute. A stale cache (older than logTotalCapacityCacheTTL) refreshes here.
+	measurement, err := measureLogStorageBytesCached(ctx, false)
 	if err != nil {
 		recordLogTotalCapacityMeasurement(now, measurement, false)
 		recordLogTotalCapacityDiskBytes(ctx)

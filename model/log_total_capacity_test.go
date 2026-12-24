@@ -237,6 +237,7 @@ func TestLogTotalCapacitySweepDatabaseMatrix(t *testing.T) {
 				}
 				t.Cleanup(func() { logTotalCapacityMeasurementRunner = previous })
 				setLogTotalCapacityBytes(t, 1)
+				resetLogTotalCapacityState()
 				require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
 				assert.EqualValues(t, 5, countTotalCapacityLogs(t, db), "an unmeasurable store never deletes rows")
 				assert.Equal(t, LogTotalCapacityReasonUnmeasurable, GetLogTotalCapacityStatus().Reason)
