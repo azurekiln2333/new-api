@@ -8,46 +8,16 @@ import { z } from 'zod'
  */
 export type SiteAccountPlatform = 'sub2api' | 'newapi'
 
-/** Window event that opens the accounts page's add-account drawer. */
-export const SITE_ACCOUNT_CREATE_EVENT = 'checkin-site-account:create'
+export const SITE_ACCOUNT_PLATFORMS: readonly SiteAccountPlatform[] = [
+  'sub2api',
+  'newapi',
+]
 
-/** Window event that opens the accounts page's import dialog. */
-export const CHECKIN_IMPORT_EVENT = 'checkin-import:open'
-
-export type SiteAccountCreateDetail = {
-  platform: SiteAccountPlatform
-  siteUrl?: string
-}
-
-export function openSiteAccountCreate(detail: SiteAccountCreateDetail): void {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(
-    new CustomEvent<SiteAccountCreateDetail>(SITE_ACCOUNT_CREATE_EVENT, {
-      detail,
-    })
-  )
-}
-
-/** Window event that opens the accounts page's edit form for one account. */
-export const SITE_ACCOUNT_EDIT_EVENT = 'checkin-site-account:edit'
-
-export type SiteAccountEditDetail = {
-  platform: SiteAccountPlatform
-  siteUrl?: string
-  accountId?: number
-}
-export function openSiteAccountEdit(detail: SiteAccountEditDetail): void {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(
-    new CustomEvent<SiteAccountEditDetail>(SITE_ACCOUNT_EDIT_EVENT, {
-      detail,
-    })
-  )
-}
-
-export function openCheckinImport(): void {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(new Event(CHECKIN_IMPORT_EVENT))
+/** Whether an account platform is edited with the check-in site form. */
+export function isSiteAccountPlatform(
+  platform: string | undefined
+): platform is SiteAccountPlatform {
+  return platform === 'sub2api' || platform === 'newapi'
 }
 
 export const siteAccountTypes = ['password', 'token'] as const
@@ -105,14 +75,56 @@ export function siteAccountFields(
 export function siteAccountMissingCredential(
   platform: SiteAccountPlatform,
   type: string,
-  credentials: Record<string, string | undefined>
+  credentials: Record<string, string | undefined>,
+  options?: { editing?: boolean; saved?: Record<string, string | undefined> }
 ): string | undefined {
   if (!credentials.site_url?.trim()) return 'site_url'
+  // Editing keeps a saved secret when the field is left empty.
+  const saved = options?.editing ? (options.saved ?? {}) : {}
+  const hasSaved = (key: string) => Boolean(saved[key])
   if (type === 'token') {
-    return credentials.access_token?.trim() ? undefined : 'access_token'
+    if (!credentials.access_token?.trim()) {
+      // Sub2API can refresh with the refresh token alone.
+      if (platform === 'sub2api' && credentials.refresh_token?.trim()) {
+        return undefined
+      }
+      // Editing keeps the saved token when the field stays empty.
+      if (
+        hasSaved('access_token') ||
+        (platform === 'sub2api' && hasSaved('refresh_token'))
+      ) {
+        if (
+          platform === 'newapi' &&
+          !credentials.user_id?.trim() &&
+          !hasSaved('user_id')
+        ) {
+          return 'user_id'
+        }
+        return undefined
+      }
+      return 'access_token'
+    }
+    if (
+      platform === 'newapi' &&
+      !credentials.user_id?.trim() &&
+      !hasSaved('user_id')
+    ) {
+      return 'user_id'
+    }
+    return undefined
   }
-  if (credentials.password?.trim()) return undefined
+  const hasPassword = Boolean(credentials.password?.trim())
+  if (hasPassword) {
+    if (platform === 'newapi') return undefined
+    // Sub2API signs in with username or email; either one plus the password.
+    const identity = credentials.username?.trim() || credentials.email?.trim()
+    if (identity) return undefined
+    if (hasSaved('username') || hasSaved('email')) return undefined
+    return 'username'
+  }
+  if (hasSaved('password')) return undefined
   if (platform === 'newapi' && credentials.access_token?.trim()) {
+    if (!credentials.user_id?.trim() && !hasSaved('user_id')) return 'user_id'
     return undefined
   }
   return 'password'
@@ -121,18 +133,56 @@ export function siteAccountMissingCredential(
 /** The connection method an existing account record was saved with. */
 export function siteAccountTypeOf(account?: {
   type?: string
-  credentials_masked?: Record<string, unknown>
+  site_account?: SiteAccountView
 }): string {
-  const masked = account?.credentials_masked ?? {}
-  const mode = masked.auth_mode
+  const mode = account?.site_account?.auth_mode
   if (mode === 'password' || mode === 'token') return mode
-  if (account?.type === 'apikey' || account?.type === 'setup-token') {
-    return 'token'
-  }
+  // A password account is stored as upstream; every other type carries a token.
+  if (account?.type && account.type !== 'upstream') return 'token'
   return 'password'
 }
 
-export function siteAccountSchema(t: TFunction) {
+/**
+ * Real, non-secret check-in account fields the management API returns.
+ * Secrets never appear here; `credentials_masked` only says they are `set`.
+ */
+export type SiteAccountView = {
+  site_url?: string
+  username?: string
+  email?: string
+  user_id?: string
+  auth_mode?: string
+}
+
+/** A non-secret site account field as shown in the edit form. */
+export function siteAccountText(
+  siteAccount: SiteAccountView | undefined,
+  key: keyof SiteAccountView
+): string {
+  const value = siteAccount?.[key]
+  if (typeof value !== 'string') return ''
+  return value.trim()
+}
+
+/**
+ * Fields an edit form shows but the saved record does not carry. The server
+ * only returns a flag for secrets, so a missing non-secret value is empty.
+ */
+export function siteAccountIdentityDefaults(account?: {
+  site_account?: SiteAccountView
+}): Pick<SiteAccountForm, 'username' | 'email' | 'user_id'> {
+  return {
+    username: siteAccountText(account?.site_account, 'username'),
+    email: siteAccountText(account?.site_account, 'email'),
+    user_id: siteAccountText(account?.site_account, 'user_id'),
+  }
+}
+
+export function siteAccountSchema(
+  t: TFunction,
+  options?: { editing?: boolean; saved?: Record<string, string | undefined> }
+) {
+  const editing = Boolean(options?.editing)
   return z
     .object({
       name: z.string().trim().min(1, t('Account name is required')).max(100),
@@ -150,11 +200,20 @@ export function siteAccountSchema(t: TFunction) {
       totp: z.string(),
     })
     .superRefine((value, ctx) => {
-      const missing = siteAccountMissingCredential(value.platform, value.type, {
-        site_url: value.site_url,
-        password: value.password,
-        access_token: value.access_token,
-      })
+      const missing = siteAccountMissingCredential(
+        value.platform,
+        value.type,
+        {
+          site_url: value.site_url,
+          username: value.username,
+          email: value.email,
+          user_id: value.user_id,
+          password: value.password,
+          access_token: value.access_token,
+          refresh_token: value.refresh_token,
+        },
+        editing ? { editing: true, saved: options?.saved } : undefined
+      )
       if (missing) {
         ctx.addIssue({
           code: 'custom',
@@ -175,7 +234,7 @@ export function siteAccountDefaults(
     platform?: string
     type?: string
     status?: string
-    credentials_masked?: Record<string, unknown>
+    site_account?: SiteAccountView
   },
   siteUrl = ''
 ): SiteAccountForm {
@@ -183,16 +242,17 @@ export function siteAccountDefaults(
   if (account?.platform === 'newapi' || account?.platform === 'sub2api') {
     resolvedPlatform = account.platform
   }
+  const savedSite = account
+    ? siteAccountText(account.site_account, 'site_url')
+    : ''
   return {
     name: account?.name ?? '',
     notes: account?.notes ?? '',
     platform: resolvedPlatform,
     type: siteAccountTypeOf(account) as SiteAccountForm['type'],
     status: (account?.status as SiteAccountForm['status']) ?? 'active',
-    site_url: siteUrl,
-    username: '',
-    email: '',
-    user_id: '',
+    site_url: savedSite || siteUrl,
+    ...siteAccountIdentityDefaults(account),
     password: '',
     access_token: '',
     refresh_token: '',
@@ -200,7 +260,29 @@ export function siteAccountDefaults(
   }
 }
 
-export function siteAccountPayload(values: SiteAccountForm) {
+/**
+ * Saved secrets marked `set` in the management view. An edit form cannot
+ * re-enter them, so leaving the input empty keeps the stored value.
+ */
+export function siteAccountSavedSecrets(account?: {
+  type?: string
+  credentials_masked?: Record<string, unknown>
+}): Record<string, string | undefined> {
+  const masked = account?.credentials_masked ?? {}
+  const saved: Record<string, string | undefined> = {}
+  for (const key of ['password', 'access_token', 'refresh_token', 'totp']) {
+    if (masked[key] === 'set') saved[key] = 'set'
+  }
+  return saved
+}
+
+export function siteAccountPayload(
+  values: SiteAccountForm,
+  options?: {
+    editing?: boolean
+    account?: { type?: string; site_account?: SiteAccountView }
+  }
+) {
   const credentials: Record<string, string> = {}
   for (const key of siteAccountFields(values.platform, values.type)) {
     const value = values[key as keyof SiteAccountForm]
@@ -209,19 +291,14 @@ export function siteAccountPayload(values: SiteAccountForm) {
   // The server validates site_url, auth_mode and the mode's credentials and
   // never stores a login password in token mode; the account type names the
   // auth mode it accepts (upstream for password, apikey for token).
-  let type = 'apikey'
-  if (values.type === 'token') {
-    type = 'apikey'
-  } else if (
-    values.platform === 'newapi' &&
-    !credentials.password &&
-    credentials.access_token
-  ) {
-    type = 'apikey'
-  } else {
-    type = 'upstream'
-  }
-  credentials.auth_mode = type === 'apikey' ? 'token' : 'password'
+  // A New API account may be created from the password form with a token only.
+  const savedPassword =
+    options?.editing && siteAccountTypeOf(options.account) === 'password'
+  const usesPassword =
+    values.type === 'password' &&
+    (Boolean(values.password) || !values.access_token || savedPassword)
+  const type = usesPassword ? 'upstream' : 'apikey'
+  credentials.auth_mode = usesPassword ? 'password' : 'token'
   return {
     name: values.name,
     notes: values.notes,
@@ -238,25 +315,4 @@ export const CHECKIN_SCHEDULE_DEFAULTS = {
   timeZone: 'UTC',
   jitterMinutes: 0,
   paused: false,
-}
-
-/** IANA zone names the browser accepts, with a runtime fallback to UTC. */
-export function checkinTimeZones(current?: string): string[] {
-  const zones: string[] = ['UTC']
-  const supported =
-    typeof Intl.supportedValuesOf === 'function'
-      ? Intl.supportedValuesOf('timeZone')
-      : []
-  for (const zone of supported) {
-    if (!zones.includes(zone)) zones.push(zone)
-  }
-  for (const fallback of [
-    current,
-    typeof Intl.DateTimeFormat().resolvedOptions === 'function'
-      ? Intl.DateTimeFormat().resolvedOptions().timeZone
-      : undefined,
-  ]) {
-    if (fallback && !zones.includes(fallback)) zones.push(fallback)
-  }
-  return zones
 }

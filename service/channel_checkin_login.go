@@ -141,9 +141,8 @@ func (adapter *channelCheckinSiteAdapter) loginWithCode(ctx context.Context, cha
 		return model.ChannelCheckinState{}, ChannelCheckinHumanReasonCredentialsInvalid, ErrChannelCheckinLoginCredentials
 	}
 	defer session.wipe()
-	// The supplied code answers the site's second-factor challenge. A stored
-	// TOTP secret, when present, still answers first; the supplied code is the
-	// human's answer when the site asks and no secret answered it.
+	// The supplied code answers the site's second-factor challenge, ahead of
+	// any stored TOTP secret.
 	session.SuppliedCode = code
 	loggedIn, err := adapter.loginSession(ctx, target, session)
 	if err != nil {

@@ -22,6 +22,7 @@ const (
 	ChannelCheckinResultPending       = "pending"
 	ChannelCheckinResultUnavailable   = "unavailable"
 	ChannelCheckinResultRequiresHuman = "requires_human"
+	ChannelCheckinResultUnsupported   = "unsupported"
 )
 
 // CheckinDisabledError marks a site that explicitly turned check-in off. It is a
@@ -50,11 +51,13 @@ type ChannelCheckinSiteStatus struct {
 	RequiresHuman bool
 	// HumanReason names why the site needs a human: code_required,
 	// site_challenge or credentials_invalid. Empty when RequiresHuman is false.
-	HumanReason string
-	Result      string
-	Balance     *float64
-	BalanceUnit string
-	NextRunAt   int64
+	HumanReason    string
+	Result         string
+	Balance        *float64
+	BalanceUnit    string
+	NextRunAt      int64
+	CheckinVariant string
+	FailureReason  string
 }
 
 // ChannelCheckinExecutor is the provider adapter contract used by the runner.

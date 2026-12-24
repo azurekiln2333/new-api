@@ -47,6 +47,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import { saveAccount } from '../api'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
+import { useSiteAccountForm } from '../hooks/use-site-account-form'
 import {
   accountFormDefaults,
   accountFormMissingRequiredCredential,
@@ -54,13 +55,15 @@ import {
   accountFormSchema,
   type AccountForm,
 } from '../lib/account-form'
-import type { SiteAccountPlatform } from '../lib/site-account'
+import {
+  isSiteAccountPlatform,
+  type SiteAccountPlatform,
+} from '../lib/site-account'
 import type { Account } from '../types'
 import { CREATABLE_PLATFORMS } from './account-platform'
 import {
   SiteAccountFormFields,
   SiteAccountFormFooter,
-  useSiteAccountForm,
 } from './site-account-form'
 
 // Random tokens are drawn from the platform Web Crypto source so a generated
@@ -87,19 +90,11 @@ export function AccountsMutateDrawer(props: {
   const scope = useAccountRequestScope()
   const [step, setStep] = useState(props.account ? 2 : 0)
   const [advanced, setAdvanced] = useState(false)
-  let initialSiteAccount: SiteAccountPlatform | null =
-    props.initialPlatform ?? null
-  if (props.account) {
-    initialSiteAccount = null
-    if (
-      props.account.platform === 'sub2api' ||
-      props.account.platform === 'newapi'
-    ) {
-      initialSiteAccount = props.account.platform
-    }
-  }
+  const seedSiteAccount = props.account?.platform
   const [siteAccount, setSiteAccount] = useState<SiteAccountPlatform | null>(
-    initialSiteAccount
+    isSiteAccountPlatform(seedSiteAccount)
+      ? seedSiteAccount
+      : (props.initialPlatform ?? null)
   )
   const siteProps = {
     platform: props.initialPlatform ?? 'sub2api',
@@ -246,8 +241,11 @@ export function AccountsMutateDrawer(props: {
     form.setValue('clear_credentials', [])
     form.clearErrors('credentials')
   }
-  const siteEditing = Boolean(props.account && siteAccount)
+  const siteEditing = siteAccount !== null
   const siteActive = siteAccount !== null
+  // The site account form carries its own three steps; the drawer header
+  // follows it while the site form is the one on screen.
+  const shownStep = siteActive ? siteForm.step : step
   async function nextStep(): Promise<void> {
     if (step === 0) {
       if (await form.trigger('platform')) setStep(1)
@@ -296,9 +294,9 @@ export function AccountsMutateDrawer(props: {
               {shownSteps.map((label, index) => (
                 <li
                   key={label}
-                  aria-current={step === index ? 'step' : undefined}
+                  aria-current={shownStep === index ? 'step' : undefined}
                   className={
-                    step === index
+                    shownStep === index
                       ? 'text-primary font-semibold'
                       : 'text-muted-foreground'
                   }

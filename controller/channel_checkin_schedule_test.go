@@ -3,11 +3,11 @@ package controller
 import (
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,7 +81,7 @@ func TestChannelCheckinScheduleAndLoginHandlers(t *testing.T) {
 	// The summary returns the saved schedule and the current human reason.
 	c, recorder := channelRequestContext(t, http.MethodGet, "/api/channel/"+itoa(channel.Id)+"/checkin", "", rootID, common.RoleRootUser, nil, false)
 	c.Params = gin.Params{{Key: "id", Value: itoa(channel.Id)}}
-	stored.HumanReason = model.ChannelCheckinHumanReasonCodeRequired
+	stored.Result, stored.HumanReason = service.ChannelCheckinResultRequiresHuman, service.ChannelCheckinHumanReasonCodeRequired
 	require.NoError(t, model.DB.Save(&stored).Error)
 	GetChannelCheckin(c)
 	require.Equal(t, http.StatusOK, recorder.Code)
@@ -97,5 +97,4 @@ func TestChannelCheckinScheduleAndLoginHandlers(t *testing.T) {
 	assert.Equal(t, "08:30", summary.Data.DailyTime)
 	assert.True(t, summary.Data.Paused)
 	assert.Equal(t, "code_required", summary.Data.HumanReason)
-	_ = time.Now()
 }

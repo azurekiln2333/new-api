@@ -2184,32 +2184,20 @@ describe('ChannelDetailsDrawer', () => {
         account_id: 41,
       })
     )
-    const opened: unknown[] = []
-    const listener = (event: Event) => {
-      opened.push((event as CustomEvent).detail)
-    }
-    window.addEventListener('checkin-site-account:edit', listener)
-    try {
-      renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
-      panel = await screen.findByRole('region', { name: 'Channel check-in' })
-      expect(
-        await within(panel).findByText(
-          'The saved site account credentials are no longer valid. Update the credentials and try again.'
-        )
-      ).toBeVisible()
-      await userEvent
-        .setup()
-        .click(within(panel).getByRole('button', { name: 'Edit site account' }))
-      expect(opened).toEqual([
-        { platform: 'newapi', siteUrl: '', accountId: 41 },
-      ])
-    } finally {
-      window.removeEventListener('checkin-site-account:edit', listener)
-    }
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    panel = await screen.findByRole('region', { name: 'Channel check-in' })
+    expect(
+      await within(panel).findByText(
+        'The saved site account credentials are no longer valid. Update the credentials and try again.'
+      )
+    ).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Edit site account' })
+    ).toBeEnabled()
   })
 
   it('opens the site account edit drawer from the channel panel without the accounts page mounted', async () => {
-    mockDetailApi(
+    const get = mockDetailApi(
       usageWithModels,
       () => channel,
       checkinSummary({
@@ -2224,22 +2212,24 @@ describe('ChannelDetailsDrawer', () => {
       platform: 'newapi',
       type: 'upstream',
       status: 'active',
-      credentials_masked: {
+      credentials_masked: { password: 'set' },
+      site_account: {
         site_url: 'https://site.example.invalid',
         username: 'bound-user',
-        password: 'set',
+        auth_mode: 'password',
       },
     }
     let resolveAccount!: (value: unknown) => void
     const pending = new Promise((resolve) => {
       resolveAccount = resolve
     })
-    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const detailGet = get.getMockImplementation()
+    get.mockImplementation(async (url, config) => {
       if (url === '/api/account/41') {
         await pending
         return { data: { success: true, data: siteAccount } }
       }
-      throw new Error(`unexpected get: ${url}`)
+      return detailGet?.(url, config)
     })
     renderDrawer({
       channel: {
@@ -2253,7 +2243,7 @@ describe('ChannelDetailsDrawer', () => {
     })
     const user = userEvent.setup()
     await user.click(
-      within(panel).getByRole('button', { name: 'Edit site account' })
+      await within(panel).findByRole('button', { name: 'Edit site account' })
     )
     // The account is loaded before the drawer opens: a loading state is shown
     // while the request is in flight, then the edit form once it resolves.
@@ -2265,11 +2255,13 @@ describe('ChannelDetailsDrawer', () => {
     expect(await within(drawer).findByLabelText('Site address')).toHaveValue(
       'https://site.example.invalid'
     )
-    expect(get).toHaveBeenCalledWith('/api/account/41')
+    expect(
+      get.mock.calls.filter(([url]) => url === '/api/account/41')
+    ).toHaveLength(1)
   })
 
   it('shows the server reason when the bound site account cannot be loaded for editing', async () => {
-    mockDetailApi(
+    const get = mockDetailApi(
       usageWithModels,
       () => channel,
       checkinSummary({
@@ -2278,13 +2270,14 @@ describe('ChannelDetailsDrawer', () => {
         account_id: 41,
       })
     )
-    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const detailGet = get.getMockImplementation()
+    get.mockImplementation(async (url, config) => {
       if (url === '/api/account/41') {
         throw Object.assign(new Error('account not found'), {
           response: { status: 404 },
         })
       }
-      throw new Error(`unexpected get: ${url}`)
+      return detailGet?.(url, config)
     })
     renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
     const panel = await screen.findByRole('region', {
@@ -2292,11 +2285,9 @@ describe('ChannelDetailsDrawer', () => {
     })
     const user = userEvent.setup()
     await user.click(
-      within(panel).getByRole('button', { name: 'Edit site account' })
+      await within(panel).findByRole('button', { name: 'Edit site account' })
     )
-    expect(
-      await screen.findByText('account not found')
-    ).toBeVisible()
+    expect(await screen.findByText('account not found')).toBeVisible()
     expect(
       screen.queryByRole('dialog', { name: 'Edit account' })
     ).not.toBeInTheDocument()
@@ -2346,6 +2337,11 @@ describe('ChannelDetailsDrawer', () => {
         pending: '',
       },
       { result: 'unavailable', label: 'Check-in unavailable', pending: '' },
+      {
+        result: 'unsupported',
+        label: 'Site does not support check-in',
+        pending: '',
+      },
     ] as const
     for (const item of cases) {
       mockDetailApi(

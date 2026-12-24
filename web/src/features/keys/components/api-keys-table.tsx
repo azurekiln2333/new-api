@@ -39,8 +39,16 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { hasPermission } from '@/lib/admin-permissions'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -76,6 +84,21 @@ function isDisabledApiKeyRow(apiKey: ApiKey) {
   return apiKey.status !== API_KEY_STATUS.ENABLED
 }
 
+// Rows that belong to another user in the all-user view: the backend rejects
+// edits, status changes, key reveals, rotations and imports for them.
+function isForeignApiKeyRow(apiKey: ApiKey, userId: number | undefined) {
+  return (
+    userId !== undefined &&
+    apiKey.user_id !== undefined &&
+    apiKey.user_id !== userId
+  )
+}
+
+const OWNER_FILTER_OPTIONS = [
+  { label: 'My keys', value: 'own' },
+  { label: 'All users', value: 'all' },
+] as const
+
 function ApiKeysMobileSkeleton() {
   return (
     <div className='min-w-0 space-y-3'>
@@ -109,6 +132,7 @@ function ApiKeysMobileList({
   now: number
 }) {
   const { t } = useTranslation()
+  const currentUserId = useAuthStore((state) => state.auth.user?.id)
   const rows = table.getRowModel().rows
 
   if (isLoading) return <ApiKeysMobileSkeleton />
@@ -137,6 +161,7 @@ function ApiKeysMobileList({
     <div className='min-w-0 space-y-3'>
       {rows.map((row) => {
         const apiKey = row.original
+        const isForeignRow = isForeignApiKeyRow(apiKey, currentUserId)
         const statusConfig = API_KEY_STATUSES[apiKey.status]
         const groupCell = row
           .getAllCells()
@@ -158,6 +183,11 @@ function ApiKeysMobileList({
                 <div className='text-sm leading-5 font-semibold break-words'>
                   {apiKey.name}
                 </div>
+                {isForeignRow && apiKey.username && (
+                  <div className='text-muted-foreground truncate text-xs'>
+                    {apiKey.username}
+                  </div>
+                )}
               </div>
               {statusConfig && (
                 <StatusBadge
@@ -220,9 +250,14 @@ export function ApiKeysTable() {
   const { t } = useTranslation()
   const { refreshTrigger } = useApiKeys()
   const userId = useAuthStore((state) => state.auth.user?.id)
+  const user = useAuthStore((state) => state.auth.user)
   const sessionId = useAuthStore((state) => state.auth.session?.sid)
+  const canViewAllKeys = hasPermission(user, 'api_token', 'read')
+  const search = route.useSearch()
+  const navigate = route.useNavigate()
+  const showAllUsers = canViewAllKeys && search.owner === 'all'
   const [now, setNow] = useState(() => Date.now())
-  const columns = useApiKeysColumns(now)
+  const columns = useApiKeysColumns(now, showAllUsers)
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {
@@ -241,8 +276,8 @@ export function ApiKeysTable() {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search,
+    navigate,
     pagination: { defaultPage: 1, defaultPageSize: 20 },
     globalFilter: { enabled: true, key: 'filter' },
     columnFilters: [
@@ -263,6 +298,7 @@ export function ApiKeysTable() {
   const shouldSearch = Boolean(globalFilter?.trim() || tokenFilter.trim())
   const identityKey = `${userId ?? 'anonymous'}:${sessionId ?? ''}`
 
+  const scope = showAllUsers ? 'all' : undefined
   // Fetch data with React Query
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   const { data, isLoading, isFetching } = useQuery({
@@ -275,6 +311,7 @@ export function ApiKeysTable() {
       refreshTrigger,
       userId,
       sessionId,
+      scope,
     ],
     queryFn: async () => {
       const result = shouldSearch
@@ -283,10 +320,12 @@ export function ApiKeysTable() {
             token: tokenFilter,
             p: pagination.pageIndex + 1,
             size: pagination.pageSize,
+            scope,
           })
         : await getApiKeys({
             p: pagination.pageIndex + 1,
             size: pagination.pageSize,
+            scope,
           })
 
       if (!result.success) {
@@ -315,7 +354,10 @@ export function ApiKeysTable() {
   const { table } = useDataTable({
     data: apiKeys,
     columns,
-    enableRowSelection: true,
+    enableRowSelection: (row) =>
+      showAllUsers
+        ? !isForeignApiKeyRow(row.original, userId)
+        : row.original.user_id === undefined || row.original.user_id === userId,
     columnFilters,
     columnVisibilityStorageKey: API_KEYS_COLUMN_VISIBILITY_STORAGE_KEY,
     globalFilter,
@@ -327,6 +369,74 @@ export function ApiKeysTable() {
     manualPagination: true,
     totalCount: data?.total || 0,
     ensurePageInRange,
+  })
+
+  useEffect(() => {
+    // Changing the owner scope invalidates any rows selected in the other view.
+    table.resetRowSelection()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAllUsers])
+
+  const setOwnerScope = (nextAll: boolean) => {
+    table.resetRowSelection()
+    navigate({
+      search: (prev) => ({
+        ...(prev as Record<string, unknown>),
+        page: undefined,
+        owner: nextAll ? 'all' : undefined,
+      }),
+    })
+  }
+
+  const ownerScopeSelect = canViewAllKeys ? (
+    <Select
+      value={showAllUsers ? 'all' : 'own'}
+      onValueChange={(value) => {
+        const nextAll = value === 'all'
+        if (nextAll === showAllUsers) return
+        setOwnerScope(nextAll)
+      }}
+    >
+      <SelectTrigger
+        size='sm'
+        aria-label={t('Owner')}
+        className='w-full sm:w-40'
+      >
+        <SelectValue>
+          {(value: string) =>
+            t(
+              OWNER_FILTER_OPTIONS.find((option) => option.value === value)
+                ?.label ?? 'My keys'
+            )
+          }
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {OWNER_FILTER_OPTIONS.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {t(option.label)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  ) : undefined
+
+  useEffect(() => {
+    // Selecting-all must never include another user's rows.
+    const selected = table.getState().rowSelection
+    const foreignIds = table
+      .getRowModel()
+      .rows.filter((row) => !row.getCanSelect() && selected[row.id])
+      .map((row) => row.id)
+    if (foreignIds.length > 0) {
+      table.setRowSelection((previous) => {
+        const next = { ...previous }
+        foreignIds.forEach((id) => {
+          delete next[id]
+        })
+        return next
+      })
+    }
   })
 
   const columnVisibility = table.getState().columnVisibility
@@ -362,13 +472,16 @@ export function ApiKeysTable() {
         searchPlaceholder: t('Filter by name...'),
         searchDebounceMs: 500,
         additionalSearch: (
-          <Input
-            placeholder={t('Filter by API key...')}
-            aria-label={t('Filter by API key...')}
-            value={tokenFilterInput}
-            onChange={(e) => setTokenFilterInput(e.target.value)}
-            className='w-full sm:w-50 lg:w-60'
-          />
+          <>
+            <Input
+              placeholder={t('Filter by API key...')}
+              aria-label={t('Filter by API key...')}
+              value={tokenFilterInput}
+              onChange={(e) => setTokenFilterInput(e.target.value)}
+              className='w-full sm:w-50 lg:w-60'
+            />
+            {ownerScopeSelect}
+          </>
         ),
         filters: [
           {
@@ -378,6 +491,10 @@ export function ApiKeysTable() {
             singleSelect: true,
           },
         ],
+        hasAdditionalFilters: canViewAllKeys && showAllUsers,
+        onReset: () => {
+          if (showAllUsers) setOwnerScope(false)
+        },
       }}
       mobile={
         <ApiKeysMobileList table={table} isLoading={isLoading} now={now} />

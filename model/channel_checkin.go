@@ -92,6 +92,24 @@ func CanonicalChannelCheckinSiteURL(raw string) string {
 	return strings.TrimRight(parsed.String(), "/")
 }
 
+// ChannelCheckinSiteRoot is the site root behind a channel or account URL: the
+// canonical URL without a trailing API prefix. Site accounts are matched to
+// channels, and check-in endpoints are resolved, against this root.
+func ChannelCheckinSiteRoot(raw string) string {
+	canonical := CanonicalChannelCheckinSiteURL(raw)
+	parsed, err := url.Parse(canonical)
+	if err != nil || parsed.Host == "" {
+		return canonical
+	}
+	for _, suffix := range []string{"/api/v1", "/api", "/v1"} {
+		if strings.HasSuffix(strings.ToLower(parsed.Path), suffix) {
+			parsed.Path = parsed.Path[:len(parsed.Path)-len(suffix)]
+			return strings.TrimRight(parsed.String(), "/")
+		}
+	}
+	return canonical
+}
+
 // An intent outlives deletion or rebinding of the channel that initiated it.
 // Hash the canonical URL so path case remains significant on every dialect.
 type ChannelCheckinAttempt struct {
@@ -382,6 +400,44 @@ func SaveChannelCheckinBinding(tx *gorm.DB, channelID, accountID int, siteType, 
 	return next, true, nil
 }
 
+// ConfirmChannelCheckinRowTx locks and re-reads one channel row inside the
+// caller's transaction and reports whether its site type and canonical base
+// URL still match. The caller then validates the unique account and saves the
+// binding on the same transaction.
+func ConfirmChannelCheckinRowTx(tx *gorm.DB, channelID int, siteType, siteURL string) (bool, error) {
+	var channel Channel
+	if err := lockForUpdate(tx).Select("id", "site_type", "base_url").Where("id = ?", channelID).Take(&channel).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	current := channelCheckinChannelOf(&channel)
+	return current.SiteType == siteType && current.SiteURL == siteURL, nil
+}
+
+// SetActiveChannelCheckinSiteTypeTx sets the site type of a channel that has
+// none yet inside the caller's transaction, without touching any other channel
+// column. The channel form stores "none" for a channel whose site type was
+// never picked, so "none" counts as unset. The conditional update only matches
+// a channel whose site_type is still unset; when another writer already changed it the update touches no
+// row and ErrChannelCheckinBindingInvalid reports the conflict so the caller
+// skips the binding instead of overriding the current site type.
+func SetActiveChannelCheckinSiteTypeTx(tx *gorm.DB, channelID int, siteType string) error {
+	if siteType != "newapi" && siteType != "sub2api" {
+		return ErrChannelCheckinBindingInvalid
+	}
+	res := tx.Model(&Channel{}).Where("id = ? AND (site_type IS NULL OR site_type = '' OR site_type = ?)", channelID, "none").
+		UpdateColumn("site_type", siteType)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return ErrChannelCheckinBindingInvalid
+	}
+	return nil
+}
+
 // confirmChannelCheckinBindingTx re-reads the channel projection and the live
 // account with plain reads inside the caller's transaction.
 func confirmChannelCheckinBindingTx(tx *gorm.DB, channelID, accountID int, siteType, siteURL string) error {
@@ -662,6 +718,7 @@ type CheckinSettleInput struct {
 	Action      string
 	AuditAction string
 	AuditResult string
+	AuditReason string
 	Audit       bool
 	Updates     map[string]any
 	Lease       ChannelCheckinTaskLease
@@ -726,6 +783,9 @@ func SettleChannelCheckinTx(tx *gorm.DB, input CheckinSettleInput) (CheckinSettl
 		params := map[string]any{
 			"channel_id": input.ChannelID, "account_id": input.AccountID, "action": action, "result": input.AuditResult,
 			"request_id": input.RequestID, "plan_version": input.PlanVersion, "at": input.Now,
+		}
+		if input.AuditReason != "" {
+			params["reason"] = input.AuditReason
 		}
 		if err := RecordChannelCheckinAuditTx(tx, CheckinAuditMeta{}, "channel.checkin.settled", input.RequestID, true, "Channel check-in settled", params, input.Now); err != nil {
 			return outcome, err

@@ -289,8 +289,7 @@ export async function getChannelCheckinAccounts(
     name: string
     platform: string
     status: string
-    site_url?: string
-    credentials_masked?: Record<string, unknown>
+    site_account?: { site_url?: string }
   }[]
   total: number
 }> {
@@ -302,8 +301,7 @@ export async function getChannelCheckinAccounts(
         name: string
         platform: string
         status: string
-        site_url?: string
-        credentials_masked?: Record<string, unknown>
+        site_account?: { site_url?: string }
       }[]
       total: number
     }
@@ -331,7 +329,7 @@ export async function getChannelCheckinAccounts(
 export async function requestChannelCheckin(
   channelId: number,
   action: 'status' | 'submit',
-  options: { signal?: AbortSignal; accountId?: number; proof?: string } = {}
+  options: { signal?: AbortSignal; accountId?: number } = {}
 ): Promise<ChannelCheckinRequestResponse> {
   const path = action === 'status' ? 'status' : ''
   const query =
@@ -348,9 +346,6 @@ export async function requestChannelCheckin(
       signal: options.signal,
       timeout: 30_000,
       singleUseAuthorization: true,
-      ...(options.proof
-        ? { headers: { 'X-Security-Proof': options.proof } }
-        : {}),
     })
   )
   const data = requireServerSuccess(response.data)

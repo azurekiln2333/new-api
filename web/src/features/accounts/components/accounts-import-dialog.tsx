@@ -77,6 +77,30 @@ export function AccountsImportCredentialResult(props: {
   result: CredentialImportResult
 }) {
   const { t } = useTranslation()
+  const errorRows = useMemo(() => {
+    const occurrences = new Map<string, number>()
+    return (props.result.errors ?? []).map((error, position) => {
+      const message = getCredentialImportItemMessage(
+        error.message,
+        t,
+        'Invalid credential file'
+      )
+      const signature = JSON.stringify([
+        error.index,
+        error.kind,
+        error.account,
+        message,
+      ])
+      const occurrence = occurrences.get(signature) ?? 0
+      occurrences.set(signature, occurrence + 1)
+      return {
+        key: `${signature}-${occurrence}`,
+        account: error.account,
+        message,
+        order: typeof error.index === 'number' ? error.index + 1 : position + 1,
+      }
+    })
+  }, [props.result.errors, t])
   return (
     <div role='status' className='space-y-3 break-words'>
       <p>
@@ -89,6 +113,19 @@ export function AccountsImportCredentialResult(props: {
         <p className='text-muted-foreground text-sm'>
           {t('Updated {{updated}} existing', {
             updated: props.result.updated,
+          })}
+        </p>
+      ) : null}
+      {typeof props.result.bound === 'number' && props.result.bound > 0 ? (
+        <p className='text-muted-foreground text-sm'>
+          {t('Auto-bound {{bound}} channels', { bound: props.result.bound })}
+        </p>
+      ) : null}
+      {typeof props.result.ambiguous === 'number' &&
+      props.result.ambiguous > 0 ? (
+        <p className='text-muted-foreground text-sm'>
+          {t('{{ambiguous}} channels need manual selection', {
+            ambiguous: props.result.ambiguous,
           })}
         </p>
       ) : null}
@@ -106,13 +143,20 @@ export function AccountsImportCredentialResult(props: {
             ))}
         </ul>
       ) : null}
-      {props.result.errors?.length ? (
+      {errorRows.length ? (
         <ul className='text-destructive list-inside list-disc text-sm'>
-          {props.result.errors.map((error) => (
-            <li key={`${error.index}-${error.account ?? ''}-${error.message}`}>
+          {errorRows.map((error) => (
+            <li key={error.key} className='wrap-anywhere'>
               {error.account
-                ? `${error.account}: ${error.message}`
-                : error.message}
+                ? t('Account {{index}} ({{account}}): {{message}}', {
+                    index: error.order,
+                    account: error.account,
+                    message: error.message,
+                  })
+                : t('Account {{index}}: {{message}}', {
+                    index: error.order,
+                    message: error.message,
+                  })}
             </li>
           ))}
         </ul>
@@ -369,7 +413,11 @@ export function AccountsImportDialog(props: { onClose: () => void }) {
               )}
               aria-invalid={Boolean(selectionError)}
               type='file'
-              multiple={isCheckin ? false : Boolean(selectedOption && selectedOption.maxFiles > 1)}
+              multiple={
+                isCheckin
+                  ? false
+                  : Boolean(selectedOption && selectedOption.maxFiles > 1)
+              }
               accept={
                 source === SUB2API_DATA_SOURCE
                   ? '.json,application/json'
@@ -381,9 +429,7 @@ export function AccountsImportDialog(props: { onClose: () => void }) {
                 setError('')
               }}
             />
-            <p className='text-muted-foreground text-sm'>
-              {importHint}
-            </p>
+            <p className='text-muted-foreground text-sm'>{importHint}</p>
             {files.length > 0 ? (
               <p className='text-muted-foreground text-sm'>
                 {t('{{count}} files selected', { count: files.length })}

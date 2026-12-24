@@ -42,12 +42,11 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { AccountsMutateDrawer } from '@/features/accounts/components/accounts-mutate-drawer'
 import { getAccount } from '@/features/accounts/api'
+import { AccountsImportDialog } from '@/features/accounts/components/accounts-import-dialog'
+import { AccountsMutateDrawer } from '@/features/accounts/components/accounts-mutate-drawer'
 import {
   CHECKIN_SCHEDULE_DEFAULTS,
-  openCheckinImport,
-  openSiteAccountCreate,
   type SiteAccountPlatform,
 } from '@/features/accounts/lib/site-account'
 import { accountsMatchingSite } from '@/features/accounts/lib/site-url'
@@ -88,8 +87,7 @@ type CheckinAction = 'status' | 'submit'
 export type BindableAccount = {
   id: number
   name: string
-  site_url?: string
-  credentials_masked?: Record<string, unknown>
+  site_account?: { site_url?: string }
 }
 
 export const ACCOUNT_PAGE_SIZE = 100
@@ -239,8 +237,7 @@ function ChannelCheckinAccountList(props: {
         rows.push({
           id: account.id,
           name: account.name,
-          site_url: account.site_url,
-          credentials_masked: account.credentials_masked,
+          site_account: account.site_account,
         })
       }
       return { rows, total: response.total }
@@ -251,7 +248,13 @@ function ChannelCheckinAccountList(props: {
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
-  if (accountsQuery.isSuccess && props.onListed) {
+  // A search or a partial page cannot prove that a site match is unique.
+  if (
+    accountsQuery.isSuccess &&
+    props.onListed &&
+    !keyword &&
+    accountsQuery.data.total <= ACCOUNT_PAGE_SIZE
+  ) {
     props.onListed(accountsQuery.data.rows)
   }
   if (accountsQuery.isPending) {
@@ -403,6 +406,9 @@ function CheckinSummary(props: { summary: ChannelCheckinSummary }) {
     variant = 'warning'
   } else if (result === 'unavailable') {
     label = t('Check-in unavailable')
+    variant = 'danger'
+  } else if (result === 'unsupported') {
+    label = t('Site does not support check-in')
     variant = 'danger'
   } else {
     label = t('Check-in status unknown')
@@ -863,7 +869,7 @@ function CheckinHumanReason(props: {
             variant='outline'
             size='sm'
             disabled={!props.canOperate || !props.canBind}
-            onClick={() => props.onEditSiteAccount()}
+            onClick={() => props.onEditSiteAccount(props.accountId)}
           >
             {t('Edit site account')}
           </Button>
@@ -891,6 +897,10 @@ function CheckinHumanReason(props: {
   )
 }
 
+// The check-in panel lives in the channel details drawer, which can open
+// while the accounts page is not mounted. The two setup actions therefore
+// open their dialogs inside the panel itself instead of broadcasting events
+// that only the accounts page listens for.
 function ChannelCheckinContent(props: {
   channelId: number
   siteType: CheckinSiteType
@@ -916,6 +926,9 @@ function ChannelCheckinContent(props: {
   const [operating, setOperating] = useState(false)
   const [selectedAccount, setSelectedAccount] = useState('')
   const [lastRequestError, setLastRequestError] = useState<unknown>(null)
+  const [createSiteAccount, setCreateSiteAccount] = useState(false)
+  const [importFromTool, setImportFromTool] = useState(false)
+  const [siteAccount, setSiteAccount] = useState<Account | null>(null)
   const { channelId, scope } = props
   const queryKey = useMemo(
     () => [...channelsQueryKeys.detail(channelId), 'checkin', scope] as const,
@@ -1122,21 +1135,22 @@ function ChannelCheckinContent(props: {
     request.mutate({ action, controller, accountId })
   }
 
-  // Binding an account to a channel is a sensitive channel change. The server
-  // still checks ChannelSensitiveWrite, a live root session and writes the
-  // audit entry; the console no longer asks for a second verification dialog.
-  // Selecting an account or auto-binding a unique site match binds directly.
+  // The server checks the root session and audits the binding; the console asks
+  // for no second verification.
   function bindAccount(accountId: number): void {
-    if (
-      !props.canOperate ||
-      operation.current ||
-      request.isPending ||
-      pending
-    ) {
-      return
-    }
     start('status', accountId)
   }
+
+  // The bound account is loaded first so the drawer opens with its saved
+  // fields; without a known account the setup form opens instead.
+  const loadSiteAccount = useMutation({
+    mutationFn: (accountId: number) => getAccount(accountId),
+    retry: false,
+    meta: { errorToast: false },
+    onSuccess: (account) => {
+      if (alive.current) setSiteAccount(account)
+    },
+  })
 
   let body = null
   if (summaryQuery.isPending) {
@@ -1164,12 +1178,7 @@ function ChannelCheckinContent(props: {
               type='button'
               variant='outline'
               size='sm'
-              onClick={() =>
-                openSiteAccountCreate({
-                  platform: props.siteType,
-                  siteUrl: props.siteUrl,
-                })
-              }
+              onClick={() => setCreateSiteAccount(true)}
             >
               {t('Add site account')}
             </Button>
@@ -1177,7 +1186,7 @@ function ChannelCheckinContent(props: {
               type='button'
               variant='outline'
               size='sm'
-              onClick={() => openCheckinImport()}
+              onClick={() => setImportFromTool(true)}
             >
               {t('Import from check-in tool')}
             </Button>
@@ -1218,6 +1227,10 @@ function ChannelCheckinContent(props: {
           reason={summary.human_reason ?? ''}
           result={summary.result}
           accountId={summary.account_id}
+          onEditSiteAccount={(accountId) => {
+            if (accountId) loadSiteAccount.mutate(accountId)
+            else setCreateSiteAccount(true)
+          }}
           onLogin={(next) => {
             client.setQueryData(queryKey, next)
             // The login response is the fresh server summary: a settled
@@ -1306,6 +1319,40 @@ function ChannelCheckinContent(props: {
         <p role='alert' className='text-destructive text-xs wrap-anywhere'>
           {errorMessage}
         </p>
+      ) : null}
+      {loadSiteAccount.isPending ? (
+        <div role='status' aria-label={t('Loading account')}>
+          <LoadingState size='sm' inline message={t('Loading account')} />
+        </div>
+      ) : null}
+      {loadSiteAccount.isError ? (
+        <p role='alert' className='text-destructive text-xs wrap-anywhere'>
+          {getServerErrorMessage(loadSiteAccount.error)}
+        </p>
+      ) : null}
+      {siteAccount && props.canBind ? (
+        <AccountsMutateDrawer
+          key={`checkin-site-edit-${siteAccount.id}`}
+          account={siteAccount}
+          onClose={() => setSiteAccount(null)}
+        />
+      ) : null}
+      {createSiteAccount && props.canBind ? (
+        <AccountsMutateDrawer
+          key={`checkin-site-create-${props.siteType}-${props.siteUrl ?? ''}`}
+          initialPlatform={props.siteType}
+          initialSiteUrl={props.siteUrl}
+          onClose={() => setCreateSiteAccount(false)}
+        />
+      ) : null}
+      {importFromTool && props.canBind ? (
+        <AccountsImportDialog
+          onClose={() => {
+            setImportFromTool(false)
+            // The import may have bound this channel on the server.
+            void client.invalidateQueries({ queryKey: ['channel-checkin'] })
+          }}
+        />
       ) : null}
     </section>
   )

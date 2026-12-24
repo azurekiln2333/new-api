@@ -30,6 +30,38 @@ func (e *channelCheckinTestExecutor) CheckStatus(context.Context, ChannelCheckin
 	return e.status, e.statusErr
 }
 
+// scriptedChannelCheckinExecutor returns the next configured outcome per
+// CheckStatus call, so one run can observe a revoked token and the renewal
+// that follows it.
+type scriptedChannelCheckinExecutor struct {
+	mu      sync.Mutex
+	status  []ChannelCheckinSiteStatus
+	errors  []error
+	checked int
+	submits int
+}
+
+func (e *scriptedChannelCheckinExecutor) CheckStatus(context.Context, ChannelCheckinTarget) (ChannelCheckinSiteStatus, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	index := e.checked
+	e.checked++
+	if index >= len(e.errors) {
+		index = len(e.errors) - 1
+	}
+	if index < 0 {
+		return ChannelCheckinSiteStatus{}, nil
+	}
+	return e.status[index], e.errors[index]
+}
+
+func (e *scriptedChannelCheckinExecutor) SubmitReserved(context.Context, ChannelCheckinTarget, string, ChannelCheckinSiteStatus) (ChannelCheckinSiteStatus, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.submits++
+	return ChannelCheckinSiteStatus{}, nil
+}
+
 // SubmitReserved mirrors the adapter contract: it records the period it was
 // given and reports the configured final confirmation with the outcome error.
 func (e *channelCheckinTestExecutor) SubmitReserved(_ context.Context, _ ChannelCheckinTarget, period string, preflight ChannelCheckinSiteStatus) (ChannelCheckinSiteStatus, error) {
@@ -231,6 +263,61 @@ func TestRunDueChannelCheckinsStopsOnRequiresHumanAndKeepsStateReadOnly(t *testi
 	assert.Empty(t, stored.PendingAction)
 }
 
+func TestRunDueChannelCheckinsReportsWhyAHumanIsNeeded(t *testing.T) {
+	cases := []struct {
+		name       string
+		outcomes   []error
+		wantResult string
+		wantReason string
+		wantChecks int
+	}{
+		{
+			name:       "session that could not be renewed asks for the credentials",
+			outcomes:   []error{ErrChannelCheckinCredentialExpired},
+			wantResult: ChannelCheckinResultRequiresHuman,
+			wantReason: ChannelCheckinHumanReasonCredentialsInvalid,
+			wantChecks: 1,
+		},
+		{
+			name:       "human challenge is terminal",
+			outcomes:   []error{ErrChannelCheckinRequiresHuman},
+			wantResult: ChannelCheckinResultRequiresHuman,
+			wantReason: ChannelCheckinHumanReasonCodeRequired,
+			wantChecks: 1,
+		},
+		{
+			name:       "rejected credential asks for the credentials",
+			outcomes:   []error{ErrChannelCheckinCredential},
+			wantResult: ChannelCheckinResultRequiresHuman,
+			wantReason: ChannelCheckinHumanReasonCredentialsInvalid,
+			wantChecks: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, state := setupChannelCheckinRunnerTest(t)
+			executor := &scriptedChannelCheckinExecutor{errors: tc.outcomes, status: []ChannelCheckinSiteStatus{
+				{Result: ChannelCheckinResultEligible, Eligible: true}, {Result: ChannelCheckinResultEligible, Eligible: true},
+			}}
+			RegisterChannelCheckinExecutor(executor)
+			slot := time.Now().UTC().Add(-time.Minute)
+			state.ScheduledDay, state.NextRunAt = slot.Format(time.DateOnly), slot.Unix()
+			require.NoError(t, model.DB.Save(state).Error)
+
+			processed, err := RunDueChannelCheckins(t.Context(), 10)
+			require.NoError(t, err)
+			assert.Equal(t, 1, processed)
+			assert.Equal(t, tc.wantChecks, executor.checked, "status reads")
+			var stored model.ChannelCheckinState
+			require.NoError(t, model.DB.First(&stored, state.ChannelID).Error)
+			assert.Equal(t, tc.wantResult, stored.Result)
+			assert.Equal(t, tc.wantReason, stored.HumanReason)
+			assert.Greater(t, stored.NextRunAt, time.Now().Unix(), "the daily plan moves on")
+			assert.Zero(t, executor.submits, "a check never posts a claim")
+		})
+	}
+}
+
 func TestRunDueChannelCheckinsDoesNotSubmitAgainAfterReservedPeriod(t *testing.T) {
 	_, state := setupChannelCheckinRunnerTest(t)
 	executor := &channelCheckinTestExecutor{status: ChannelCheckinSiteStatus{
@@ -354,4 +441,58 @@ func TestChannelCheckinEligibleCheckIsTerminalAndPreservesConfirmedAt(t *testing
 	assert.Empty(t, stored.RequestID)
 	assert.Equal(t, ChannelCheckinResultEligible, stored.Result)
 	assert.Equal(t, state.LastConfirmedAt, stored.LastConfirmedAt)
+}
+
+// Every automatic outcome must leave the plan in the future: a slot left in the
+// past is due again on every scheduler tick and hammers the site.
+func TestRunDueChannelCheckinsMovesTheAutomaticPlanForward(t *testing.T) {
+	now := time.Date(2026, 12, 24, 0, 30, 0, 0, time.UTC) // 08:30 in Shanghai
+	eligible := ChannelCheckinSiteStatus{Result: ChannelCheckinResultEligible, Eligible: true}
+	tomorrow := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC).Unix()
+	cases := []struct {
+		name       string
+		executor   *channelCheckinTestExecutor
+		retryCount int
+		wantResult string
+		wantNext   int64
+		wantRetry  int
+		wantReason string
+	}{
+		{name: "submitted", executor: &channelCheckinTestExecutor{status: eligible, final: ChannelCheckinSiteStatus{CheckedIn: true, Result: ChannelCheckinResultCheckedIn}}, wantResult: ChannelCheckinResultCheckedIn, wantNext: tomorrow},
+		{name: "already checked in", executor: &channelCheckinTestExecutor{status: ChannelCheckinSiteStatus{CheckedIn: true, Result: ChannelCheckinResultCheckedIn}}, wantResult: ChannelCheckinResultCheckedIn, wantNext: tomorrow},
+		{name: "human challenge", executor: &channelCheckinTestExecutor{statusErr: ErrChannelCheckinRequiresHuman}, wantResult: ChannelCheckinResultRequiresHuman, wantNext: tomorrow},
+		{name: "site disabled", executor: &channelCheckinTestExecutor{status: ChannelCheckinSiteStatus{Disabled: true}}, wantResult: ChannelCheckinResultUnavailable, wantNext: tomorrow},
+		{name: "no status endpoint", executor: &channelCheckinTestExecutor{status: ChannelCheckinSiteStatus{Result: ChannelCheckinResultUnsupported}}, wantResult: ChannelCheckinResultUnsupported, wantNext: tomorrow},
+		{name: "no claim endpoint", executor: &channelCheckinTestExecutor{status: eligible, submitErr: ErrChannelCheckinSiteUnsupported, final: ChannelCheckinSiteStatus{FailureReason: "synthetic unsupported route"}}, wantResult: ChannelCheckinResultUnsupported, wantNext: tomorrow, wantReason: "synthetic unsupported route"},
+		{name: "transient failure", executor: &channelCheckinTestExecutor{statusErr: ErrChannelCheckinSiteRequest}, wantResult: ChannelCheckinResultUnavailable, wantNext: now.Add(5 * time.Minute).Unix(), wantRetry: 1},
+		{name: "retries exhausted", executor: &channelCheckinTestExecutor{statusErr: ErrChannelCheckinSiteRequest}, retryCount: 3, wantResult: ChannelCheckinResultUnavailable, wantNext: tomorrow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, state := setupChannelCheckinRunnerTest(t)
+			RegisterChannelCheckinExecutor(tc.executor)
+			state.TimeZone, state.ScheduledDay, state.NextRunAt, state.RetryCount = "Asia/Shanghai", "2026-12-24", now.Add(-time.Minute).Unix(), tc.retryCount
+			require.NoError(t, model.DB.Save(state).Error)
+
+			processed, err := runDueChannelCheckinsAt(t.Context(), 10, now)
+			require.NoError(t, err)
+			require.Equal(t, 1, processed)
+			var stored model.ChannelCheckinState
+			require.NoError(t, model.DB.First(&stored, state.ChannelID).Error)
+			assert.Equal(t, tc.wantResult, stored.Result)
+			assert.Equal(t, tc.wantNext, stored.NextRunAt)
+			assert.Equal(t, tc.wantRetry, stored.RetryCount)
+
+			processed, err = runDueChannelCheckinsAt(t.Context(), 10, now.Add(time.Minute))
+			require.NoError(t, err)
+			assert.Zero(t, processed, "a settled plan is not due again a minute later")
+
+			var settled []model.AuditEventOutbox
+			require.NoError(t, model.DB.Where("action = ?", "channel.checkin.settled").Find(&settled).Error)
+			require.Len(t, settled, 1, "one outcome writes one audit event")
+			if tc.wantReason != "" {
+				assert.Contains(t, settled[0].ParamsJson, tc.wantReason)
+			}
+		})
+	}
 }

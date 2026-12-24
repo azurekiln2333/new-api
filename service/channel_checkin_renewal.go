@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,51 +26,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/go-redis/redis/v8"
 )
-
-// Check-in account credential field names. The account gateway check-in
-// import (service/account_gateway_checkin.go) owns the stored credential
-// object; these constants keep the login/renewal side reading and writing the
-// same fields without depending on that file.
-const (
-	AccountCredentialSiteURL      = "site_url"
-	AccountCredentialUsername     = "username"
-	AccountCredentialEmail        = "email"
-	AccountCredentialUserID       = "user_id"
-	AccountCredentialPassword     = "password"
-	AccountCredentialAccessToken  = "access_token"
-	AccountCredentialRefreshToken = "refresh_token"
-	AccountCredentialTOTP         = "totp"
-	AccountCredentialAuthMode     = "auth_mode"
-)
-
-// normalizeAccountGatewayTOTP normalizes a stored TOTP secret (bare Base32,
-// otpauth URL, or space-grouped Base32) to the upper-case Base32 form used by
-// channelCheckinTOTP. It is a local fallback; the gateway check-in import
-// service owns the canonical normalization and the same rules are applied.
-func normalizeAccountGatewayTOTP(input string) (string, error) {
-	value := strings.TrimSpace(input)
-	if strings.HasPrefix(strings.ToLower(value), "otpauth://") {
-		parsed, err := url.Parse(value)
-		if err != nil {
-			return "", errors.New("invalid totp secret")
-		}
-		value = parsed.Query().Get("secret")
-	}
-	value = strings.ToUpper(strings.Join(strings.Fields(value), ""))
-	value = strings.TrimRight(value, "=")
-	if value == "" || len(value) > 256 {
-		return "", errors.New("invalid totp secret")
-	}
-	for _, char := range value {
-		if (char < 'A' || char > 'Z') && (char < '2' || char > '7') {
-			return "", errors.New("invalid totp secret")
-		}
-	}
-	if _, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(value); err != nil {
-		return "", errors.New("invalid totp secret")
-	}
-	return value, nil
-}
 
 // Check-in account renewal, ported from azurekiln-gateway-checkin
 // server/engine.js ensure() and the newapi/sub2api gateways. The access token
@@ -303,10 +257,10 @@ func channelCheckinWriteSession(ctx context.Context, target ChannelCheckinTarget
 		delete(values, "expires_at")
 	}
 	// Compare-and-swap: a concurrent writer that already rotated the same
-	// account wins; the caller's token is still valid because renewal is
-	// serialized, and the upstream token issued to us stays usable.
-	if _, err := model.CompareAndSwapAccountCredentials(ctx, account, values); err != nil && !errors.Is(err, model.ErrAccountConflict) {
-		return ErrChannelCheckinCredential
+	// account wins; the conflict is reported so the caller reloads the pair
+	// that won from the store.
+	if _, err := model.CompareAndSwapAccountCredentials(ctx, account, values); err != nil {
+		return err
 	}
 	return nil
 }
@@ -346,14 +300,20 @@ func (session channelCheckinSession) usable(now time.Time) bool {
 	if session.ExpiresAt <= 0 {
 		return true
 	}
-	return now.Add(channelCheckinAhead(session.ExpiresAt, session.IssuedAt)).Unix() < session.ExpiresAt
+	return now.Unix() < session.ExpiresAt
 }
 
 // requiresRenewal reports whether the stored session must be renewed before
 // use: no access token, or an expiry that is reached or within the renewal
-// window.
+// window. usable reports only whether the token can still be sent.
 func (session channelCheckinSession) requiresRenewal(now time.Time) bool {
-	return !session.usable(now)
+	if session.AccessToken == "" {
+		return true
+	}
+	if session.ExpiresAt <= 0 {
+		return false
+	}
+	return now.Add(channelCheckinAhead(session.ExpiresAt, session.IssuedAt)).Unix() >= session.ExpiresAt
 }
 
 // resolveSession returns a usable login session for the target, renewing it
@@ -393,9 +353,12 @@ func (adapter *channelCheckinSiteAdapter) renewSession(ctx context.Context, targ
 	if session.RefreshToken != "" && (target.SiteType == "sub2api" || session.SessionID != "" && session.UserID != "") {
 		refreshed, err := adapter.refreshSession(ctx, target, session)
 		if err == nil {
-			return adapter.persistSession(ctx, target, refreshed, source)
+			return adapter.persistRenewal(ctx, target, refreshed, session.AccessToken, source)
 		}
 		lastErr = err
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return channelCheckinSession{}, err
+		}
 		if !errors.Is(err, errChannelCheckinRenewAuth) {
 			if keepValid {
 				return session, nil
@@ -406,9 +369,12 @@ func (adapter *channelCheckinSiteAdapter) renewSession(ctx context.Context, targ
 	if channelCheckinCanPasswordLogin(target, session) {
 		loggedIn, err := adapter.loginSession(ctx, target, session)
 		if err == nil {
-			return adapter.persistSession(ctx, target, loggedIn, source)
+			return adapter.persistRenewal(ctx, target, loggedIn, session.AccessToken, source)
 		}
 		lastErr = err
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return channelCheckinSession{}, err
+		}
 	}
 	if keepValid {
 		return session, nil
@@ -434,24 +400,13 @@ func channelCheckinRenewError(err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	case errors.Is(err, ErrChannelCheckinRequiresHuman):
-		return ErrChannelCheckinRequiresHuman
+		// Keep the wrapped reason: it decides which recovery step is offered.
+		return err
 	case errors.Is(err, ErrChannelCheckinSiteRequest):
 		return ErrChannelCheckinSiteRequest
 	default:
 		return ErrChannelCheckinCredential
 	}
-}
-
-// persistSession writes a rotated token pair back before any follow-up request
-// uses it, so a crash never loses the new tokens.
-func (adapter *channelCheckinSiteAdapter) persistSession(ctx context.Context, target ChannelCheckinTarget, session channelCheckinSession, source channelCheckinSessionSource) (channelCheckinSession, error) {
-	if session.Renewed {
-		if err := source.Save(ctx, target, session); err != nil {
-			session.wipe()
-			return channelCheckinSession{}, ErrChannelCheckinCredential
-		}
-	}
-	return session, nil
 }
 
 var channelCheckinRenewUnlock = redis.NewScript(`
@@ -647,16 +602,14 @@ func (adapter *channelCheckinSiteAdapter) totpCode(session channelCheckinSession
 	return code
 }
 
-// secondFactorCode answers a site challenge: the stored TOTP secret is used
-// first when one exists; otherwise, and when the human supplied a code, that
-// in-memory code answers. The code never leaves the login request.
+// secondFactorCode answers a site challenge. A code a human just submitted wins,
+// so a wrong stored TOTP secret cannot block signing in by hand; otherwise the
+// stored secret answers. The code never leaves the login request.
 func (adapter *channelCheckinSiteAdapter) secondFactorCode(session channelCheckinSession) string {
-	if session.TOTP != "" {
-		if code := adapter.totpCode(session); code != "" {
-			return code
-		}
+	if session.SuppliedCode != "" {
+		return session.SuppliedCode
 	}
-	return session.SuppliedCode
+	return adapter.totpCode(session)
 }
 
 // channelCheckinLoginChallengeFailed classifies a challenge the site still
@@ -953,14 +906,11 @@ func (adapter *channelCheckinSiteAdapter) newAPIVerifyFlow(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	if data, err := channelCheckinNewAPIChallengeResponse(response); err != nil {
-		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
-			return nil, channelCheckinLoginChallengeFailed(response)
-		}
-		return nil, err
-	} else {
-		return data, nil
+	data, err := channelCheckinNewAPIChallengeResponse(response)
+	if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+		return nil, channelCheckinLoginChallengeFailed(response)
 	}
+	return data, err
 }
 
 func (adapter *channelCheckinSiteAdapter) newAPILegacy2FA(ctx context.Context, target ChannelCheckinTarget, code string) (map[string]common.RawMessage, error) {
@@ -973,14 +923,11 @@ func (adapter *channelCheckinSiteAdapter) newAPILegacy2FA(ctx context.Context, t
 	if err != nil {
 		return nil, err
 	}
-	if data, err := channelCheckinNewAPIChallengeResponse(response); err != nil {
-		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
-			return nil, channelCheckinLoginChallengeFailed(response)
-		}
-		return nil, err
-	} else {
-		return data, nil
+	data, err := channelCheckinNewAPIChallengeResponse(response)
+	if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+		return nil, channelCheckinLoginChallengeFailed(response)
 	}
+	return data, err
 }
 
 func channelCheckinNewAPIChallengeResponse(response channelCheckinHTTPResult) (map[string]common.RawMessage, error) {
