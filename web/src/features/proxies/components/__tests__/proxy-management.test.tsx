@@ -1020,7 +1020,6 @@ test('a failed cluster engine deployment reports its reason in the dialog', asyn
       name: 'Enable cluster engine',
     })
   )
-  await verifyProxyAction(user)
   const error = await within(settings).findByRole('alert')
   expect(error).toHaveTextContent('deployment refused')
   expect(
