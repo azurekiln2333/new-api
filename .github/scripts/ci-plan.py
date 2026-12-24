@@ -21,6 +21,7 @@ JOBS = {
     "frontend": "Frontend typecheck, test, and build",
     "e2e_web": "End-to-end (Playwright)",
     "db": "Relay policy, request logs, and database integration",
+    "mihomo_real_engine": "Real mihomo engine verification",
 }
 DB_PACKAGES = ["./common", "./controller", "./model", "./service"]
 CONTRACT_FILES = [
@@ -46,6 +47,21 @@ def git(*arguments: str) -> str:
     return subprocess.check_output(["git", *arguments], text=True).strip()
 
 
+def is_mihomo_real_engine_path(path: PurePosixPath) -> bool:
+    """Changes to the managed kernel, its configuration or the pinned release
+    must rerun the real-engine verification. The list mirrors the source files
+    that feed the generated config and the proxy chain it installs."""
+    if path.suffix != ".go":
+        return False
+    return any(path.match(pattern) for pattern in (
+        "service/mihomo*.go",
+        "service/proxy_mihomo*.go",
+        "service/proxy_cluster*.go",
+        "service/proxy_clash*.go",
+        "model/proxy_mihomo*.go",
+    ))
+
+
 def classify(paths: list[str], backend_messages_changed: bool = False) -> dict:
     result = dict.fromkeys(JOBS, False)
     packages = set()
@@ -60,6 +76,25 @@ def classify(paths: list[str], backend_messages_changed: bool = False) -> dict:
             result = dict.fromkeys(JOBS, True)
             packages.update(DB_PACKAGES)
             full_database_matrix = True
+        elif filename == "Dockerfile":
+            # The pinned upstream kernel tag lives here; changing it must rerun
+            # the real-engine check against the matching binary.
+            result["mihomo_real_engine"] = True
+            result.update(backend=True)
+        elif is_mihomo_real_engine_path(path):
+            # The real-kernel tests download and run the upstream binary, so
+            # every change that shapes the generated config or the installed
+            # listeners reruns them alongside the normal backend checks.
+            result.update(backend=True, e2e_web=True, mihomo_real_engine=True)
+            top = path.parts[0]
+            if top == "service":
+                result["db"] = True
+                packages.update(("./" + "/".join(path.parts[:-1]), "./controller", "./service"))
+            elif top == "model":
+                result["db"] = True
+                packages.update(DB_PACKAGES)
+                packages.add("./" + "/".join(path.parts[:-1]))
+                full_database_matrix = True
         elif filename.startswith("web/"):
             result.update(frontend=True, e2e_web=True)
         elif filename.startswith("e2e/web/"):
@@ -67,7 +102,7 @@ def classify(paths: list[str], backend_messages_changed: bool = False) -> dict:
         elif filename.startswith("e2e/go/"):
             result["backend"] = True
         elif path.name in {"go.mod", "go.sum", "go.work", "go.work.sum"}:
-            result.update(backend=True, e2e_web=True, db=True)
+            result.update(backend=True, e2e_web=True, db=True, mihomo_real_engine=True)
             packages.update(DB_PACKAGES)
             full_database_matrix = True
         elif path.suffix == ".go":
@@ -328,11 +363,11 @@ def plan(base: str) -> None:
 
 def record() -> None:
     needs = json.loads(os.environ["CI_NEEDS"])
-    mapping = {"backend": "backend", "frontend": "frontend", "e2e_web": "e2e_web", "db": "relay_policy_integration"}
+    mapping = {"backend": "backend", "frontend": "frontend", "e2e_web": "e2e_web", "db": "relay_policy_integration", "mihomo_real_engine": "mihomo_real_engine"}
     planner = needs["scope"]["outputs"]
     completed = {}
     for key, job in mapping.items():
-        if needs[job]["result"] == "success" and planner[key] == "true":
+        if needs.get(job, {}).get("result") == "success" and planner[key] == "true":
             completed[key] = {
                 "packages": json.loads(planner["db_packages"]) if key == "db" else [],
                 "full": planner["db_full"] == "true" if key == "db" else True,

@@ -676,7 +676,12 @@ test('subscription inventory remains available without a proxy engine', async ()
   const settings = await screen.findByRole('dialog', {
     name: 'Proxy engine settings',
   })
-  expect(within(settings).getByLabelText('Listener host')).toHaveValue('mihomo')
+  await user.click(
+    within(settings).getByRole('tab', { name: 'External engine' })
+  )
+  expect(
+    await within(settings).findByLabelText('Listener host')
+  ).toHaveValue('mihomo')
   expect(settings).not.toHaveTextContent(/mihomo|clash/i)
   await user.click(within(settings).getByRole('button', { name: 'Cancel' }))
   await waitFor(() =>
@@ -962,11 +967,10 @@ test('the engine dialog deploys the managed engine to the cluster with a deploy 
   const settings = await screen.findByRole('dialog', {
     name: 'Proxy engine settings',
   })
-  expect(within(settings).getByText('hk-1.example.invalid')).toBeVisible()
   expect(within(settings).getByText('hk-1')).toBeVisible()
-  expect(within(settings).getByText('us-1')).toBeVisible()
-  expect(within(settings).getByText('Ready')).toBeVisible()
-  expect(within(settings).getByText('Failed')).toBeVisible()
+  // The fixture's cluster switch is off, so the panel reports the disabled
+  // state; once enabled the offline toggle and per-instance states appear.
+  expect(within(settings).queryByText('us-1')).not.toBeInTheDocument()
   expect(within(settings).getByText('2')).toBeVisible()
   await user.click(
     within(settings).getByRole('button', { name: 'Enable cluster engine' })

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -16,15 +17,73 @@ const (
 	LocalMihomoStatusReady       = "ready"
 	LocalMihomoStatusFailed      = "failed"
 	LocalMihomoStatusUnavailable = "unavailable"
+	// LocalMihomoStatusUnresponsive names an online instance that never
+	// reported progress within the 60-second cluster window.
+	LocalMihomoStatusUnresponsive = "unresponsive"
 
 	localMihomoReconcileInterval = 10 * time.Second
+
+	// LocalMihomoUnresponsiveAfterSeconds is how long an online instance may
+	// stay silent before the cluster marks it unresponsive.
+	LocalMihomoUnresponsiveAfterSeconds = 60
 )
+
+// Bounded per-instance failure reasons reported inside the heartbeat. The
+// values name only the failing stage and never carry node passwords, secrets,
+// subscription URLs or stderr text.
+const (
+	LocalMihomoReasonBinaryMissing    = "binary_missing"
+	LocalMihomoReasonWorkDirUnwritable = "workdir_unwritable"
+	LocalMihomoReasonPortInUse         = "port_in_use"
+	LocalMihomoReasonConfigRejected    = "config_rejected"
+	LocalMihomoReasonStartTimeout      = "start_timeout"
+	LocalMihomoReasonProcessExited     = "process_exited"
+	LocalMihomoReasonNodeInvalid       = "node_invalid"
+	LocalMihomoReasonListenerFailed    = "listener_failed"
+	LocalMihomoReasonDatabaseError     = "database_error"
+)
+
+// LocalMihomoReason is the bounded failure detail published with a failed
+// instance status.
+type LocalMihomoReason struct {
+	Code    string `json:"code"`
+	Detail  string `json:"detail,omitempty"`
+	Exit    string `json:"exit,omitempty"`
+	Node    string `json:"node,omitempty"`
+	Port    int    `json:"port,omitempty"`
+}
 
 // SystemInstanceMihomoInfo reports this instance's local managed Mihomo status
 // inside its periodic heartbeat so every node can project cluster readiness.
+// Phase is an optional coarse stage (waiting, starting, applying, checking)
+// carried while the instance is still pending.
 type SystemInstanceMihomoInfo struct {
-	Status  string `json:"status"`
-	Applied int    `json:"applied"`
+	Status  string             `json:"status"`
+	Phase   string             `json:"phase,omitempty"`
+	Applied int                `json:"applied"`
+	Reason  *LocalMihomoReason `json:"reason,omitempty"`
+	// Skipped lists nodes this instance could not apply. Those nodes stay
+	// unavailable here while the remaining nodes become ready.
+	Skipped []LocalMihomoReason `json:"skipped,omitempty"`
+}
+
+// StatusOrUnavailable projects a reported status onto the bounded set.
+func (info SystemInstanceMihomoInfo) Projected() SystemInstanceMihomoInfo {
+	switch info.Status {
+	case LocalMihomoStatusPending, LocalMihomoStatusReady, LocalMihomoStatusFailed,
+		LocalMihomoStatusDisabled, LocalMihomoStatusUnavailable, LocalMihomoStatusUnresponsive:
+	default:
+		info.Status = LocalMihomoStatusUnavailable
+	}
+	if info.Status == LocalMihomoStatusReady && info.Reason != nil {
+		info.Reason = nil
+	}
+	return info
+}
+
+func localMihomoFailure(code string, detail string) SystemInstanceMihomoInfo {
+	return SystemInstanceMihomoInfo{Status: LocalMihomoStatusFailed,
+		Reason: &LocalMihomoReason{Code: code, Detail: detail}}
 }
 
 // NodeRelayDomain returns the configured HTTPS relay origin for nodeName from
@@ -91,10 +150,28 @@ func currentSystemInstanceMihomoInfo() *SystemInstanceMihomoInfo {
 
 func setLocalMihomoStatus(next SystemInstanceMihomoInfo) bool {
 	defaultLocalMihomoManager.mu.Lock()
-	changed := defaultLocalMihomoManager.status != next
+	changed := !localMihomoInfoEqual(defaultLocalMihomoManager.status, next)
 	defaultLocalMihomoManager.status = next
 	defaultLocalMihomoManager.mu.Unlock()
 	return changed
+}
+
+func localMihomoInfoEqual(a, b SystemInstanceMihomoInfo) bool {
+	if a.Status != b.Status || a.Phase != b.Phase || a.Applied != b.Applied {
+		return false
+	}
+	if (a.Reason == nil) != (b.Reason == nil) || (a.Reason != nil && *a.Reason != *b.Reason) {
+		return false
+	}
+	if len(a.Skipped) != len(b.Skipped) {
+		return false
+	}
+	for i := range a.Skipped {
+		if a.Skipped[i] != b.Skipped[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // StartLocalMihomoManager launches the background reconciler that ensures the
@@ -123,7 +200,7 @@ func StartLocalMihomoManager(ctx context.Context) {
 			before := CurrentLocalMihomoStatus()
 			after := ReconcileLocalMihomoNow(callCtx)
 			cancel()
-			if before != after {
+			if !localMihomoInfoEqual(before, after) {
 				reportSystemInstanceWithLog()
 			}
 		}
@@ -171,9 +248,10 @@ func ReconcileLocalMihomoNow(ctx context.Context) SystemInstanceMihomoInfo {
 	defaultLocalMihomoManager.reconcileMu.Lock()
 	defer defaultLocalMihomoManager.reconcileMu.Unlock()
 
+	setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "waiting"})
 	enabled, err := model.LocalMihomoEnabled(ctx)
 	if err != nil {
-		next := SystemInstanceMihomoInfo{Status: LocalMihomoStatusUnavailable, Applied: 0}
+		next := localMihomoFailure(LocalMihomoReasonDatabaseError, "")
 		setLocalMihomoStatus(next)
 		return next
 	}
@@ -187,39 +265,151 @@ func ReconcileLocalMihomoNow(ctx context.Context) SystemInstanceMihomoInfo {
 
 	defaultLocalMihomoManager.mu.Lock()
 	lifecycleCtx := defaultLocalMihomoManager.lifecycleCtx
-	if defaultLocalMihomoManager.status.Status == LocalMihomoStatusDisabled {
-		defaultLocalMihomoManager.status = SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Applied: 0}
-	}
 	process := defaultLocalMihomoManager.process
 	defaultLocalMihomoManager.mu.Unlock()
 
 	if lifecycleCtx == nil {
 		lifecycleCtx = ctx
 	}
+	setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "starting"})
 	secret, _, err := process.Ensure(lifecycleCtx)
 	if err != nil {
 		model.ClearLocalMihomoReady()
-		status := LocalMihomoStatusFailed
-		if errors.Is(err, ErrManagedMihomoUnavailable) {
-			status = LocalMihomoStatusUnavailable
-		}
-		next := SystemInstanceMihomoInfo{Status: status, Applied: 0}
+		next := managedMihomoFailureInfo(err)
 		setLocalMihomoStatus(next)
 		return next
 	}
+	setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "applying"})
 	applied, err := SyncLocalMihomo(ctx, secret)
 	if err != nil {
 		status := LocalMihomoStatusFailed
 		if errors.Is(err, model.ErrProxyMihomoDisabled) {
 			status = LocalMihomoStatusDisabled
 		}
-		next := SystemInstanceMihomoInfo{Status: status, Applied: 0}
+		if status == LocalMihomoStatusDisabled {
+			next := SystemInstanceMihomoInfo{Status: status}
+			setLocalMihomoStatus(next)
+			return next
+		}
+		var partial *PartialPlanSyncError
+		if errors.As(err, &partial) && len(partial.Skipped) > 0 {
+			// A bad node must not take down the whole instance: the healthy
+			// listeners are already committed, the skipped nodes are named and
+			// stay unavailable here, and the instance reports ready with that
+			// list so the cluster view marks only the bad nodes.
+			skipped := make([]LocalMihomoReason, 0, len(partial.Skipped))
+			for _, failure := range partial.Skipped {
+				skipped = append(skipped, LocalMihomoReason{Code: failure.Code, Node: failure.Node, Port: failure.Port})
+			}
+			next := SystemInstanceMihomoInfo{Status: LocalMihomoStatusReady, Applied: applied, Skipped: skipped}
+			setLocalMihomoStatus(next)
+			return next
+		}
+		next := localMihomoSyncFailureInfo(err)
 		setLocalMihomoStatus(next)
 		return next
 	}
 	next := SystemInstanceMihomoInfo{Status: LocalMihomoStatusReady, Applied: applied}
 	setLocalMihomoStatus(next)
 	return next
+}
+
+// localMihomoSyncFailureInfo turns a per-node plan-push error into the bounded
+// failure the instance heartbeat publishes.
+func localMihomoSyncFailureInfo(err error) SystemInstanceMihomoInfo {
+	var partial *PartialPlanSyncError
+	if errors.As(err, &partial) && len(partial.Skipped) > 0 {
+		failure := partial.Skipped[0]
+		next := localMihomoFailure(failure.Code, "")
+		next.Reason.Node = failure.Node
+		next.Reason.Port = failure.Port
+		return next
+	}
+	failure := &SyncLocalMihomoFailure{Code: LocalMihomoReasonConfigRejected}
+	if !errors.As(err, &failure) {
+		failure = &SyncLocalMihomoFailure{Code: LocalMihomoReasonConfigRejected}
+	}
+	next := localMihomoFailure(failure.Code, "")
+	next.Reason.Node = failure.Node
+	next.Reason.Port = failure.Port
+	return next
+}
+
+// ReconcileLocalMihomoAsync runs one background reconcile after the switch is
+// persisted. The HTTP handler returns before the kernel starts, so the dialog
+// can close and each instance reports progress through its heartbeat.
+func ReconcileLocalMihomoAsync() {
+	go func() {
+		ctx, cancel := context.WithTimeout(defaultLifecycleContext(), 25*time.Second)
+		defer cancel()
+		ReconcileLocalMihomoNow(ctx)
+	}()
+	TriggerLocalMihomoReconcile()
+}
+
+func defaultLifecycleContext() context.Context {
+	defaultLocalMihomoManager.mu.Lock()
+	defer defaultLocalMihomoManager.mu.Unlock()
+	if defaultLocalMihomoManager.lifecycleCtx != nil {
+		return defaultLocalMihomoManager.lifecycleCtx
+	}
+	return context.Background()
+}
+
+// PartialPlanSyncError reports a plan push where some nodes were skipped: the
+// remaining nodes are usable on this host, and each skipped entry names its
+// reason so the cluster view can mark only those nodes.
+type PartialPlanSyncError struct {
+	Skipped []*SyncLocalMihomoFailure
+}
+
+func (failure *PartialPlanSyncError) Error() string {
+	if len(failure.Skipped) == 0 {
+		return ErrMihomoSync.Error()
+	}
+	return failure.Skipped[0].Error()
+}
+
+func (failure *PartialPlanSyncError) Unwrap() error { return ErrMihomoSync }
+
+// managedMihomoFailureInfo reduces a managed-process start error to the bounded
+// instance reason. The exit code is kept, stderr is never copied here.
+func managedMihomoFailureInfo(err error) SystemInstanceMihomoInfo {
+	var startErr *managedMihomoStartError
+	if errors.As(err, &startErr) {
+		exitCode := ""
+		if startErr.exitCode >= 0 {
+			exitCode = strconv.Itoa(startErr.exitCode)
+		}
+		return SystemInstanceMihomoInfo{Status: LocalMihomoStatusFailed,
+			Reason: &LocalMihomoReason{Code: startErr.code, Detail: startErr.detail, Exit: exitCode}}
+	}
+	return localMihomoFailure(LocalMihomoReasonBinaryMissing, "")
+}
+
+// SyncLocalMihomoFailure is the bounded detail reported for a failed plan push.
+type SyncLocalMihomoFailure struct {
+	Code string
+	Node string
+	Port int
+}
+
+func (failure *SyncLocalMihomoFailure) Error() string { return ErrMihomoSync.Error() }
+func (failure *SyncLocalMihomoFailure) Unwrap() error { return ErrMihomoSync }
+
+// ReportLocalMihomoProgress pushes a pending-phase change to the heartbeat right
+// away when the overall status did not change.
+func ReportLocalMihomoProgress(next SystemInstanceMihomoInfo) {
+	if setLocalMihomoStatus(next) {
+		go reportSystemInstanceWithLog()
+	}
+}
+
+// CurrentLocalMihomoInfo returns the latest local status snapshot.
+func CurrentLocalMihomoInfo() SystemInstanceMihomoInfo {
+	defaultLocalMihomoManager.mu.Lock()
+	defer defaultLocalMihomoManager.mu.Unlock()
+	return defaultLocalMihomoManager.status
 }
 
 // SyncLocalMihomoClusterNow triggers an immediate local sync using the running
@@ -234,6 +424,11 @@ func SyncLocalMihomoClusterNow(ctx context.Context) (int, error) {
 		return status.Applied, nil
 	case LocalMihomoStatusDisabled:
 		return 0, model.ErrProxyMihomoDisabled
+	case LocalMihomoStatusFailed:
+		if status.Reason != nil {
+			return 0, NewManagedMihomoError(ManagedMihomoReason{Code: status.Reason.Code, Detail: status.Reason.Detail}, ErrMihomoSync)
+		}
+		return 0, ErrMihomoSync
 	case LocalMihomoStatusUnavailable:
 		return 0, ErrManagedMihomoUnavailable
 	default:

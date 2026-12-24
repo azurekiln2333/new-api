@@ -50,14 +50,17 @@ jobs:
       run_frontend: ${{ steps.scope.outputs.run_frontend }}
       run_e2e_web: ${{ steps.scope.outputs.run_e2e_web }}
       run_db: ${{ steps.scope.outputs.run_db }}
+      run_mihomo_real_engine: ${{ steps.scope.outputs.run_mihomo_real_engine }}
       reuse_backend: ${{ steps.scope.outputs.reuse_backend }}
       reuse_frontend: ${{ steps.scope.outputs.reuse_frontend }}
       reuse_e2e_web: ${{ steps.scope.outputs.reuse_e2e_web }}
       reuse_db: ${{ steps.scope.outputs.reuse_db }}
+      reuse_mihomo_real_engine: ${{ steps.scope.outputs.reuse_mihomo_real_engine }}
       proof_backend: ${{ steps.scope.outputs.proof_backend }}
       proof_frontend: ${{ steps.scope.outputs.proof_frontend }}
       proof_e2e_web: ${{ steps.scope.outputs.proof_e2e_web }}
       proof_db: ${{ steps.scope.outputs.proof_db }}
+      proof_mihomo_real_engine: ${{ steps.scope.outputs.proof_mihomo_real_engine }}
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -2294,6 +2297,61 @@ jobs:
           test '${{ needs.db_integration_routing_sessions.result }}' = success
           test '${{ needs.db_integration_races.result }}' = success
 
+  mihomo_real_engine:
+    name: Real mihomo engine verification
+    needs: scope
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_mihomo_real_engine == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+      MIHOMO_RELEASE_TAG: 'v1.19.35'
+      MIHOMO_RELEASE_FILE: 'mihomo-linux-amd64-v1.19.35.gz'
+      MIHOMO_RELEASE_SHA256: '1230ba33f77f9da3a79583a4ebaacf12c4fb61884a4e9f178e96ced3f685f72a'
+
+    steps:
+      - name: Require successful scope planning
+        if: ${{ needs.scope.result != 'success' }}
+        run: exit 1
+
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+
+      - name: Create frontend embed placeholder
+        run: |
+          mkdir -p web/dist
+          touch web/dist/index.html
+
+      - name: Download the upstream kernel and verify its SHA-256
+        run: |
+          RELEASE_DIR="$RUNNER_TEMP/mihomo-release"
+          mkdir -p "$RELEASE_DIR"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -o "$RELEASE_DIR/$MIHOMO_RELEASE_FILE" \
+            "https://github.com/MetaCubeX/mihomo/releases/download/$MIHOMO_RELEASE_TAG/$MIHOMO_RELEASE_FILE"
+          printf '%s  %s\n' "$MIHOMO_RELEASE_SHA256" "$RELEASE_DIR/$MIHOMO_RELEASE_FILE" | sha256sum -c -
+          gunzip -c "$RELEASE_DIR/$MIHOMO_RELEASE_FILE" > "$RELEASE_DIR/mihomo"
+          chmod 0755 "$RELEASE_DIR/mihomo"
+          "$RELEASE_DIR/mihomo" -v
+          echo "MIHOMO_REAL_BINARY=$RELEASE_DIR/mihomo" >> "$GITHUB_ENV"
+
+      - name: Run the real mihomo configuration checks and end-to-end probe
+        run: |
+          go test -p 1 -count=1 -v -tags mihomo_real_engine ./service \
+            -run '^TestRealMihomo(RejectsTheLegacyInlineRuleList|RunsTheGeneratedBootConfig)$'
+
   frontend:
     name: Frontend typecheck, test, and build
     needs: scope
@@ -2847,7 +2905,7 @@ jobs:
 
   validation_proof:
     name: Record source-bound validation evidence
-    needs: [scope, backend, relay_policy_integration, frontend, e2e_web, backend_reused, db_reused, frontend_reused, e2e_web_reused]
+    needs: [scope, backend, relay_policy_integration, mihomo_real_engine, frontend, e2e_web, backend_reused, db_reused, frontend_reused, e2e_web_reused]
     if: ${{ always() && (github.event.action != 'closed' || github.event.pull_request.merged == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

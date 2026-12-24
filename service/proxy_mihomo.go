@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -200,38 +201,44 @@ func CheckMihomoListener(ctx context.Context, proxy *model.Proxy) error {
 	password, err := proxy.OpenPassword()
 	if err != nil || len(password) == 0 || len(password) > 255 || len(proxy.Username) == 0 || len(proxy.Username) > 255 {
 		clear(password)
-		return ErrManagedProxyUnavailable
+		return ErrMihomoListenerNotReady
 	}
 	defer clear(password)
 	callContext, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	connection, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(callContext, "tcp", net.JoinHostPort(proxy.Host, strconv.Itoa(proxy.Port)))
 	if err != nil {
-		return ErrManagedProxyUnavailable
+		return ErrMihomoListenerNotReady
 	}
 	defer connection.Close()
 	stop := context.AfterFunc(callContext, func() { _ = connection.Close() })
 	defer stop()
 	deadline, _ := callContext.Deadline()
 	if connection.SetDeadline(deadline) != nil {
-		return ErrManagedProxyUnavailable
+		return ErrMihomoListenerNotReady
 	}
 	if n, err := connection.Write([]byte{5, 1, 2}); err != nil || n != 3 {
-		return ErrManagedProxyUnavailable
+		return ErrMihomoListenerNotReady
 	}
 	var reply [2]byte
 	if _, err := io.ReadFull(connection, reply[:]); err != nil || reply != [2]byte{5, 2} {
-		return ErrManagedProxyUnavailable
+		return ErrMihomoListenerNotReady
 	}
 	auth := append([]byte{1, byte(len(proxy.Username))}, []byte(proxy.Username)...)
 	auth = append(auth, byte(len(password)))
 	auth = append(auth, password...)
 	defer clear(auth)
 	if n, err := connection.Write(auth); err != nil || n != len(auth) {
-		return ErrManagedProxyUnavailable
+		return ErrMihomoListenerNotReady
 	}
 	if _, err := io.ReadFull(connection, reply[:]); err != nil || reply != [2]byte{1, 0} || callContext.Err() != nil {
-		return ErrManagedProxyUnavailable
+		return ErrMihomoListenerNotReady
 	}
 	return nil
 }
+
+// ErrMihomoListenerNotReady marks a listener this host could not prove. It
+// wraps ErrManagedProxyUnavailable so existing callers keep the same sentinel
+// while a multi-node plan can isolate the failed listener and keep the rest
+// ready.
+var ErrMihomoListenerNotReady = fmt.Errorf("%w: mihomo listener did not accept connections", ErrManagedProxyUnavailable)

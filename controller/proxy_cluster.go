@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -14,11 +13,13 @@ import (
 )
 
 type proxyClusterNodeView struct {
-	Name    string `json:"name"`
-	Domain  string `json:"domain"`
-	Online  bool   `json:"online"`
-	Status  string `json:"status"`
-	Applied int    `json:"applied"`
+	Name    string                      `json:"name"`
+	Domain  string                      `json:"domain"`
+	Online  bool                        `json:"online"`
+	Status  string                      `json:"status"`
+	Phase   string                      `json:"phase,omitempty"`
+	Applied int                         `json:"applied"`
+	Reason  *service.LocalMihomoReason  `json:"reason,omitempty"`
 }
 
 type proxyClusterView struct {
@@ -50,14 +51,20 @@ func buildProxyClusterView(ctx context.Context) (*proxyClusterView, error) {
 		online := instance.LastSeenAt > 0 && now >= instance.LastSeenAt && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
 		status := service.LocalMihomoStatusDisabled
 		applied := 0
+		phase := ""
+		var reason *service.LocalMihomoReason
 		if instance.NodeName == localNodeName && online {
 			status = localStatus.Status
 			applied = localStatus.Applied
+			phase = localStatus.Phase
+			reason = localStatus.Reason
 		} else {
 			var info service.SystemInstanceInfo
 			if instance.Info != "" && common.UnmarshalJsonStr(instance.Info, &info) == nil && info.Mihomo != nil {
 				status = info.Mihomo.Status
 				applied = info.Mihomo.Applied
+				phase = info.Mihomo.Phase
+				reason = info.Mihomo.Reason
 			} else if localEnabled && online {
 				status = service.LocalMihomoStatusPending
 			}
@@ -65,9 +72,20 @@ func buildProxyClusterView(ctx context.Context) (*proxyClusterView, error) {
 		if !localEnabled {
 			status = service.LocalMihomoStatusDisabled
 			applied = 0
+			phase = ""
+			reason = nil
 		} else if !online {
 			status = service.LocalMihomoStatusUnavailable
 			applied = 0
+			phase = ""
+			reason = nil
+		} else if localEnabled && status == service.LocalMihomoStatusPending && reason == nil {
+			// An online instance that has not reported any progress for a
+			// minute is no longer assumed to be working; name it
+			// unresponsive so the progress table stops spinning on it.
+			if instance.LastSeenAt > 0 && now-instance.LastSeenAt > service.LocalMihomoUnresponsiveAfterSeconds {
+				status = service.LocalMihomoStatusUnresponsive
+			}
 		}
 		if !slices.Contains([]string{
 			service.LocalMihomoStatusDisabled,
@@ -75,8 +93,18 @@ func buildProxyClusterView(ctx context.Context) (*proxyClusterView, error) {
 			service.LocalMihomoStatusReady,
 			service.LocalMihomoStatusFailed,
 			service.LocalMihomoStatusUnavailable,
+			service.LocalMihomoStatusUnresponsive,
 		}, status) {
 			status = service.LocalMihomoStatusUnavailable
+		}
+		if status != service.LocalMihomoStatusFailed {
+			reason = nil
+		}
+		if status != service.LocalMihomoStatusPending {
+			phase = ""
+		}
+		if status != service.LocalMihomoStatusReady {
+			applied = 0
 		}
 		domain := domains[instance.NodeName]
 		domain = strings.TrimPrefix(domain, "https://")
@@ -85,7 +113,9 @@ func buildProxyClusterView(ctx context.Context) (*proxyClusterView, error) {
 			Domain:  domain,
 			Online:  online,
 			Status:  status,
+			Phase:   phase,
 			Applied: max(0, applied),
+			Reason:  reason,
 		})
 	}
 	slices.SortFunc(nodes, func(a, b proxyClusterNodeView) int { return strings.Compare(a.Name, b.Name) })
@@ -123,10 +153,10 @@ func SetProxyClusterMihomo(c *gin.Context) {
 	}
 	markAuditLogged(c)
 	_ = service.PublishNodeEgressRuntimeSnapshot(c.Request.Context())
-	reconcileCtx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
-	service.ReconcileLocalMihomoNow(reconcileCtx)
-	cancel()
-	service.TriggerLocalMihomoReconcile()
+	// The switch is saved; the local kernel start and the push run in the
+	// background so the request returns right away and the dialog can close.
+	// Other instances converge through their own reconcilers on the sync topic.
+	service.ReconcileLocalMihomoAsync()
 	view, err := buildProxyClusterView(c.Request.Context())
 	if err != nil {
 		proxyWriteError(c, err)

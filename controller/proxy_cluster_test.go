@@ -95,3 +95,55 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	assert.False(t, cluster.LocalEnabled)
 	assert.Equal(t, "disabled", cluster.Nodes[0].Status)
 }
+
+// TestProxyClusterViewReportsProgressAndReasons proves the cluster view carries
+// each instance's pending phase, failure reason and unresponsive projection so
+// the settings dialog reads progress without blocking on the start.
+func TestProxyClusterViewReportsProgressAndReasons(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-controller-cluster-secret-32bytes!!")
+	prevNodeName := common.NodeName
+	common.NodeName = "cluster-node-local"
+	t.Cleanup(func() { common.NodeName = prevNodeName })
+	setupAdminUserTest(t)
+	prepareProxyEgressHandlerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
+	now := common.GetTimestamp()
+	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{
+		ControllerURL: common.GetPointer(model.ProxyMihomoLocalController),
+		Secret:        common.GetPointer("synthetic-controller-secret"),
+		LocalSecret:   common.GetPointer("synthetic-local-listener-secret"),
+		LocalEnabled:  common.GetPointer(true),
+	})
+	require.NoError(t, err)
+
+	// Instance A is online and reported a phase; instance B is online, never
+	// reported progress within 60 seconds; instance C is online and failed with a
+	// bounded reason.
+	phaseInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: "pending", Phase: "applying"}})
+	require.NoError(t, err)
+	staleInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: "pending", Phase: "waiting"}})
+	require.NoError(t, err)
+	failedInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: "failed", Reason: &service.LocalMihomoReason{Code: service.LocalMihomoReasonProcessExited, Exit: "3"}}})
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-a", StartedAt: now, LastSeenAt: now, Info: string(phaseInfo)}).Error)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-b", StartedAt: now, LastSeenAt: now, Info: string(staleInfo)}).Error)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-c", StartedAt: now, LastSeenAt: now, Info: string(failedInfo)}).Error)
+	// The stale report uses an old LastSeenAt, still within the online window.
+	require.NoError(t, model.DB.Model(&model.SystemInstance{}).Where("node_name = ?", "cluster-node-b").Update("last_seen_at", now-61).Error)
+
+	ctx := t.Context()
+	view, err := buildProxyClusterView(ctx)
+	require.NoError(t, err)
+	require.True(t, view.LocalEnabled)
+	statuses := map[string]proxyClusterNodeView{}
+	for _, node := range view.Nodes {
+		statuses[node.Name] = node
+	}
+	assert.Equal(t, "pending", statuses["cluster-node-a"].Status)
+	assert.Equal(t, "applying", statuses["cluster-node-a"].Phase)
+	assert.Equal(t, "unresponsive", statuses["cluster-node-b"].Status)
+	assert.Equal(t, "failed", statuses["cluster-node-c"].Status)
+	require.NotNil(t, statuses["cluster-node-c"].Reason)
+	assert.Equal(t, service.LocalMihomoReasonProcessExited, statuses["cluster-node-c"].Reason.Code)
+	assert.Equal(t, "3", statuses["cluster-node-c"].Reason.Exit)
+}

@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"gopkg.in/yaml.v3"
 )
 
@@ -39,6 +41,27 @@ var (
 	ErrManagedMihomoUnavailable = errors.New("managed mihomo process is unavailable")
 	ErrManagedMihomoExited      = errors.New("managed mihomo process exited during startup")
 )
+
+// managedMihomoStartError keeps a bounded reason code next to the sentinel
+// errors so every caller keeps errors.Is while the instance heartbeat names
+// the failing stage. No stderr text, secret or absolute path is stored here.
+type managedMihomoStartError struct {
+	sentinel error
+	code     string
+	detail   string
+	exitCode int
+}
+
+func (err *managedMihomoStartError) Error() string { return err.sentinel.Error() }
+func (err *managedMihomoStartError) Unwrap() error { return err.sentinel }
+
+func newManagedMihomoStartError(code, detail string, cause error) error {
+	sentinel := cause
+	if code == LocalMihomoReasonConfigRejected {
+		sentinel = ErrManagedMihomoExited
+	}
+	return &managedMihomoStartError{sentinel: sentinel, code: code, detail: detail, exitCode: -1}
+}
 
 // ManagedMihomoProcess owns exactly one kernel child process per node. Ensure is
 // idempotent and safe to call concurrently; Stop is safe to call repeatedly.
@@ -163,31 +186,31 @@ func (process *ManagedMihomoProcess) runningLocked() bool {
 // reply. The caller holds process.mu.
 func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 	if err := managedMihomoPlatformSupported(); err != nil {
-		return err
+		return newManagedMihomoStartError(LocalMihomoReasonBinaryMissing, "", ErrManagedMihomoUnavailable)
 	}
 	binary := process.binary()
 	if !filepath.IsAbs(binary) {
-		return ErrManagedMihomoUnavailable
+		return newManagedMihomoStartError(LocalMihomoReasonBinaryMissing, "", ErrManagedMihomoUnavailable)
 	}
 	info, err := os.Stat(binary)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		return ErrManagedMihomoUnavailable
+		return newManagedMihomoStartError(LocalMihomoReasonBinaryMissing, "", ErrManagedMihomoUnavailable)
 	}
 	workDir := process.workDir()
 	if !filepath.IsAbs(workDir) {
-		return ErrManagedMihomoUnavailable
+		return newManagedMihomoStartError(LocalMihomoReasonWorkDirUnwritable, "", ErrManagedMihomoUnavailable)
 	}
 	dirInfo, err := os.Lstat(workDir)
 	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 || dirInfo.Mode().Perm()&0o077 != 0 {
-		return ErrManagedMihomoUnavailable
+		return newManagedMihomoStartError(LocalMihomoReasonWorkDirUnwritable, "", ErrManagedMihomoUnavailable)
 	}
 	controller := process.controller()
 	host, port, err := net.SplitHostPort(controller)
 	if err != nil || host != "127.0.0.1" {
-		return ErrManagedMihomoUnavailable
+		return newManagedMihomoStartError(LocalMihomoReasonConfigRejected, "", ErrManagedMihomoUnavailable)
 	}
 	if value, err := strconv.Atoi(port); err != nil || value < 1024 || value > 65535 || strconv.Itoa(value) != port {
-		return ErrManagedMihomoUnavailable
+		return newManagedMihomoStartError(LocalMihomoReasonConfigRejected, "", ErrManagedMihomoUnavailable)
 	}
 
 	secret, err := common.GenerateRandomCharsKey(managedMihomoSecretLength)
@@ -235,13 +258,16 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 	}
 	if err := os.WriteFile(configPath, content, 0o600); err != nil {
 		clear(content)
-		return ErrManagedMihomoUnavailable
+		return newManagedMihomoStartError(LocalMihomoReasonWorkDirUnwritable, "", ErrManagedMihomoUnavailable)
 	}
 	clear(content)
 	// WriteFile only applies its mode on creation; an existing file keeps its
 	// old permissions, so the owner-only mode is enforced explicitly.
 	if err := os.Chmod(configPath, 0o600); err != nil {
-		return ErrManagedMihomoUnavailable
+		return newManagedMihomoStartError(LocalMihomoReasonWorkDirUnwritable, "", ErrManagedMihomoUnavailable)
+	}
+	if managedMihomoPortInUse(controller) {
+		return newManagedMihomoStartError(LocalMihomoReasonPortInUse, "", ErrManagedMihomoUnavailable)
 	}
 
 	// The child gets a closed environment: no inherited secrets and no network
@@ -250,14 +276,14 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 	cmd := exec.CommandContext(childContext, binary, "-d", workDir, "-f", configPath)
 	cmd.Dir = workDir
 	cmd.Env = []string{"HOME=" + workDir, "TZ=UTC"}
-	// Leaving Stdout/Stderr nil connects them directly to os.DevNull without
-	// allocating pipes or waiting on inherited pipe descriptors during reap.
-	cmd.Stdout, cmd.Stderr = nil, nil
+	stderr := &boundedMihomoStderr{limit: 2048}
+	cmd.Stdout = nil
+	cmd.Stderr = stderr
 	cmd.Cancel = func() error { return cmd.Process.Kill() }
 	cmd.WaitDelay = managedMihomoStopWait
 	if err := cmd.Start(); err != nil {
 		cancel()
-		return ErrManagedMihomoUnavailable
+		return newManagedMihomoStartError(LocalMihomoReasonBinaryMissing, "", ErrManagedMihomoUnavailable)
 	}
 	exited := make(chan struct{})
 	process.cmd, process.secret, process.cancel, process.exited, process.lastExit = cmd, secret, cancel, exited, ""
@@ -275,6 +301,7 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 			process.lastExit = managedMihomoExitClass(waitErr)
 		}
 		process.mu.Unlock()
+		managedMihomoLogStderr(waitErr, stderr.String(), secret)
 	}()
 	// Parent lifetime owns the child. This watcher is the shutdown and cleanup
 	// path: cancellation kills and reaps the process, and it disappears with
@@ -291,7 +318,7 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 	for {
 		if !time.Now().Before(deadline) {
 			process.stopChildLocked()
-			return ErrManagedMihomoUnavailable
+			return newManagedMihomoStartError(LocalMihomoReasonStartTimeout, "", ErrManagedMihomoUnavailable)
 		}
 		probeCtx, probeCancel := context.WithTimeout(ctx, min(time.Until(deadline), 2*time.Second))
 		readyErr := process.waitControllerReady(probeCtx, secret)
@@ -301,19 +328,154 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 		}
 		if ctx.Err() != nil {
 			process.stopChildLocked()
-			return ErrManagedMihomoUnavailable
+			return newManagedMihomoStartError(LocalMihomoReasonStartTimeout, "", ErrManagedMihomoUnavailable)
 		}
 		select {
 		case <-exited:
-			return ErrManagedMihomoExited
-		default:
-		}
-		select {
-		case <-exited:
-			return ErrManagedMihomoExited
+			return process.startFailure(errExitFailure, stderr.String())
 		case <-time.After(min(200*time.Millisecond, max(time.Until(deadline), time.Millisecond))):
 		}
 	}
+}
+
+var errExitFailure = errors.New("child exited")
+
+// startFailure turns a child exit into a bounded reason. A non-zero exit
+// normally means the generated configuration was rejected; a zero exit before
+// the controller answered is still reported as a process exit with code 0.
+func (process *ManagedMihomoProcess) startFailure(_ error, stderrText string) error {
+	failure := &managedMihomoStartError{sentinel: ErrManagedMihomoExited, code: LocalMihomoReasonProcessExited, exitCode: -1}
+	process.mu.Lock()
+	class := process.lastExit
+	process.mu.Unlock()
+	if code, ok := managedMihomoExitCode(class); ok {
+		failure.exitCode = code
+	}
+	if stderrIndicatesInvalidConfig(stderrText) {
+		failure.code = LocalMihomoReasonConfigRejected
+	}
+	return failure
+}
+
+// boundedMihomoStderr keeps at most the head of the child's stderr for
+// classification and a sanitized server log line. It never blocks.
+type boundedMihomoStderr struct {
+	limit int
+	mu    sync.Mutex
+	buf   []byte
+}
+
+func (buffer *boundedMihomoStderr) Write(data []byte) (int, error) {
+	buffer.mu.Lock()
+	remaining := buffer.limit - len(buffer.buf)
+	if remaining > 0 {
+		buffer.buf = append(buffer.buf, data[:min(len(data), remaining)]...)
+	}
+	buffer.mu.Unlock()
+	return len(data), nil
+}
+
+func (buffer *boundedMihomoStderr) String() string {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return string(append([]byte(nil), buffer.buf...))
+}
+
+// stderrIndicatesInvalidConfig recognizes the kernel's own config rejection
+// wording only; the text never leaves the process classification.
+func stderrIndicatesInvalidConfig(stderrText string) bool {
+	lower := strings.ToLower(stderrText)
+	return strings.Contains(lower, "config") && (strings.Contains(lower, "error") ||
+		strings.Contains(lower, "invalid") || strings.Contains(lower, "yaml") || strings.Contains(lower, "unmarshal"))
+}
+
+// managedMihomoLogStderr writes a bounded, sanitized diagnostic to the server
+// log. Tokens, passwords, URLs and long opaque runs are replaced before the
+// line is emitted; instance heartbeats never carry this text.
+func managedMihomoLogStderr(waitErr error, stderrText, secret string) {
+	cleaned := sanitizeMihomoStderr(stderrText, secret)
+	if cleaned == "" {
+		return
+	}
+	logger.LogWarn(context.Background(), "managed mihomo exited (%s): %s", managedMihomoExitClass(waitErr), cleaned)
+}
+
+func sanitizeMihomoStderr(stderrText, secret string) string {
+	text := strings.TrimSpace(stderrText)
+	if text == "" {
+		return ""
+	}
+	if secret != "" {
+		text = strings.ReplaceAll(text, secret, "[redacted]")
+	}
+	if len(text) > 1024 {
+		text = text[:1024]
+	}
+	text = strings.ReplaceAll(text, "\r", " ")
+	text = strings.ReplaceAll(text, "\n", " | ")
+	replacements := []struct {
+		prefix string
+		label  string
+	}{
+		{"http://", "[url]"}, {"https://", "[url]"}, {"://", "[url]"},
+		{"password=", "password=[redacted]"}, {"password:", "password: [redacted]"},
+		{"secret=", "secret=[redacted]"}, {"secret:", "secret: [redacted]"},
+		{"token=", "token=[redacted]"}, {"token:", "token: [redacted]"},
+		{"authorization:", "authorization: [redacted]"},
+	}
+	for _, item := range replacements {
+		text = redactMihomoStderrValue(text, item.prefix, item.label)
+	}
+	words := strings.Fields(text)
+	for i, word := range words {
+		if len(word) >= 32 && !strings.ContainsAny(word, ". |:") {
+			words[i] = "[redacted]"
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+func redactMihomoStderrValue(text, key, label string) string {
+	lower := strings.ToLower(text)
+	needle := strings.ToLower(key)
+	for {
+		index := strings.Index(lower, needle)
+		if index < 0 {
+			return text
+		}
+		start := index + len(needle)
+		end := start
+		for end < len(text) && !strings.ContainsRune(" \t\r\n|\"'", rune(text[end])) {
+			end++
+		}
+		text = label + text[end:]
+		lower = strings.ToLower(text)
+	}
+}
+
+// managedMihomoPortInUse reports whether the fixed controller port already
+// refuses a new loopback listener. A port owned by another process is the
+// common single-host conflict and is reported separately from config errors.
+func managedMihomoPortInUse(controller string) bool {
+	listener, err := net.Listen("tcp", controller)
+	if err != nil {
+		return strings.Contains(err.Error(), "address already in use") || strings.Contains(err.Error(), "bind:")
+	}
+	_ = listener.Close()
+	return false
+}
+
+// managedMihomoExitCode decodes the bounded exit class produced by
+// managedMihomoExitClass without keeping raw stderr.
+func managedMihomoExitCode(class string) (int, bool) {
+	if !strings.HasPrefix(class, "exit") {
+		return 0, false
+	}
+	code, err := strconv.Atoi(strings.TrimPrefix(class, "exit"))
+	if err != nil {
+		return 0, false
+	}
+	return code, true
 }
 
 // stopChildLocked kills the current child and waits for it to be reaped. It
