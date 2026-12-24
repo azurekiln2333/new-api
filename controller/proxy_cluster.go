@@ -13,13 +13,13 @@ import (
 )
 
 type proxyClusterNodeView struct {
-	Name    string                      `json:"name"`
-	Domain  string                      `json:"domain"`
-	Online  bool                        `json:"online"`
-	Status  string                      `json:"status"`
-	Phase   string                      `json:"phase,omitempty"`
-	Applied int                         `json:"applied"`
-	Reason  *service.LocalMihomoReason  `json:"reason,omitempty"`
+	Name    string                     `json:"name"`
+	Domain  string                     `json:"domain"`
+	Online  bool                       `json:"online"`
+	Status  string                     `json:"status"`
+	Phase   string                     `json:"phase,omitempty"`
+	Applied int                        `json:"applied"`
+	Reason  *service.LocalMihomoReason `json:"reason,omitempty"`
 }
 
 type proxyClusterView struct {

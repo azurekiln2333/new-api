@@ -32,7 +32,7 @@ const (
 // values name only the failing stage and never carry node passwords, secrets,
 // subscription URLs or stderr text.
 const (
-	LocalMihomoReasonBinaryMissing    = "binary_missing"
+	LocalMihomoReasonBinaryMissing     = "binary_missing"
 	LocalMihomoReasonWorkDirUnwritable = "workdir_unwritable"
 	LocalMihomoReasonPortInUse         = "port_in_use"
 	LocalMihomoReasonConfigRejected    = "config_rejected"
@@ -46,11 +46,11 @@ const (
 // LocalMihomoReason is the bounded failure detail published with a failed
 // instance status.
 type LocalMihomoReason struct {
-	Code    string `json:"code"`
-	Detail  string `json:"detail,omitempty"`
-	Exit    string `json:"exit,omitempty"`
-	Node    string `json:"node,omitempty"`
-	Port    int    `json:"port,omitempty"`
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+	Exit   string `json:"exit,omitempty"`
+	Node   string `json:"node,omitempty"`
+	Port   int    `json:"port,omitempty"`
 }
 
 // SystemInstanceMihomoInfo reports this instance's local managed Mihomo status
