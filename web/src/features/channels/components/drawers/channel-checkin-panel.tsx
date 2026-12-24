@@ -471,9 +471,6 @@ function CheckinScheduleEditor(props: {
   channelId: number
   summary: ChannelCheckinSummary
   canOperate: boolean
-  siteType: SiteAccountPlatform
-  siteUrl: string
-  busy: boolean
   onSaved: (summary: ChannelCheckinSummary) => void
 }) {
   const { t } = useTranslation()
@@ -539,7 +536,7 @@ function CheckinScheduleEditor(props: {
   })
 
   function submit(): void {
-    if (!props.canOperate || save.isPending || props.busy) return
+    if (!props.canOperate || save.isPending) return
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dailyTime.trim())) {
       setFieldError(t('Enter a time in HH:MM, for example 08:00.'))
       setFieldErrorTarget('daily_time')
@@ -678,7 +675,7 @@ function CheckinScheduleEditor(props: {
         <Button
           type='button'
           size='sm'
-          disabled={!props.canOperate || save.isPending || props.busy || !dirty}
+          disabled={!props.canOperate || save.isPending || !dirty}
           onClick={submit}
         >
           {save.isPending ? t('Saving...') : t('Save schedule')}
@@ -688,7 +685,7 @@ function CheckinScheduleEditor(props: {
             type='button'
             variant='outline'
             size='sm'
-            disabled={!props.canOperate || props.busy}
+            disabled={!props.canOperate}
             onClick={() => {
               setDailyTime(serverSchedule.dailyTime)
               setTimeZone(serverSchedule.timeZone)
@@ -1222,7 +1219,7 @@ function ChannelCheckinContent(props: {
           key={`${summary.result}|${summary.human_reason ?? ''}|${summary.account_id ?? 0}`}
           channelId={props.channelId}
           siteType={props.siteType}
-          siteUrl={props.siteUrl ?? ''}
+          siteUrl={summary.site_url?.trim() || props.siteUrl || ''}
           canOperate={props.canOperate}
           canBind={props.canBind}
           pending={pending || operating || request.isPending}
@@ -1245,9 +1242,6 @@ function ChannelCheckinContent(props: {
           channelId={props.channelId}
           summary={summary}
           canOperate={props.canOperate}
-          siteType={props.siteType}
-          siteUrl={props.siteUrl ?? ''}
-          busy={request.isPending || pending || operating}
           onSaved={(next) => {
             client.setQueryData(queryKey, next)
           }}

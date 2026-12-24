@@ -1948,6 +1948,68 @@ describe('ChannelDetailsDrawer', () => {
     )
   })
 
+  it('saves the schedule while a manual check-in is still pending', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        pending_action: 'check',
+        result: '',
+        daily_time: '08:00',
+        time_zone: 'UTC',
+        jitter_minutes: 0,
+        paused: false,
+      })
+    )
+    const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
+      const input = body as {
+        daily_time: string
+        time_zone: string
+        jitter_minutes: number
+        paused: boolean
+      }
+      if (url !== '/api/channel/7/checkin/schedule') {
+        throw new Error(`unexpected put: ${url}`)
+      }
+      return {
+        data: {
+          success: true,
+          data: checkinSummary({
+            ...input,
+            pending_action: 'check',
+            result: '',
+          }),
+        },
+      }
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const timeInput = await within(panel).findByLabelText('Daily check-in time')
+    const user = userEvent.setup()
+    await user.clear(timeInput)
+    await user.type(timeInput, '10:15')
+    const saveButton = within(panel).getByRole('button', {
+      name: 'Save schedule',
+    })
+    // The queued manual request locks Check status and Check in, not the plan:
+    // a saved plan only recalculates the next run and leaves the running
+    // check-in untouched.
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeDisabled()
+    expect(saveButton).toBeEnabled()
+    await user.click(saveButton)
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/channel/7/checkin/schedule',
+        expect.objectContaining({ daily_time: '10:15' }),
+        expect.any(Object)
+      )
+    )
+  })
+
   it('validates the schedule fields locally before sending', async () => {
     mockDetailApi(
       usageWithModels,
@@ -2077,6 +2139,7 @@ describe('ChannelDetailsDrawer', () => {
       checkinSummary({
         result: 'requires_human',
         human_reason: 'site_challenge',
+        site_url: 'https://canonical.example.invalid',
       })
     )
     renderDrawer({
@@ -2092,9 +2155,11 @@ describe('ChannelDetailsDrawer', () => {
         'The site needs a person to complete its verification before check-in can continue.'
       )
     ).toBeVisible()
+    // The server's canonical site URL is the one the challenge happened on,
+    // so the link follows the summary rather than the raw channel base URL.
     expect(
       within(panel).getByRole('link', { name: 'Open site' })
-    ).toHaveAttribute('href', 'https://site.example.invalid')
+    ).toHaveAttribute('href', 'https://canonical.example.invalid')
     expect(
       within(panel).queryByLabelText('Verification code')
     ).not.toBeInTheDocument()
