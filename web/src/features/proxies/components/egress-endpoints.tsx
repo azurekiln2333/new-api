@@ -38,7 +38,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   Tooltip,
   TooltipContent,
@@ -90,13 +89,6 @@ const REACH_DOT_CLASS_NAME: Record<'online' | 'offline', string> = {
   offline: 'bg-amber-500',
 }
 
-const VISIBILITY_GROUP_CLASS =
-  'bg-muted h-8 max-w-full shrink-0 overflow-x-auto rounded-lg p-[3px]'
-const VISIBILITY_ITEM_CLASS =
-  'text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground dark:aria-pressed:bg-input/40 h-full gap-1.5 rounded-md px-2.5 hover:bg-transparent aria-pressed:shadow-none'
-const VISIBILITY_COUNT_CLASS =
-  'bg-foreground/[0.06] group-aria-pressed/toggle:bg-primary/10 group-aria-pressed/toggle:text-primary min-w-5 rounded-full px-1.5 text-center text-xs tabular-nums'
-
 const NATURAL_NAME_COLLATOR = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: 'base',
@@ -114,10 +106,10 @@ function endpointLocal(endpoint: EgressEndpoint, selfNodeName?: string) {
 }
 
 /**
- * The egress node table: online/stale visibility toggle persisted in
- * localStorage, keyword search, batch test and batch domain edit. Rows are
- * ordered master first then natural name; a polling refresh never replaces a
- * domain draft that is being edited.
+ * The egress node table: a single Show stale (N) switch persisted in
+ * localStorage (unpressed by default hides stale nodes), keyword search, batch
+ * test and batch domain edit. Rows are ordered master first then natural name;
+ * a polling refresh never replaces a domain draft that is being edited.
  *
  * Reachability is decided by the instance heartbeat first and the standalone
  * domain second, the same rule as the system-instance heartbeat check.
@@ -262,30 +254,20 @@ export function EgressEndpointsPanel(props: {
             aria-label={t('Search egress nodes')}
             className='h-8 max-w-[240px] min-w-0 flex-1 sm:max-w-[320px]'
           />
-          <ToggleGroup
-            value={[visibility]}
-            onValueChange={(value) => {
-              const next = value[0]
-              if (next !== 'online' && next !== 'all') return
-              changeVisibility(next)
-            }}
-            aria-label={t('Filter egress nodes by status')}
-            spacing={1}
-            className={VISIBILITY_GROUP_CLASS}
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            aria-pressed={visibility === 'all'}
+            disabled={offlineCount === 0}
+            onClick={() =>
+              changeVisibility(visibility === 'all' ? 'online' : 'all')
+            }
           >
-            <ToggleGroupItem value='all' className={VISIBILITY_ITEM_CLASS}>
-              {t('All')}{' '}
-              <span className={VISIBILITY_COUNT_CLASS}>
-                {formatNumber(endpoints.length, locale)}
-              </span>
-            </ToggleGroupItem>
-            <ToggleGroupItem value='online' className={VISIBILITY_ITEM_CLASS}>
-              {t('Show stale')}{' '}
-              <span className={VISIBILITY_COUNT_CLASS}>
-                {formatNumber(offlineCount, locale)}
-              </span>
-            </ToggleGroupItem>
-          </ToggleGroup>
+            {t('Show stale ({{count}})', {
+              count: formatNumber(offlineCount, locale),
+            })}
+          </Button>
           <span className='text-muted-foreground text-xs tabular-nums'>
             {t('{{online}} online', {
               online: formatNumber(onlineCount, locale),

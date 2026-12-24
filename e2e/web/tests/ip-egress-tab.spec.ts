@@ -181,8 +181,8 @@ for (const width of [1440, 390]) {
       .poll(() => nodeOrder(page, width))
       .toEqual(['z-master', 'domain-broken', 'heartbeat-only', 'worker-b'])
     await expect(nodeItem(page, width, 'stale-node')).toHaveCount(0)
-    const toggle = page.getByRole('button', { name: /^Show stale/ })
-    await expect(toggle).toHaveText('1')
+    const toggle = page.getByRole('button', { name: 'Show stale (1)' })
+    await expect(toggle).toBeVisible()
     await expect(toggle).toHaveAttribute('aria-pressed', 'false')
 
     const master = nodeItem(page, width, 'z-master')
@@ -226,14 +226,21 @@ for (const width of [1440, 390]) {
     ).toBeVisible()
     await expect(nodeItem(page, width, 'stale-node')).toBeVisible()
     await expect(
-      page.getByRole('button', { name: /^Show stale/ })
+      page.getByRole('button', { name: 'Show stale (1)' })
     ).toHaveAttribute('aria-pressed', 'true')
+
+    // Pressing it again hides the stale rows and remembers the choice too.
+    await page.getByRole('button', { name: 'Show stale (1)' }).click()
+    await expect(nodeItem(page, width, 'stale-node')).toHaveCount(0)
+    await expect(
+      page.getByRole('button', { name: 'Show stale (1)' })
+    ).toHaveAttribute('aria-pressed', 'false')
 
     // The tab's own column scrolls down to the region groups section.
     const scroller = page
       .locator('div.overflow-y-auto')
       .filter({
-        has: page.getByRole('button', { name: /^Show stale/ }).first(),
+        has: page.getByRole('button', { name: 'Show stale (1)' }).first(),
       })
       .first()
     const metrics = await scroller.evaluate((element) => ({

@@ -216,7 +216,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-test('a node whose heartbeat went stale is hidden by default and the all filter restores it', async () => {
+test('a node whose heartbeat went stale is hidden by default and the Show stale toggle reveals it', async () => {
   const user = userEvent.setup()
   const stale = node({
     id: '14',
@@ -224,24 +224,40 @@ test('a node whose heartbeat went stale is hidden by default and the all filter 
     name: 'hk-02',
     instance_online: false,
     // The server keeps an old probe state on a stale row; the heartbeat still
-    // decides reachability, so the row must stay hidden until "All".
+    // decides reachability, so the row must stay hidden until the toggle.
     probe_state: 'online',
   })
   renderPanel([node(), stale])
   expect(screen.getByText('hk-1')).toBeVisible()
   expect(screen.queryByText('hk-02')).not.toBeInTheDocument()
-  // Counts follow the same heartbeat rule: Online 1, All 2, Stale 1.
-  expect(screen.getByRole('button', { name: /^Show stale/ })).toHaveTextContent(
-    '1'
-  )
-  expect(screen.getByRole('button', { name: /^All/ })).toHaveTextContent('2')
+  // One switch: unpressed by default, label carries the stale count.
+  const toggle = screen.getByRole('button', { name: 'Show stale (1)' })
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  expect(toggle).toBeEnabled()
+  expect(screen.getByText('1 online')).toBeVisible()
 
-  await user.click(screen.getByRole('button', { name: /^All/ }))
+  await user.click(toggle)
   expect(await screen.findByText('hk-02')).toBeVisible()
-  expect(screen.getByRole('button', { name: /^Show stale/ })).toHaveAttribute(
-    'aria-pressed',
-    'false'
-  )
+  expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  expect(readEgressVisibility()).toBe('all')
+
+  // Pressing again hides the stale rows and remembers the online choice.
+  await user.click(toggle)
+  expect(screen.queryByText('hk-02')).not.toBeInTheDocument()
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  expect(readEgressVisibility()).toBe('online')
+})
+
+test('with no stale nodes the Show stale switch is disabled and reads 0', async () => {
+  const user = userEvent.setup()
+  renderPanel([node()])
+  const toggle = screen.getByRole('button', { name: 'Show stale (0)' })
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  expect(toggle).toBeDisabled()
+  await user.click(toggle)
+  expect(screen.getByText('hk-1')).toBeVisible()
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  expect(readEgressVisibility()).toBe('online')
 })
 
 test('a live node that was never probed stays listed and reads Online', () => {
@@ -261,10 +277,9 @@ test('a live node that was never probed stays listed and reads Online', () => {
   renderPanel([unchecked])
   expect(screen.getByText('newapi-node-hk02')).toBeVisible()
   // A live node without a domain is online, so nothing is hidden as stale.
-  expect(screen.getByRole('button', { name: /^Show stale/ })).toHaveTextContent(
-    '0'
-  )
-  expect(screen.getByRole('button', { name: /^All/ })).toHaveTextContent('1')
+  const toggle = screen.getByRole('button', { name: 'Show stale (0)' })
+  expect(toggle).toBeDisabled()
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
   expect(screen.queryByText('Not checked')).not.toBeInTheDocument()
 })
 
@@ -338,10 +353,16 @@ test('group online counts use the same heartbeat rule as the node list', () => {
 
 test('the online/all choice is remembered across a reload', async () => {
   const user = userEvent.setup()
+  const stale = node({
+    id: '14',
+    source_key: 'hk-02',
+    name: 'hk-02',
+    instance_online: false,
+  })
   const first = render(
     <ProxySessionContext.Provider value={session()}>
       <EgressEndpointsPanel
-        endpoints={[node(), failingNode]}
+        endpoints={[node(), stale]}
         isPending={false}
         isError={false}
         loaded
@@ -349,12 +370,12 @@ test('the online/all choice is remembered across a reload', async () => {
       />
     </ProxySessionContext.Provider>
   )
-  await user.click(screen.getByRole('button', { name: /^All/ }))
+  await user.click(screen.getByRole('button', { name: 'Show stale (1)' }))
   expect(readEgressVisibility()).toBe('all')
   first.unmount()
-  renderPanel([node(), failingNode])
+  renderPanel([node(), stale])
   // A fresh mount reads the stored choice instead of falling back to online.
-  expect(screen.getByText('us-1')).toBeVisible()
+  expect(screen.getByText('hk-02')).toBeVisible()
   expect(readEgressVisibility()).toBe('all')
 })
 
@@ -418,7 +439,7 @@ test('failure reasons keep the HTTP status distinguishable from a timeout', () =
 
 test('a failed row prints the short reason and keeps the last result visible', () => {
   renderPanel([node(), failingNode])
-  // Force the all filter so the failed row is rendered.
+  // Force the show-stale switch on so a stale row would be rendered too.
   const stored = window.localStorage.getItem(EGRESS_VISIBILITY_STORAGE_KEY)
   expect(stored).toBeNull()
   cleanup()
@@ -687,7 +708,7 @@ test('the IP / Egress tab scrolls its own column below the fixed tab bar', async
   )
   expect(await screen.findByText('n-0')).toBeVisible()
   const column = screen
-    .getByRole('button', { name: /All/ })
+    .getByRole('button', { name: /^Show stale/ })
     .closest('.overflow-y-auto')
   expect(column).not.toBeNull()
   expect(column?.className).toContain('min-h-0')
