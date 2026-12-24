@@ -266,8 +266,10 @@ test('sync nodes stays enabled with unchanged settings and locks only while the 
   const sync = await within(dialog).findByRole('button', {
     name: 'Sync nodes',
   })
-  // The button unlocks once the saved settings are loaded.
-  await waitFor(() => expect(sync).toBeEnabled())
+  expect(within(dialog).getByLabelText('Controller URL')).toHaveValue(
+    'http://127.0.0.1:9090'
+  )
+  expect(sync).toBeEnabled()
   const port = within(dialog).getByLabelText('Listener port base')
   await user.clear(port)
   await user.type(port, '17891')
