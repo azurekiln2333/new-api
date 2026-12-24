@@ -10352,5 +10352,7 @@
     "Stopped at the per-run batch limit; cleanup continues at the next check": "Đã dừng ở giới hạn số lô mỗi lần; dọn dẹp tiếp tục ở lần kiểm tra kế tiếp",
     "Stopped at the per-run time limit; cleanup continues at the next check": "Đã dừng ở giới hạn thời gian mỗi lần; dọn dẹp tiếp tục ở lần kiểm tra kế tiếp"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán"
+  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán",
+  "Owner": "Chủ sở hữu",
+  "My keys": "Khóa của tôi"
 }

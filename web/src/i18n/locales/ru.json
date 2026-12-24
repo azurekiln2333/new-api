@@ -10352,5 +10352,7 @@
     "Stopped at the per-run batch limit; cleanup continues at the next check": "Достигнут лимит пакетов за запуск; очистка продолжится при следующей проверке",
     "Stopped at the per-run time limit; cleanup continues at the next check": "Достигнут лимит времени за запуск; очистка продолжится при следующей проверке"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита"
+  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита",
+  "Owner": "Владелец",
+  "My keys": "Мои ключи"
 }

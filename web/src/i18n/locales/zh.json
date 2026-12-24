@@ -10352,5 +10352,7 @@
     "Stopped at the per-run batch limit; cleanup continues at the next check": "已达到单次批数上限，下次检查继续清理",
     "Stopped at the per-run time limit; cleanup continues at the next check": "已达到单次时间上限，下次检查继续清理"
   },
-  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化"
+  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化",
+  "Owner": "归属",
+  "My keys": "我的密钥"
 }

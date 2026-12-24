@@ -10352,5 +10352,7 @@
     "Stopped at the per-run batch limit; cleanup continues at the next check": "Arrêt à la limite de lots par exécution ; le nettoyage reprend à la prochaine vérification",
     "Stopped at the per-run time limit; cleanup continues at the next check": "Arrêt à la limite de temps par exécution ; le nettoyage reprend à la prochaine vérification"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit"
+  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit",
+  "Owner": "Propriétaire",
+  "My keys": "Mes clés"
 }

@@ -10352,5 +10352,7 @@
     "Stopped at the per-run batch limit; cleanup continues at the next check": "1 回の実行のバッチ上限に達しました。次回の確認でクリーンアップを続けます",
     "Stopped at the per-run time limit; cleanup continues at the next check": "1 回の実行の時間上限に達しました。次回の確認でクリーンアップを続けます"
   },
-  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
+  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません",
+  "Owner": "所有者",
+  "My keys": "自分のキー"
 }

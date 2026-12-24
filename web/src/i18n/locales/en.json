@@ -10352,5 +10352,7 @@
     "Stopped at the per-run batch limit; cleanup continues at the next check": "Stopped at the per-run batch limit; cleanup continues at the next check",
     "Stopped at the per-run time limit; cleanup continues at the next check": "Stopped at the per-run time limit; cleanup continues at the next check"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
+  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
+  "Owner": "Owner",
+  "My keys": "My keys"
 }
