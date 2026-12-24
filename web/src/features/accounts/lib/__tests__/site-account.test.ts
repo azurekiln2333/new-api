@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  reportMissingEditableFields,
   siteAccountDefaults,
   siteAccountFields,
   siteAccountMissingCredential,
@@ -125,23 +124,19 @@ describe('check-in site account helpers', () => {
     const defaults = siteAccountDefaults('sub2api', {
       platform: 'newapi',
       type: 'apikey',
-      site_url: 'https://saved.example.com',
-      credentials_masked: { site_url: 'https://saved.example.com' },
+      site_account: { site_url: 'https://saved.example.com' },
     })
     expect(defaults.platform).toBe('newapi')
     expect(defaults.type).toBe('token')
     expect(defaults.site_url).toBe('https://saved.example.com')
-    const redacted = siteAccountDefaults('sub2api', {
-      platform: 'sub2api',
-      credentials_masked: { site_url: '***' },
-    })
-    expect(redacted.site_url).toBe('')
   })
 
   it('detects the saved connection method and seeded site address', () => {
-    expect(
-      siteAccountTypeOf({ credentials_masked: { auth_mode: 'token' } })
-    ).toBe('token')
+    expect(siteAccountTypeOf({ site_account: { auth_mode: 'token' } })).toBe(
+      'token'
+    )
+    expect(siteAccountTypeOf({ type: 'oauth' })).toBe('token')
+    expect(siteAccountTypeOf({ type: 'upstream' })).toBe('password')
     expect(siteAccountTypeOf({ type: 'apikey' })).toBe('token')
     expect(siteAccountTypeOf(undefined)).toBe('password')
     expect(siteAccountFields('sub2api', 'password')).toContain('password')
@@ -156,21 +151,59 @@ describe('check-in site account helpers', () => {
 })
 
 describe('editing an existing check-in site account', () => {
-  const savedMasked = {
-    site_url: 'https://saved.example.com',
-    username: 'alice',
-    email: 'alice@example.com',
-    user_id: '42',
-    password: 'set',
-    auth_mode: 'password',
-  }
+  // Backend shape: every stored credential key is the literal "set" in
+  // credentials_masked; only site_account carries real non-secret values.
   const editingAccount = {
     platform: 'sub2api',
     type: 'upstream',
     name: 'Saved',
     status: 'active',
-    credentials_masked: savedMasked,
+    credentials_masked: {
+      site_url: 'set',
+      username: 'set',
+      email: 'set',
+      user_id: 'set',
+      password: 'set',
+      auth_mode: 'set',
+    },
+    site_account: {
+      site_url: 'https://saved.example.com',
+      username: 'alice',
+      email: 'alice@example.com',
+      user_id: '42',
+      auth_mode: 'password',
+    },
   }
+
+  it('never copies the set placeholder into the form', () => {
+    const defaults = siteAccountDefaults('sub2api', editingAccount)
+    expect(defaults.site_url).toBe('https://saved.example.com')
+    expect(defaults.username).toBe('alice')
+    expect(defaults.email).toBe('alice@example.com')
+    expect(defaults.user_id).toBe('42')
+    expect(JSON.stringify(defaults)).not.toContain('"set"')
+  })
+
+  it('reads auth_mode from site_account, not credentials_masked', () => {
+    const importedToken = {
+      platform: 'newapi',
+      type: 'oauth',
+      name: 'Imported',
+      status: 'active',
+      credentials_masked: { auth_mode: 'set', access_token: 'set' },
+      site_account: {
+        site_url: 'https://newapi.example.com',
+        user_id: '42',
+        auth_mode: 'token',
+      },
+    }
+    expect(siteAccountTypeOf(importedToken)).toBe('token')
+    const defaults = siteAccountDefaults('newapi', importedToken)
+    expect(defaults.type).toBe('token')
+    expect(defaults.site_url).toBe('https://newapi.example.com')
+    expect(defaults.user_id).toBe('42')
+    expect(JSON.stringify(defaults)).not.toContain('"set"')
+  })
 
   it('saves an edit that only changes the name without re-entering secrets', () => {
     const schema = siteAccountSchema(t, {
@@ -193,7 +226,10 @@ describe('editing an existing check-in site account', () => {
       ...siteAccountDefaults('newapi', {
         platform: 'newapi',
         type: 'apikey',
-        credentials_masked: { site_url: 'https://saved.example.com' },
+        site_account: {
+          site_url: 'https://saved.example.com',
+          auth_mode: 'token',
+        },
       }),
       name: 'Saved',
       type: 'token',
@@ -217,6 +253,62 @@ describe('editing an existing check-in site account', () => {
     expect(payload.credentials).not.toHaveProperty('password')
     expect(payload.credentials.site_url).toBe('https://saved.example.com')
     expect(payload.credentials.username).toBe('alice')
+    expect(JSON.stringify(payload)).not.toContain('"set"')
+  })
+
+  it('keeps an imported token account as token when editing its notes only', () => {
+    const account = {
+      platform: 'newapi',
+      type: 'oauth',
+      name: 'Imported',
+      status: 'active',
+      credentials_masked: { access_token: 'set', auth_mode: 'set' },
+      site_account: {
+        site_url: 'https://newapi.example.com',
+        user_id: '42',
+        auth_mode: 'token',
+      },
+    }
+    const values = {
+      ...siteAccountDefaults('newapi', account),
+      notes: 'Updated',
+    }
+    const payload = siteAccountPayload(values, { editing: true, account })
+    expect(payload.type).toBe('apikey')
+    expect(payload.credentials.auth_mode).toBe('token')
+    expect(payload.credentials).not.toHaveProperty('access_token')
+    expect(payload.credentials).not.toHaveProperty('password')
+    expect(JSON.stringify(payload)).not.toContain('"set"')
+  })
+
+  it('saves an edit of a sub2api token account that only stores a refresh token', () => {
+    const account = {
+      platform: 'sub2api',
+      type: 'oauth',
+      name: 'Refresh',
+      status: 'active',
+      credentials_masked: { refresh_token: 'set', auth_mode: 'set' },
+      site_account: {
+        site_url: 'https://sub.example.com',
+        username: 'alice',
+        auth_mode: 'token',
+      },
+    }
+    const schema = siteAccountSchema(t, {
+      editing: true,
+      saved: siteAccountSavedSecrets(account),
+    })
+    const defaults = siteAccountDefaults('sub2api', account)
+    expect(defaults.type).toBe('token')
+    const parsed = schema.safeParse({ ...defaults, notes: 'Renamed' })
+    expect(parsed.success).toBe(true)
+    const payload = siteAccountPayload(
+      { ...defaults, notes: 'Renamed' },
+      { editing: true, account }
+    )
+    expect(payload.type).toBe('apikey')
+    expect(payload.credentials.auth_mode).toBe('token')
+    expect(payload.credentials).not.toHaveProperty('refresh_token')
   })
 
   it('switches to token mode only when a new token is entered on edit', () => {
@@ -235,55 +327,59 @@ describe('editing an existing check-in site account', () => {
     expect(payload.credentials.access_token).toBe('new-token')
   })
 
-  it('restores non-secret identity fields and re-sends missing ones the server needs', () => {
-    const masked = { site_url: 'https://saved.example.com' }
+  it('keeps password mode when a token is refreshed on a password account', () => {
+    const account = { ...editingAccount, platform: 'newapi' }
+    const payload = siteAccountPayload(
+      { ...siteAccountDefaults('newapi', account), access_token: 'new-token' },
+      { editing: true, account }
+    )
+    expect(payload.type).toBe('upstream')
+    expect(payload.credentials.auth_mode).toBe('password')
+    expect(payload.credentials.access_token).toBe('new-token')
+  })
+
+  it('asks for a password before moving a token account to password mode', () => {
+    expect(
+      siteAccountMissingCredential(
+        'newapi',
+        'password',
+        { site_url: 'https://saved.example.com', user_id: '42' },
+        { editing: true, saved: { access_token: 'set' } }
+      )
+    ).toBe('password')
+  })
+
+  it('shows empty fields when the server returned no site_account values', () => {
     const account = {
       platform: 'newapi',
       type: 'upstream',
       name: 'Saved',
       status: 'active',
-      credentials_masked: masked,
+      credentials_masked: { site_url: 'set', username: 'set' },
+      site_account: {
+        site_url: 'https://saved.example.com',
+        auth_mode: 'password',
+      },
     }
     const defaults = siteAccountDefaults('newapi', account)
     expect(defaults.username).toBe('')
-    expect(reportMissingEditableFields(account)).toEqual([
-      'username',
-      'email',
-      'user_id',
-    ])
-    const echoed = siteAccountDefaults('newapi', {
-      ...account,
-      credentials_masked: {
-        site_url: 'https://saved.example.com',
-        username: 'saved-user',
-        email: 'saved@example.com',
-      },
-    })
-    expect(echoed.username).toBe('saved-user')
-    expect(echoed.email).toBe('saved@example.com')
-    expect(
-      reportMissingEditableFields({
-        ...account,
-        credentials_masked: {
-          site_url: 'https://saved.example.com',
-          username: 'saved-user',
-          email: 'saved@example.com',
-        },
-      })
-    ).toEqual(['user_id'])
+    expect(defaults.email).toBe('')
+    expect(defaults.user_id).toBe('')
+    expect(defaults.site_url).toBe('https://saved.example.com')
     const payload = siteAccountPayload(
       { ...defaults, password: 'new-password' },
       { editing: true, account }
     )
     expect(payload.credentials.site_url).toBe('https://saved.example.com')
     expect(payload.credentials.password).toBe('new-password')
+    expect(JSON.stringify(payload)).not.toContain('"set"')
   })
 
   it('allows a sub2api token account that only carries a refresh token', () => {
     const values = {
       ...siteAccountDefaults('sub2api'),
       name: 'Refresh only',
-      type: 'token',
+      type: 'token' as const,
       site_url: 'https://sub.example.com',
       access_token: '',
       refresh_token: 'refresh-only',

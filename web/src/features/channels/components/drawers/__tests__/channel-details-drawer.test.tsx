@@ -1829,6 +1829,11 @@ describe('ChannelDetailsDrawer', () => {
         pending: '',
       },
       { result: 'unavailable', label: 'Check-in unavailable', pending: '' },
+      {
+        result: 'unsupported',
+        label: 'Site does not support check-in',
+        pending: '',
+      },
     ] as const
     for (const item of cases) {
       mockDetailApi(

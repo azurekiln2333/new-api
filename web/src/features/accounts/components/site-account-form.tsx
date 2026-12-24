@@ -25,7 +25,6 @@ import {
   type SiteAccountController,
 } from '../hooks/use-site-account-form'
 import {
-  reportMissingEditableFields,
   siteAccountCredentialLabels,
   siteAccountFields,
   type SiteAccountForm,
@@ -47,9 +46,6 @@ export function SiteAccountFormFields(props: {
     { value: 'token', label: t('Access token') },
   ]
   const labels = siteAccountCredentialLabels(t)
-  const missingIdentity = props.editing
-    ? reportMissingEditableFields({ credentials_masked: props.masked })
-    : []
   return (
     <Form {...form}>
       <form
@@ -67,13 +63,6 @@ export function SiteAccountFormFields(props: {
         {props.editing ? (
           <p className='text-muted-foreground text-sm'>
             {t('Leave a secret empty to keep its saved value.')}
-          </p>
-        ) : null}
-        {missingIdentity.length > 0 ? (
-          <p className='text-muted-foreground text-sm' role='status'>
-            {t('Not returned by the server: {{fields}}', {
-              fields: missingIdentity.map((key) => labels[key]).join(', '),
-            })}
           </p>
         ) : null}
         <fieldset disabled={props.pending} className='contents'>

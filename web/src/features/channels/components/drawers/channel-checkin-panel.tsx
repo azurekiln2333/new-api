@@ -392,6 +392,9 @@ function CheckinSummary(props: { summary: ChannelCheckinSummary }) {
   } else if (result === 'unavailable') {
     label = t('Check-in unavailable')
     variant = 'danger'
+  } else if (result === 'unsupported') {
+    label = t('Site does not support check-in')
+    variant = 'danger'
   } else {
     label = t('Check-in status unknown')
     variant = 'neutral'

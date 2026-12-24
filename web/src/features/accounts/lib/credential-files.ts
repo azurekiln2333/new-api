@@ -31,8 +31,6 @@ export const ACCOUNT_CREDENTIAL_EXPORT_SOURCES = [
   'codearts2api',
   'codebuddy2api',
   'zcode2api',
-  PLATFORM2API_SNAPSHOT_SOURCE,
-  'gateway-checkin',
 ] as const
 
 type CredentialImportSource = (typeof ACCOUNT_CREDENTIAL_IMPORT_SOURCES)[number]
