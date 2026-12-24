@@ -87,6 +87,15 @@ import {
 } from '../api'
 import { useNodeSync } from '../hooks/use-node-sync'
 import {
+  getInstanceName,
+  isInstanceLocal,
+  isInstanceMaster,
+  isInstanceOnline,
+  readShowStaleInstances,
+  sortSystemInstances,
+  writeShowStaleInstances,
+} from '../lib/instance-order'
+import {
   nodeSyncState,
   registeredSyncTopics,
   syncTopicLabel,
@@ -98,15 +107,6 @@ import type {
   SystemInstance,
   SystemInstanceStatus,
 } from '../types'
-import {
-  getInstanceName,
-  isInstanceLocal,
-  isInstanceMaster,
-  isInstanceOnline,
-  readShowStaleInstances,
-  sortSystemInstances,
-  writeShowStaleInstances,
-} from '../lib/instance-order'
 import { InstanceRotationControls } from './instance-rotation-controls'
 import { NodeUpdateDialog } from './node-update-dialog'
 
@@ -376,12 +376,18 @@ function InstanceIdentity({
             {getNodeName(instance)}
           </span>
           {master && (
-            <Badge variant='outline' className='h-5 shrink-0 px-1.5 text-[11px]'>
+            <Badge
+              variant='outline'
+              className='h-5 shrink-0 px-1.5 text-[11px]'
+            >
               {t('Master')}
             </Badge>
           )}
           {local && (
-            <Badge variant='outline' className='h-5 shrink-0 px-1.5 text-[11px]'>
+            <Badge
+              variant='outline'
+              className='h-5 shrink-0 px-1.5 text-[11px]'
+            >
               {t('Local')}
             </Badge>
           )}

@@ -157,11 +157,7 @@ test('master instance stays first and workers sort naturally by name', () => {
     instance('node-2', 'online'),
     instance('node-1', 'online'),
   ])
-  expect(natural.map(getInstanceName)).toEqual([
-    'node-1',
-    'node-2',
-    'node-10',
-  ])
+  expect(natural.map(getInstanceName)).toEqual(['node-1', 'node-2', 'node-10'])
 })
 
 test('online, master and local flags share one predicate set', () => {
@@ -234,10 +230,7 @@ test('master row renders the Master badge and the local node renders the Local b
 })
 
 test('row actions are horizontal icon buttons with aria labels and no text labels', async () => {
-  mockInstances([
-    instance('node-a', 'online'),
-    instance('node-d', 'stale'),
-  ])
+  mockInstances([instance('node-a', 'online'), instance('node-d', 'stale')])
   writeShowStaleInstances(true)
   renderPanel()
 
@@ -248,9 +241,7 @@ test('row actions are horizontal icon buttons with aria labels and no text label
   expect(deleteButton.textContent?.trim()).toBe('')
   expect(deleteButton.querySelector('svg')).not.toBeNull()
   expect(within(row).queryByText('Delete stale instance')).toBeNull()
-  const actionsCell = within(row)
-    .getAllByRole('cell')
-    .at(-1) as HTMLElement
+  const actionsCell = within(row).getAllByRole('cell').at(-1) as HTMLElement
   expect(
     actionsCell.querySelector('.flex.items-center.justify-end.gap-1')
   ).not.toBeNull()

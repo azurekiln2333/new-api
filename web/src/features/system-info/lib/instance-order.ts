@@ -80,9 +80,9 @@ function naturalCompare(left: string, right: string): number {
  * Master first, then natural name order. The input array is not mutated;
  * instances with the same name keep their relative order.
  */
-export function sortSystemInstances<T extends Pick<SystemInstance, 'node_name' | 'info'>>(
-  instances: readonly T[]
-): T[] {
+export function sortSystemInstances<
+  T extends Pick<SystemInstance, 'node_name' | 'info'>,
+>(instances: readonly T[]): T[] {
   return [...instances].sort((left, right) => {
     const leftMaster = isInstanceMaster(left)
     const rightMaster = isInstanceMaster(right)
@@ -95,9 +95,7 @@ export function sortSystemInstances<T extends Pick<SystemInstance, 'node_name' |
 export function readShowStaleInstances(): boolean {
   if (typeof window === 'undefined') return false
   try {
-    return (
-      window.localStorage.getItem(INSTANCE_FILTER_STORAGE_KEY) === 'all'
-    )
+    return window.localStorage.getItem(INSTANCE_FILTER_STORAGE_KEY) === 'all'
   } catch {
     return false
   }
