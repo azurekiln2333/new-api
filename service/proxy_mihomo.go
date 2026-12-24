@@ -19,6 +19,10 @@ import (
 
 var ErrMihomoSync = errors.New("mihomo synchronization failed")
 
+// ErrChainUnavailable is returned when a landing node's front cannot be
+// resolved or brought up; the landing node must not be applied without it.
+var ErrChainUnavailable = model.ErrChainUnavailable
+
 type MihomoSyncResult struct {
 	Enabled bool `json:"enabled"`
 	Applied int  `json:"applied"`
@@ -72,9 +76,24 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		Mode            string           `yaml:"mode"`
 		FindProcessMode string           `yaml:"find-process-mode"`
 		Proxies         []map[string]any `yaml:"proxies"`
+		ProxyGroups     []map[string]any `yaml:"proxy-groups,omitempty"`
 		Listeners       []mihomoListener `yaml:"listeners"`
 		Rules           []string         `yaml:"rules"`
 	}{AllowLAN: true, LogLevel: "error", Mode: "rule", FindProcessMode: "off", Proxies: make([]map[string]any, 0, len(snapshot.Nodes)), Listeners: make([]mihomoListener, 0, len(snapshot.Nodes)), Rules: []string{"MATCH,REJECT"}}
+	fronts, waitingFor, chainErr := clashChainFronts(ctx, snapshot)
+	_ = fronts
+	if chainErr != nil {
+		return nil, ErrMihomoSync
+	}
+	if len(waitingFor) > 0 {
+		return nil, ErrChainUnavailable
+	}
+	enabledNodes := make(map[string]int, len(snapshot.Nodes))
+	for i := range snapshot.Nodes {
+		if snapshot.Nodes[i].Enabled && snapshot.Nodes[i].Supported {
+			enabledNodes[snapshot.Nodes[i].Name] = snapshot.Nodes[i].Id
+		}
+	}
 	byNode := make(map[int]*model.Proxy, len(snapshot.Proxies))
 	for i := range snapshot.Proxies {
 		proxy := &snapshot.Proxies[i]
@@ -101,6 +120,13 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		generationSuffix := strconv.FormatInt(snapshot.Generation, 10) + "-" + snapshot.Lease[:16]
 		name := "managed-node-" + strconv.Itoa(node.Id) + "-" + generationSuffix
 		mapping["name"] = name
+		if target := node.ChainNext(); target != "" {
+			resolved, ok := rewriteDialerProxy(target, enabledNodes, nil)
+			if !ok {
+				return nil, ErrChainUnavailable
+			}
+			mapping["dialer-proxy"] = resolved
+		}
 		mapping["server"], mapping["port"], mapping["type"] = node.Server, node.Port, node.Type
 		delete(mapping, "udp")
 		config.Proxies = append(config.Proxies, mapping)
@@ -113,6 +139,9 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 			Type: "socks", Listen: "0.0.0.0", Port: *node.ListenerPort, Proxy: name,
 			Users: []mihomoListenerUser{{Username: proxy.Username, Password: string(password)}}})
 		clear(password)
+	}
+	if groupsErr := attachClashEngineGroups(ctx, snapshot, &config.ProxyGroups); groupsErr != nil {
+		return nil, groupsErr
 	}
 	payload, err := yaml.Marshal(config)
 	if err != nil || len(payload) > 5<<20 {

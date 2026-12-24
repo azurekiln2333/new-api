@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -167,11 +168,76 @@ func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret strin
 		Mode            string           `yaml:"mode"`
 		FindProcessMode string           `yaml:"find-process-mode"`
 		Proxies         []map[string]any `yaml:"proxies"`
+		ProxyGroups     []map[string]any `yaml:"proxy-groups,omitempty"`
 		Listeners       []mihomoListener `yaml:"listeners"`
 		Rules           []string         `yaml:"rules"`
 	}{AllowLAN: false, LogLevel: "error", Mode: "rule", FindProcessMode: "off",
 		Proxies: make([]map[string]any, 0, len(snapshot.Nodes)), Listeners: make([]mihomoListener, 0, len(snapshot.Nodes)),
 		Rules: []string{"MATCH,REJECT"}}
+	_, waitingFor, chainErr := clashChainFronts(context.Background(), snapshot)
+	if chainErr != nil {
+		return nil, nil, ErrMihomoSync
+	}
+	if len(waitingFor) > 0 {
+		// A landing node whose front is no longer enabled must not be applied.
+		return nil, nil, ErrChainUnavailable
+	}
+	enabledNodes := make(map[string]int, len(snapshot.Nodes))
+	for i := range snapshot.Nodes {
+		node := &snapshot.Nodes[i]
+		if node.Enabled && node.Supported {
+			enabledNodes[node.Name] = node.Id
+		}
+	}
+	var enabledGroups []model.EgressGroup
+	var groupMembers map[int][]int
+	var allNodes map[int]model.ProxyNode
+	if model.DB != nil {
+		if model.DB.Where("enabled = ?", true).Limit(500).Find(&enabledGroups).Error != nil {
+			return nil, nil, ErrMihomoSync
+		}
+		enabledGroups = slices.DeleteFunc(enabledGroups, func(group model.EgressGroup) bool {
+			switch group.Kind {
+			case "select", "url-test", "fallback", "load-balance":
+				return false
+			}
+			return true
+		})
+		groupMembers = map[int][]int{}
+		allNodes = map[int]model.ProxyNode{}
+		for i := range snapshot.Nodes {
+			allNodes[snapshot.Nodes[i].Id] = snapshot.Nodes[i]
+		}
+		var endpoints []model.EgressEndpoint
+		if len(enabledGroups) > 0 {
+			if model.DB.Where("kind = ?", model.EgressEndpointKindMihomoNode).Find(&endpoints).Error != nil {
+				return nil, nil, ErrMihomoSync
+			}
+			endpointNode := map[int]int{}
+			for _, endpoint := range endpoints {
+				if id, err := strconv.Atoi(endpoint.SourceKey); err == nil {
+					endpointNode[endpoint.Id] = id
+				}
+			}
+			groupIDs := make([]int, 0, len(enabledGroups))
+			for _, group := range enabledGroups {
+				groupIDs = append(groupIDs, group.Id)
+			}
+			var members []model.EgressGroupMember
+			if model.DB.Where("group_id IN ?", groupIDs).Order("group_id, endpoint_id").Find(&members).Error != nil {
+				return nil, nil, ErrMihomoSync
+			}
+			for _, member := range members {
+				if id, ok := endpointNode[member.EndpointId]; ok {
+					groupMembers[member.GroupId] = append(groupMembers[member.GroupId], id)
+				}
+			}
+		}
+	}
+	groupNames := map[string]bool{}
+	for _, group := range enabledGroups {
+		groupNames[group.SourceName] = true
+	}
 	for i := range snapshot.Nodes {
 		node := &snapshot.Nodes[i]
 		proxy := proxyByName[node.Id]
@@ -189,7 +255,14 @@ func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret strin
 		if decodeErr != nil || mapping == nil || ClashNodeUnsupportedReason(mapping) != "" {
 			return nil, nil, ErrMihomoSync
 		}
-		name := "local-node-" + strconv.Itoa(node.Id)
+		if target := node.ChainNext(); target != "" {
+			resolved, ok := rewriteDialerProxy(target, enabledNodes, groupNames)
+			if !ok {
+				return nil, nil, ErrChainUnavailable
+			}
+			mapping["dialer-proxy"] = resolved
+		}
+		name := engineNodeName(node.Id)
 		mapping["name"] = name
 		mapping["server"], mapping["port"], mapping["type"] = node.Server, node.Port, node.Type
 		delete(mapping, "udp")
@@ -203,6 +276,10 @@ func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret strin
 			Users: []mihomoListenerUser{{Username: username, Password: password}}})
 		passwordBytes := []byte(password)
 		clear(passwordBytes)
+	}
+	if len(enabledGroups) > 0 {
+		providerMembers := clashProviderGroupMembers(snapshot, enabledGroups)
+		config.ProxyGroups = buildClashEngineGroupDefinitions(enabledGroups, groupMembers, allNodes, providerMembers)
 	}
 	payload, err := yaml.Marshal(config)
 	if err != nil || len(payload) > 5<<20 {

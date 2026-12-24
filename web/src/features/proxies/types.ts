@@ -18,6 +18,7 @@ export type ProxyAction =
   | 'export'
   | 'subscription_import'
   | 'node_enable'
+  | 'node_enable_batch'
   | 'mihomo_settings'
   | 'egress_group_delete'
   | 'mihomo_deploy'
@@ -130,6 +131,13 @@ export interface ProxySubscription {
   groups: ProxyGroup[]
   last_fetched_at: number
 }
+export type ProxyEngineStatus =
+  | 'disabled'
+  | 'pending'
+  | 'ready'
+  | 'failed'
+  | 'unavailable'
+
 export interface ProxyNode {
   id: number
   name: string
@@ -142,6 +150,58 @@ export interface ProxyNode {
   sync_status: string
   sync_error?: string
   listener_port: number | null
+  group_ids?: string[]
+  group_names?: string[]
+  chain_next?: string
+  engine_status?: ProxyEngineStatus
+  engine_applied?: number
+  engine_total?: number
+  engine_reason?: string
+  last_latency_ms?: number | null
+}
+
+export interface ProxyNodeBatchResult {
+  succeeded: number
+  failed: number
+  items: ProxyNode[]
+  failures: { id: number; reason: string }[]
+}
+
+export interface ClashGroupPlanEntry {
+  name: string
+  source_name: string
+  type: string
+  kind: string
+  members: number
+  exists: boolean
+  renamed: boolean
+  selected: boolean
+  bound: boolean
+}
+
+export interface ClashUnsupportedGroup {
+  name: string
+  reason: string
+}
+
+export interface ClashGroupPreview {
+  nodes: number
+  unsupported: { name: string; type: string; reason?: string }[]
+  group_plan: ClashGroupPlanEntry[]
+  unsupported_groups: ClashUnsupportedGroup[]
+}
+
+export interface ClashImportResult {
+  subscription_id: number
+  created: number
+  updated: number
+  unsupported: { name: string; type: string }[]
+  group_plan?: ClashGroupPlanEntry[]
+  groups_created?: number
+  groups_updated?: number
+  groups_skipped?: number
+  groups_bound?: number
+  unsupported_groups?: ClashUnsupportedGroup[]
 }
 export interface MihomoSettings {
   controller_url: string
@@ -166,6 +226,7 @@ export interface ClashImportInput {
   url?: string
   data?: string
   subscription_id?: number
+  group_selection?: string[]
 }
 export interface ClashImportResult {
   subscription_id: number

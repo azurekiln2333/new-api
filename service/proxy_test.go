@@ -190,6 +190,7 @@ func managedProxyStoreFixture(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(&model.Proxy{}, &model.ProxySubscription{}, &model.ProxyNode{}))
+	require.NoError(t, db.AutoMigrate(&model.EgressEndpoint{}, &model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemTaskLock{}, &model.SystemInstance{}, &model.Channel{}))
 	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}, &model.AuditEventOutbox{}, &model.User{}, &model.UserSession{}))
 	return db
 }
@@ -2654,4 +2655,250 @@ func TestManagedProxyMihomoLocalModeRejectsChangedPlanDuringPush(t *testing.T) {
 	_, err = SyncLocalMihomo(t.Context(), "synthetic-local-listener-secret")
 	require.Error(t, err)
 	assert.Empty(t, model.LocalMihomoReadySnapshot(), "a changed plan can never leave a readiness proof")
+}
+
+// egressGroupsBySource returns the subscription-owned groups keyed by the
+// source group name so tests can assert what an import created.
+func egressGroupsBySource(t *testing.T, subscriptionID int) map[string]model.EgressGroup {
+	t.Helper()
+	var groups []model.EgressGroup
+	require.NoError(t, model.DB.Where("source_subscription_id = ?", subscriptionID).Order("id").Find(&groups).Error)
+	result := make(map[string]model.EgressGroup, len(groups))
+	for _, group := range groups {
+		result[group.SourceName] = group
+	}
+	return result
+}
+
+func TestManagedProxyClashImportSyncsEgressGroupsWithPreview(t *testing.T) {
+	managedProxyStoreFixture(t)
+	const syntheticYAML = `proxies:
+  - {name: HK-2, type: ss, server: hk-2.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk-2}
+  - {name: HK-10, type: ss, server: hk-10.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk-10}
+  - {name: US-1, type: ss, server: us-1.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-us-1}
+  - {name: Unsupported-Node, type: future-transport, password: synthetic-unsupported}
+proxy-groups:
+  - {name: HK, type: select, proxies: [HK-2, HK-10, DIRECT]}
+  - {name: Overseas, type: fallback, proxies: [HK, US-1, DIRECT, REJECT]}
+  - {name: Loop-A, type: select, proxies: [Loop-B, HK-2]}
+  - {name: Loop-B, type: select, proxies: [Loop-A]}
+`
+	// Preview must not write any group row.
+	preview, err := PreviewClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Synthetic", Source: "file", Data: []byte(syntheticYAML)})
+	require.NoError(t, err)
+	assert.Equal(t, 4, preview.Nodes)
+	require.Len(t, preview.Unsupported, 1)
+	assert.Equal(t, "Unsupported-Node", preview.Unsupported[0].Name)
+	planBySource := map[string]ClashGroupPlanEntry{}
+	for _, entry := range preview.GroupPlan {
+		planBySource[entry.Source] = entry
+	}
+	assert.Equal(t, 2, planBySource["HK"].Members, "nested group only counts the resolved node members, DIRECT is ignored")
+	assert.Equal(t, 3, planBySource["Overseas"].Members, "nested expansion merges HK and US-1, built-ins are ignored")
+	assert.Contains(t, planBySource, "HK")
+	assert.NotContains(t, planBySource, "Loop-A")
+	assert.NotContains(t, planBySource, "Loop-B")
+	var loopReports int
+	for _, unsupported := range preview.UnsupportedGroups {
+		if unsupported.Reason == "Group reference cycle" {
+			loopReports++
+		}
+	}
+	assert.Equal(t, 2, loopReports)
+	var beforeCount int64
+	require.NoError(t, model.DB.Model(&model.EgressGroup{}).Count(&beforeCount).Error)
+	assert.Zero(t, beforeCount, "preview never creates egress groups")
+
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Synthetic", Source: "file", Data: []byte(syntheticYAML)})
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.GroupsCreated)
+	assert.Equal(t, 2, result.GroupsSkipped)
+	groups := egressGroupsBySource(t, result.SubscriptionID)
+	require.Contains(t, groups, "HK")
+	require.Contains(t, groups, "Overseas")
+	assert.Equal(t, "select", groups["HK"].Kind)
+	assert.Equal(t, "fallback", groups["Overseas"].Kind)
+	assert.NotContains(t, groups, "Loop-A")
+	hkIDs, err := model.EgressGroupEndpointIDs(t.Context(), groups["HK"].Id)
+	require.NoError(t, err)
+	assert.Len(t, hkIDs, 2, "HK contains HK-2 and HK-10, DIRECT is not an endpoint")
+	overseasIDs, err := model.EgressGroupEndpointIDs(t.Context(), groups["Overseas"].Id)
+	require.NoError(t, err)
+	assert.Len(t, overseasIDs, 3, "Overseas flattens HK and US-1, DIRECT/REJECT are not endpoints")
+
+	// Re-import with a changed group set: sync only this subscription's groups
+	// and keep a channel-bound group that the source dropped.
+	channel := model.Channel{Name: "bound", Setting: common.GetPointer(`{"egress_node_mode":"include","egress_node_refs":["group:` + strconv.Itoa(groups["HK"].Id) + `"]}`)}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	manual := model.EgressGroup{Name: "Manual", NameKey: model.EgressGroupNameKey("Manual"), Enabled: true, Revision: 1}
+	require.NoError(t, model.DB.Create(&manual).Error)
+	const reimported = `proxies:
+  - {name: HK-2, type: ss, server: hk-2.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk-2}
+  - {name: HK-10, type: ss, server: hk-10.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk-10}
+  - {name: US-1, type: ss, server: us-1.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-us-1}
+  - {name: Unsupported-Node, type: future-transport, password: synthetic-unsupported}
+proxy-groups:
+  - {name: Overseas, type: fallback, proxies: [HK-10, US-1]}
+`
+	updated, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{SubscriptionID: result.SubscriptionID, Name: "Synthetic", Source: "file", Data: []byte(reimported)})
+	require.NoError(t, err)
+	assert.Equal(t, 1, updated.GroupsUpdated)
+	assert.Equal(t, 1, updated.GroupsBound)
+	var kept model.EgressGroup
+	require.NoError(t, model.DB.First(&kept, groups["HK"].Id).Error, "a bound group is kept when the source drops it")
+	var manualAfter model.EgressGroup
+	require.NoError(t, model.DB.First(&manualAfter, manual.Id).Error, "manual groups stay untouched")
+	groupsAfter := egressGroupsBySource(t, result.SubscriptionID)
+	require.Contains(t, groupsAfter, "Overseas")
+	require.Contains(t, groupsAfter, "HK", "the kept bound group still belongs to this subscription")
+	assert.Equal(t, groups["HK"].Id, groupsAfter["HK"].Id)
+	overkill, err := model.EgressGroupEndpointIDs(t.Context(), groupsAfter["Overseas"].Id)
+	require.NoError(t, err)
+	assert.Len(t, overkill, 2, "re-import replaces membership with the new source members")
+}
+
+func TestManagedProxyClashImportRenamesCollidingGroupWithSubscriptionPrefix(t *testing.T) {
+	managedProxyStoreFixture(t)
+	manual := model.EgressGroup{Name: "HK", NameKey: model.EgressGroupNameKey("HK"), Enabled: true, Revision: 1}
+	require.NoError(t, model.DB.Create(&manual).Error)
+	const syntheticYAML = `proxies:
+  - {name: HK-2, type: ss, server: hk-2.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk-2}
+proxy-groups:
+  - {name: HK, type: select, proxies: [HK-2]}
+`
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "My Sub", Source: "file", Data: []byte(syntheticYAML)})
+	require.NoError(t, err)
+	require.Len(t, result.GroupPlan, 1)
+	assert.True(t, result.GroupPlan[0].Renamed)
+	assert.Equal(t, "My Sub HK", result.GroupPlan[0].Name)
+	var kept model.EgressGroup
+	require.NoError(t, model.DB.First(&kept, manual.Id).Error)
+	assert.Equal(t, "HK", kept.Name, "manual group is not overwritten by the import")
+	var created model.EgressGroup
+	require.NoError(t, model.DB.Where("source_subscription_id = ?", result.SubscriptionID).First(&created).Error)
+	assert.Equal(t, "My Sub HK", created.Name)
+}
+
+func TestManagedProxyClashImportSkipsPlaceholderDirectEntries(t *testing.T) {
+	const syntheticYAML = `proxies:
+  - {name: direct, type: direct}
+  - {name: HK-2, type: ss, server: hk-2.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk-2}
+`
+	parsed, err := ParseClashSubscription([]byte(syntheticYAML))
+	require.NoError(t, err)
+	require.Len(t, parsed.Nodes, 1)
+	assert.Equal(t, "HK-2", parsed.Nodes[0].Name)
+	assert.Equal(t, 1, parsed.Skipped)
+}
+
+func TestManagedProxyClashParserMarksChainCyclesAndMissingTargetsPerNode(t *testing.T) {
+	const syntheticYAML = `proxies:
+  - {name: Front, type: ss, server: front.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-front}
+  - {name: Landing, type: ss, server: landing.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-landing, dialer-proxy: Front}
+  - {name: Missing-Target, type: ss, server: missing.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-missing, dialer-proxy: Nowhere}
+  - {name: Loop-A, type: ss, server: a.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-a, dialer-proxy: Loop-B}
+  - {name: Loop-B, type: ss, server: b.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-b, dialer-proxy: Loop-A}
+  - {name: Chain-Self, type: ss, server: self.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-self, dialer-proxy: Chain-Self}
+  - {name: Through-Group, type: ss, server: group.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-group, dialer-proxy: Select}
+proxy-groups:
+  - {name: Select, type: select, proxies: [Front, Through-Group]}
+`
+	parsed, err := ParseClashSubscription([]byte(syntheticYAML))
+	require.NoError(t, err, "a bad chain never fails the whole import")
+	supported := map[string]bool{}
+	reasons := map[string]string{}
+	for _, node := range parsed.Nodes {
+		supported[node.Name] = node.Supported
+		reasons[node.Name] = node.UnsupportedReason
+	}
+	assert.True(t, supported["Front"])
+	assert.True(t, supported["Landing"], "a chain target that exists stays supported")
+	assert.True(t, supported["Through-Group"], "a dialer-proxy target may be a group")
+	assert.False(t, supported["Missing-Target"])
+	assert.Equal(t, "Proxy chain target does not exist", reasons["Missing-Target"])
+	assert.False(t, supported["Loop-A"])
+	assert.False(t, supported["Loop-B"])
+	assert.Equal(t, "Proxy chain loops back to the node", reasons["Loop-A"])
+	assert.False(t, supported["Chain-Self"])
+}
+
+func TestManagedProxyClashParserAcceptsExtendedProtocolsAndIgnoresExtraFields(t *testing.T) {
+	const syntheticYAML = `proxies:
+  - {name: TUIC-1, type: tuic, server: tuic.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000003, token: synthetic-tuic, alpn: [h3], congestion_controller: cubic, udp-relay-mode: native}
+  - {name: Hysteria-1, type: hysteria, server: hy.invalid, port: 443, auth-str: synthetic-hy, up: 100, down: 200}
+  - {name: SSR-1, type: ssr, server: ssr.invalid, port: 443, cipher: aes-256-cfb, password: synthetic-ssr, protocol: auth_aes128_md5, obfs: tls1.2_ticket_auth, protocol-param: synthetic-pp, obfs-param: synthetic-op}
+  - {name: AnyTLS-1, type: anytls, server: anytls.invalid, port: 443, password: synthetic-anytls}
+  - {name: VLESS-Extra, type: vless, server: vless.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000004, alterId: 0, cipher: auto}
+  - {name: Skip-Cert, type: ss, server: skip.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-skip, skip-cert-verify: true}
+`
+	parsed, err := ParseClashSubscription([]byte(syntheticYAML))
+	require.NoError(t, err)
+	byName := map[string]model.ProxyNodeInput{}
+	for _, node := range parsed.Nodes {
+		byName[node.Name] = node
+	}
+	assert.True(t, byName["TUIC-1"].Supported)
+	assert.True(t, byName["Hysteria-1"].Supported)
+	assert.True(t, byName["SSR-1"].Supported)
+	assert.True(t, byName["AnyTLS-1"].Supported)
+	assert.True(t, byName["VLESS-Extra"].Supported, "protocol-irrelevant extra fields are ignored")
+	assert.False(t, byName["Skip-Cert"].Supported, "skip-cert-verify: true stays unsupported")
+	assert.Equal(t, "This node disabled certificate verification", byName["Skip-Cert"].UnsupportedReason)
+}
+
+func TestManagedProxyNodesNaturalSortOrderSurvivesPagination(t *testing.T) {
+	managedProxyStoreFixture(t)
+	const syntheticYAML = `proxies:
+  - {name: 香港 10, type: ss, server: hk-10.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk-10}
+  - {name: 香港 2, type: ss, server: hk-2.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk-2}
+  - {name: 香港 1, type: ss, server: hk-1.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk-1}
+  - {name: Alpha 9, type: ss, server: a9.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-a9}
+`
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Sort", Source: "file", Data: []byte(syntheticYAML)})
+	require.NoError(t, err)
+	firstPage, total, err := model.ListProxyNodesSorted(t.Context(), result.SubscriptionID, 0, 2, "name", "asc")
+	require.NoError(t, err)
+	require.EqualValues(t, 4, total)
+	require.Len(t, firstPage, 2)
+	assert.Equal(t, "Alpha 9", firstPage[0].Name)
+	assert.Equal(t, "香港 1", firstPage[1].Name)
+	secondPage, _, err := model.ListProxyNodesSorted(t.Context(), result.SubscriptionID, 2, 2, "name", "asc")
+	require.NoError(t, err)
+	require.Len(t, secondPage, 2)
+	assert.Equal(t, "香港 2", secondPage[0].Name, "natural order puts 香港 2 before 香港 10 across pages")
+	assert.Equal(t, "香港 10", secondPage[1].Name)
+	descending, _, err := model.ListProxyNodesSorted(t.Context(), result.SubscriptionID, 0, 4, "name", "desc")
+	require.NoError(t, err)
+	assert.Equal(t, "香港 10", descending[0].Name)
+}
+
+func TestManagedProxyNodesBatchEnableReportsPartialFailures(t *testing.T) {
+	managedProxyStoreFixture(t)
+	const syntheticYAML = `proxies:
+  - {name: Good-1, type: ss, server: good-1.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-good-1}
+  - {name: Good-2, type: ss, server: good-2.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-good-2}
+  - {name: Bad, type: future-transport, password: synthetic-bad}
+`
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Batch", Source: "file", Data: []byte(syntheticYAML)})
+	require.NoError(t, err)
+	rows, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 20)
+	require.NoError(t, err)
+	localMihomoFixture(t, model.DB)
+	ids := make([]int, 0, len(rows)+1)
+	var badID int
+	for _, node := range rows {
+		ids = append(ids, node.Id)
+		if !node.Supported {
+			badID = node.Id
+		}
+	}
+	ids = append(ids, 999999)
+	succeeded, failed := model.SetProxyNodeEnabledBatch(t.Context(), ids, true)
+	assert.Len(t, succeeded, 2)
+	assert.Contains(t, failed, badID, "the unsupported node reports its own failure")
+	assert.Contains(t, failed, 999999, "a missing node reports its own failure")
+	assert.NotEmpty(t, failed[badID], "the failure carries a reason")
+	var enabled int64
+	require.NoError(t, model.DB.Model(&model.ProxyNode{}).Where("id IN ? AND enabled = ?", []int{succeeded[0].Id, succeeded[1].Id}, true).Count(&enabled).Error)
+	assert.EqualValues(t, 2, enabled)
 }

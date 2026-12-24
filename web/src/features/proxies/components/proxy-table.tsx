@@ -1,41 +1,156 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
   ColumnDef,
   ColumnFiltersState,
   PaginationState,
   RowSelectionState,
 } from '@tanstack/react-table'
-import { Trash2 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import {
+  Gauge,
+  Loader2,
+  MoreHorizontal,
+  Pencil,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  DataTablePage,
-  StaticRowActions,
-  useDataTable,
-} from '@/components/data-table'
+import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
+import { DataTablePage, useDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+} from '@/components/ui/dropdown-menu'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { formatNumber, formatTimestampRelative } from '@/lib/format'
+import { markServerErrorHandled } from '@/lib/handle-server-error'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import { getProxies } from '../api'
+import { getProxies, testProxy } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import { proxyAvailabilityLabel } from '../lib/proxy-availability'
-import { proxyDisplayTitle, proxyEndpointLabel } from '../lib/proxy-display'
+import {
+  proxyDisplayTitle,
+  proxyEndpointLabel,
+} from '../lib/proxy-display'
+import {
+  proxyRegionLabel,
+  sortProxies,
+  visibleProxies,
+  type ProxySortKey,
+  type ProxyTestEntry,
+  type ProxyTestOutcome,
+} from '../lib/proxy-list'
 import type { ProxyView } from '../types'
 import { ProxyBulkActions } from './proxy-bulk-actions'
+
+function ProxyIconButton(props: {
+  label: string
+  tooltip: string
+  busy?: boolean
+  disabled?: boolean
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant='ghost'
+            size='icon-sm'
+            aria-label={props.label}
+            aria-busy={props.busy || undefined}
+            disabled={props.disabled}
+            onClick={props.onClick}
+          />
+        }
+      >
+        {props.busy ? (
+          <Loader2 className='animate-spin' aria-hidden='true' />
+        ) : (
+          props.children
+        )}
+      </TooltipTrigger>
+      <TooltipContent>{props.tooltip}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** Result of an inline test under the status badge: latency and exit region on
+ * success, or the failure reason with a retry button. */
+function ProbeResultLine(props: {
+  entry: { outcome: ProxyTestOutcome; checkedAt: number }
+  locale: string | undefined
+  onRetry: () => void
+}) {
+  const { t, i18n } = useTranslation()
+  const { outcome } = props.entry
+  const checked = formatTimestampRelative(
+    props.entry.checkedAt,
+    'milliseconds',
+    toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  )
+  if (outcome.success) {
+    const detail = [
+      outcome.latencyMs === null
+        ? ''
+        : `${formatNumber(outcome.latencyMs, props.locale)} ms`,
+      outcome.country,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return (
+      <span
+        className='text-muted-foreground text-xs tabular-nums'
+        title={checked}
+      >
+        {t('Test passed: {{detail}}', { detail })}
+      </span>
+    )
+  }
+  return (
+    <span className='text-destructive text-xs' role='alert'>
+      {t('Test failed: {{reason}}', { reason: outcome.failure })}
+      <Button
+        variant='link'
+        size='sm'
+        className='h-auto p-0 text-xs'
+        onClick={props.onRetry}
+      >
+        {t('Retry')}
+      </Button>
+    </span>
+  )
+}
 
 export function ProxyTable(props: {
   onDetails: (proxy: ProxyView) => void
   onEdit: (proxy: ProxyView) => void
   onDelete: (proxy: ProxyView) => void
-  onCheck: (proxy: ProxyView, kind: 'test' | 'quality') => void
+  onCheckDialog: (proxy: ProxyView) => void
 }) {
   const { t, i18n } = useTranslation()
   const session = useProxySession()
+  const queryClient = useQueryClient()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [pagination, setPagination] = useState<PaginationState>({
     pageIndex: 0,
@@ -44,6 +159,15 @@ export function ProxyTable(props: {
   const [globalFilter, setGlobalFilter] = useState('')
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
+  const [sortKey, setSortKey] = useState<ProxySortKey>('name')
+  const [checks, setChecks] = useState<Record<number, ProxyTestEntry>>({})
+  const checkRequests = useRef<Record<number, AbortController>>({})
+  useEffect(() => {
+    const controllers = checkRequests.current
+    return () => {
+      for (const controller of Object.values(controllers)) controller.abort()
+    }
+  }, [])
   const protocol =
     (
       columnFilters.find((filter) => filter.id === 'protocol')?.value as
@@ -89,6 +213,60 @@ export function ProxyTable(props: {
     },
     enabled: session.isCurrent(),
   })
+  const runTest = async (proxy: ProxyView) => {
+    if (!session.isCurrent()) return
+    checkRequests.current[proxy.id]?.abort()
+    const controller = new AbortController()
+    checkRequests.current[proxy.id] = controller
+    const request = session.beginRequest(controller.signal)
+    setChecks((previous) => ({
+      ...previous,
+      [proxy.id]: { state: 'running' },
+    }))
+    let outcome: ProxyTestOutcome
+    try {
+      const result = await testProxy(proxy.id, request.signal)
+      outcome = result.success
+        ? {
+            success: true,
+            latencyMs: result.latency_ms,
+            exitIp: result.exit_ip,
+            country: result.country,
+            failure: '',
+          }
+        : {
+            success: false,
+            latencyMs: null,
+            exitIp: '',
+            country: '',
+            failure: t('Connection test failed'),
+          }
+    } catch (failure) {
+      if (!session.isCurrent() || controller.signal.aborted) return
+      markServerErrorHandled(failure)
+      outcome = {
+        success: false,
+        latencyMs: null,
+        exitIp: '',
+        country: '',
+        failure: getServerErrorMessage(failure, t('Failed to check proxy')),
+      }
+    } finally {
+      request.finish()
+      if (checkRequests.current[proxy.id] === controller) {
+        delete checkRequests.current[proxy.id]
+      }
+    }
+    if (!session.isCurrent() || controller.signal.aborted) return
+    setChecks((previous) => ({
+      ...previous,
+      [proxy.id]: { state: 'done', outcome, checkedAt: Date.now() },
+    }))
+    void queryClient.invalidateQueries({
+      queryKey: [...session.queryKey, 'list'],
+    })
+  }
+  const rows = sortProxies(visibleProxies(query.data?.items ?? []), sortKey)
   const columns = useMemo<ColumnDef<ProxyView, unknown>[]>(
     () => [
       {
@@ -120,27 +298,28 @@ export function ProxyTable(props: {
         accessorKey: 'name',
         header: t('Name'),
         meta: { mobileTitle: true },
-        cell: ({ row }) => (
-          <Button
-            variant='link'
-            className='h-auto justify-start p-0 text-start break-all whitespace-normal'
-            aria-label={t('Details {{name}}', {
-              name: proxyDisplayTitle(row.original),
-            })}
-            onClick={() => props.onDetails(row.original)}
-          >
-            {proxyDisplayTitle(row.original)}
-          </Button>
-        ),
-      },
-      {
-        id: 'endpoint',
-        header: t('Proxy'),
-        cell: ({ row }) => (
-          <span className='font-mono text-xs break-all'>
-            {proxyEndpointLabel(row.original)}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const proxy = row.original
+          return (
+            <div className='flex min-w-0 flex-col gap-0.5'>
+              <Button
+                variant='link'
+                className='h-auto max-w-full justify-start overflow-hidden p-0 text-start text-sm font-medium text-ellipsis whitespace-nowrap'
+                aria-label={t('Details {{name}}', { name: proxy.name })}
+                title={proxy.name}
+                onClick={() => props.onDetails(proxy)}
+              >
+                {proxy.name}
+              </Button>
+              <span
+                className='text-muted-foreground truncate font-mono text-xs'
+                title={proxyEndpointLabel(proxy)}
+              >
+                {proxyEndpointLabel(proxy)}
+              </span>
+            </div>
+          )
+        },
       },
       {
         accessorKey: 'protocol',
@@ -153,106 +332,147 @@ export function ProxyTable(props: {
         accessorKey: 'status',
         header: t('Status'),
         meta: { mobileBadge: true },
-        cell: ({ row }) => (
-          <div className='flex flex-col items-start gap-1'>
-            <Badge variant={row.original.selectable ? 'secondary' : 'outline'}>
-              {t(proxyAvailabilityLabel(row.original))}
-            </Badge>
-            {row.original.expiring_soon && (
-              <Badge variant='outline'>{t('Expiring soon')}</Badge>
-            )}
-          </div>
-        ),
-      },
-      {
-        id: 'probe',
-        header: t('Connection status'),
-        cell: ({ row }) => (
-          <div className='text-sm'>
-            {row.original.last_latency_ms !== null ? (
-              <span>
-                {formatNumber(row.original.last_latency_ms, locale)} ms
-              </span>
-            ) : (
-              <span className='text-muted-foreground'>{t('Not checked')}</span>
-            )}
-            {row.original.last_exit_ip && (
-              <div className='text-muted-foreground font-mono text-xs'>
-                {row.original.last_exit_ip}
+        cell: ({ row }) => {
+          const proxy = row.original
+          const entry = checks[proxy.id]
+          return (
+            <div className='flex min-w-0 flex-col items-start gap-0.5 text-sm'>
+              <div className='flex items-center gap-1.5'>
+                <Badge
+                  variant={proxy.selectable ? 'secondary' : 'outline'}
+                >
+                  {t(proxyAvailabilityLabel(proxy))}
+                </Badge>
+                {proxy.expiring_soon && (
+                  <Badge variant='outline'>{t('Expiring soon')}</Badge>
+                )}
               </div>
-            )}
-          </div>
-        ),
+              {entry?.state === 'done' && (
+                <ProbeResultLine
+                  entry={entry}
+                  locale={locale}
+                  onRetry={() => void runTest(proxy)}
+                />
+              )}
+            </div>
+          )
+        },
       },
       {
-        accessorKey: 'bound_account_count',
-        header: t('Bound accounts'),
-        cell: ({ row }) =>
-          formatNumber(row.original.bound_account_count, locale),
+        id: 'latency',
+        header: t('Latency'),
+        meta: { mobileHidden: true },
+        cell: ({ row }) => {
+          const proxy = row.original
+          const latency = proxy.last_latency_ms
+          const region = proxyRegionLabel(proxy)
+          const detail = [
+            latency === null
+              ? ''
+              : `${formatNumber(latency, locale)} ms`,
+            region,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+          return (
+            <div className='flex min-w-0 flex-col gap-0.5 text-sm'>
+              {proxy.last_exit_ip && (
+                <span className='font-mono text-xs'>{proxy.last_exit_ip}</span>
+              )}
+              {detail && (
+                <span
+                  className={
+                    latency === null
+                      ? 'text-destructive text-xs'
+                      : 'text-muted-foreground text-xs tabular-nums'
+                  }
+                >
+                  {detail}
+                </span>
+              )}
+            </div>
+          )
+        },
+      },
+      {
+        id: 'bound',
+        header: () => <span className='flex justify-end'>{t('Bound accounts')}</span>,
+        cell: ({ row }) => (
+          <div className='text-right tabular-nums'>
+            {formatNumber(row.original.bound_account_count, locale)}
+          </div>
+        ),
       },
       {
         id: 'actions',
         header: t('Actions'),
         enableHiding: false,
-        cell: ({ row }) => (
-          <div className='flex flex-wrap justify-end gap-1'>
-            <Button
-              variant='outline'
-              size='sm'
-              aria-label={t('Test {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              disabled={!row.original.selectable}
-              onClick={() => props.onCheck(row.original, 'test')}
-            >
-              {t('Test')}
-            </Button>
-            <Button
-              variant='outline'
-              size='sm'
-              aria-label={t('Check quality {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              disabled={!row.original.selectable}
-              onClick={() => props.onCheck(row.original, 'quality')}
-            >
-              {t('Quality')}
-            </Button>
-            <StaticRowActions
-              deleteLabel={t('Delete {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              editLabel={t('Edit {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              menuLabel={t('Actions for {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              onEdit={() => props.onEdit(row.original)}
-              editDisabled={row.original.node_id !== null}
-            />
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              aria-label={t('Delete {{name}}', {
-                name: proxyDisplayTitle(row.original),
-              })}
-              disabled={
-                row.original.node_id !== null ||
-                row.original.bound_account_count > 0
-              }
-              onClick={() => props.onDelete(row.original)}
-            >
-              <Trash2 aria-hidden='true' />
-            </Button>
-          </div>
-        ),
+        cell: ({ row }) => {
+          const proxy = row.original
+          const running = checks[proxy.id]?.state === 'running'
+          return (
+            <div className='flex items-center justify-end gap-1'>
+              <ProxyIconButton
+                label={t('Test {{name}}', { name: proxy.name })}
+                tooltip={t('Test')}
+                busy={running}
+                disabled={!proxy.selectable || running}
+                onClick={() => void runTest(proxy)}
+              >
+                <Gauge aria-hidden='true' />
+              </ProxyIconButton>
+              <ProxyIconButton
+                label={t('Edit {{name}}', { name: proxy.name })}
+                tooltip={t('Edit')}
+                disabled={proxy.node_id !== null}
+                onClick={() => props.onEdit(proxy)}
+              >
+                <Pencil aria-hidden='true' />
+              </ProxyIconButton>
+              <DataTableRowActionMenu
+                ariaLabel={t('Actions for {{name}}', { name: proxy.name })}
+                trigger={
+                  <Button
+                    variant='ghost'
+                    size='icon-sm'
+                    className='data-popup-open:bg-muted'
+                  >
+                    <MoreHorizontal aria-hidden='true' />
+                  </Button>
+                }
+              >
+                <DropdownMenuItem
+                  disabled={!proxy.selectable || running}
+                  onClick={() => props.onCheckDialog(proxy)}
+                >
+                  {t('Quality')}
+                  <DropdownMenuShortcut>
+                    <ShieldCheck size={16} />
+                  </DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  disabled={
+                    proxy.node_id !== null || proxy.bound_account_count > 0
+                  }
+                  onClick={() => props.onDelete(proxy)}
+                  className='text-destructive focus:text-destructive'
+                >
+                  {t('Delete {{name}}', { name: proxy.name })}
+                  <DropdownMenuShortcut>
+                    <Trash2 size={16} />
+                  </DropdownMenuShortcut>
+                </DropdownMenuItem>
+              </DataTableRowActionMenu>
+            </div>
+          )
+        },
       },
     ],
-    [locale, props, t]
+    [checks, locale, props, runTest, t]
   )
   const { table } = useDataTable({
-    data: query.data?.items ?? [],
+    data: rows,
     columns,
     enableRowSelection: true,
     getRowId: (row) => String(row.id),
@@ -298,6 +518,28 @@ export function ProxyTable(props: {
       toolbarProps={{
         searchPlaceholder: t('Filter by name...'),
         searchDebounceMs: 300,
+        additionalSearch: (
+          <Select
+            value={sortKey}
+            onValueChange={(value) => {
+              if (value) setSortKey(value as ProxySortKey)
+            }}
+          >
+            <SelectTrigger
+              className='h-8 w-[168px]'
+              aria-label={t('Sort by')}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              <SelectItem value='name'>{t('Sort: Name')}</SelectItem>
+              <SelectItem value='latency'>{t('Sort: Latency')}</SelectItem>
+              <SelectItem value='bound_accounts'>
+                {t('Sort: Bound accounts')}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        ),
         filters: [
           {
             columnId: 'protocol',

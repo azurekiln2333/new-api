@@ -38,7 +38,7 @@ function ProxyManagementBody() {
   const [importOpen, setImportOpen] = useState(false)
   const [checking, setChecking] = useState<{
     proxy: ProxyView
-    kind: 'test' | 'quality'
+    kind: 'quality'
   } | null>(null)
   const [mihomoOpen, setMihomoOpen] = useState(false)
   const [deleting, setDeleting] = useState<ProxyView | null>(null)
@@ -142,14 +142,16 @@ function ProxyManagementBody() {
                     remove.reset()
                     setDeleting(proxy)
                   }}
-                  onCheck={(proxy, kind) => setChecking({ proxy, kind })}
+                  onCheckDialog={(proxy) => setChecking({ proxy, kind: 'quality' })}
                 />
               </TabsContent>
               <TabsContent
                 value='subscriptions'
                 className='min-h-0 overflow-y-auto'
               >
-                <ProxySubscriptions />
+                <ProxySubscriptions
+                  onOpenEngineSettings={() => setMihomoOpen(true)}
+                />
               </TabsContent>
               <TabsContent
                 value='egress'
