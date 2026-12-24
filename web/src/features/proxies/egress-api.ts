@@ -58,6 +58,9 @@ export interface EgressEndpoint {
   observed_by?: string
   is_local?: boolean
   instance_online?: boolean
+  /** Heartbeat timestamp used for "Last checked" when no probe ran yet. */
+  heartbeat_at?: number | null
+  is_master?: boolean
 }
 
 export type EgressProbeState = 'online' | 'failed' | 'syncing' | 'unknown'

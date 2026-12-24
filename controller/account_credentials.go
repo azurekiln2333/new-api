@@ -31,7 +31,7 @@ func accountCredentialSource(c *gin.Context) (string, url.Values, bool) {
 		common.ApiErrorStatus(c, http.StatusNotImplemented, common.NewMessage("Account import source is not implemented"))
 		return "", nil, false
 	}
-	if !slices.Contains([]string{"native-account-json", "cliproxy-auth-files", "cnb2api-panel", "codearts2api", "codebuddy2api", "zcode2api"}, source) {
+	if !slices.Contains([]string{"native-account-json", "cliproxy-auth-files", "cnb2api-panel", "codearts2api", "codebuddy2api", "zcode2api", service.AccountGatewayCheckinSource}, source) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid credential file"))
 		return "", nil, false
 	}

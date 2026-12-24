@@ -42,6 +42,8 @@ type egressEndpointView struct {
 	ObservedBy        string   `json:"observed_by"`
 	IsLocal           bool     `json:"is_local"`
 	InstanceOnline    bool     `json:"instance_online"`
+	HeartbeatAt       *int64   `json:"heartbeat_at"`
+	IsMaster          bool     `json:"is_master"`
 	BoundChannelCount int64    `json:"bound_channel_count"`
 }
 
@@ -99,6 +101,8 @@ type egressRuntime struct {
 	ObservedBy     string
 	IsLocal        bool
 	InstanceOnline bool
+	HeartbeatAt    *int64
+	IsMaster       bool
 }
 
 func (runtime *egressRuntime) applyProbe(observation service.NodeEgressProbeObservation) {
@@ -140,6 +144,14 @@ func egressRuntimeByNode(instances []*model.SystemInstance, now int64) map[strin
 		runtime := egressRuntime{Reason: "unknown", State: service.NodeEgressProbeStateUnknown}
 		runtime.IsLocal = instance.NodeName == localNodeName
 		runtime.InstanceOnline = instance.LastSeenAt > 0 && instance.LastSeenAt <= now+service.NodeEgressClockSkewSeconds && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
+		if instance.LastSeenAt > 0 {
+			heartbeat := instance.LastSeenAt
+			runtime.HeartbeatAt = &heartbeat
+		}
+		var info service.SystemInstanceInfo
+		if instance.Info != "" && common.UnmarshalJsonStr(instance.Info, &info) == nil {
+			runtime.IsMaster = info.Role.IsMaster
+		}
 		runtime.Online = runtime.InstanceOnline
 		domainOrigin := service.NodeRelayDomain(instance.NodeName)
 		if domainOrigin != "" {
@@ -224,6 +236,7 @@ func egressEndpointViewFor(endpoint model.EgressEndpoint, runtimeByNode map[stri
 		LatencyMs: runtime.LatencyMs, CheckedAt: runtime.CheckedAt, LastCheckedAt: runtime.LastCheckedAt, LastSuccessAt: runtime.LastSuccessAt,
 		ProbeState: runtime.State, FailureReason: runtime.FailureReason, FailureDetail: runtime.FailureDetail,
 		ObservedBy: runtime.ObservedBy, IsLocal: runtime.IsLocal, InstanceOnline: runtime.InstanceOnline,
+		HeartbeatAt: runtime.HeartbeatAt, IsMaster: runtime.IsMaster,
 		BoundChannelCount: bound,
 	}
 }

@@ -19,11 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type { EgressEndpoint, EgressProbeState } from '../egress-api'
+import { clusterEndpointDomain } from './proxy-display'
 
 /**
- * Visibility filter for the egress node table. "Online" hides failed nodes so
- * the working egress set stays readable; the choice is remembered locally so
- * reloading the page keeps the admin's view.
+ * Visibility filter for the egress node table. "Online" hides nodes whose
+ * heartbeat went stale so the working egress set stays readable; the choice
+ * is remembered locally so reloading the page keeps the admin's view.
  */
 export type EgressVisibility = 'online' | 'all'
 
@@ -81,6 +82,92 @@ export function egressProbeState(
     default:
       return 'unknown'
   }
+}
+
+/**
+ * Reachability of one egress endpoint, decided by heartbeat first and the
+ * standalone domain second. `offline` means the node instance itself stopped
+ * reporting; it is hidden by default no matter what its domain says. A live
+ * node whose domain is unset or being probed still counts as `online`, and
+ * the domain state only explains whether traffic can be forwarded.
+ */
+export type EgressNodeReach = 'online' | 'offline'
+
+export type EgressDomainState = 'ready' | 'failed' | 'checking' | 'unset'
+
+export interface EgressNodeStatus {
+  reach: EgressNodeReach
+  domain: EgressDomainState
+  /** Short state line shown under the node: forwarding, not reachability. */
+  hint: 'none' | 'unset' | 'checking' | 'failed'
+}
+
+/**
+ * Whether an instance is still alive. Both checks use the server's answer
+ * (`instance_online` from the system-instance heartbeat rule) so the console,
+ * the instance list and the egress directory agree on the same threshold.
+ */
+export function egressInstanceOnline(endpoint: EgressEndpoint): boolean {
+  return endpoint.instance_online !== false
+}
+
+/**
+ * Full reachability picture for one endpoint: heartbeat first, domain second.
+ * The forwarding verdict itself stays with the server; this only decides what
+ * the row says.
+ */
+export function egressNodeStatus(endpoint: EgressEndpoint): EgressNodeStatus {
+  if (!egressInstanceOnline(endpoint)) {
+    return { reach: 'offline', domain: 'unset', hint: 'none' }
+  }
+  if (endpoint.kind !== 'cluster_node') {
+    return { reach: 'online', domain: 'unset', hint: 'none' }
+  }
+  const domain = clusterEndpointDomain(endpoint)
+  if (!domain) {
+    return { reach: 'online', domain: 'unset', hint: 'unset' }
+  }
+  const probe = egressProbeState(endpoint)
+  if (probe === 'failed') {
+    return { reach: 'online', domain: 'failed', hint: 'failed' }
+  }
+  if (probe === 'online') {
+    return { reach: 'online', domain: 'ready', hint: 'none' }
+  }
+  return { reach: 'online', domain: 'checking', hint: 'checking' }
+}
+
+export function egressNodeOffline(endpoint: EgressEndpoint): boolean {
+  return !egressInstanceOnline(endpoint)
+}
+
+/**
+ * Whether an endpoint shows up as Live in the directory. The node instance
+ * must still report its heartbeat; domain and probe state only decide
+ * forwarding.
+ */
+export function egressVisibleOnline(endpoint: EgressEndpoint): boolean {
+  return !egressNodeOffline(endpoint)
+}
+
+export interface EgressGroupOnlineInput {
+  endpoint_ids: readonly string[]
+}
+
+/**
+ * Online members of a region group, counted with the same heartbeat rule as
+ * the node list so the card never disagrees with the rows above it.
+ */
+export function egressGroupOnlineCount(
+  group: EgressGroupOnlineInput,
+  endpoints: readonly EgressEndpoint[]
+): number {
+  const online = new Set(
+    endpoints
+      .filter((endpoint) => !egressNodeOffline(endpoint))
+      .map((endpoint) => endpoint.id)
+  )
+  return group.endpoint_ids.filter((id) => online.has(id)).length
 }
 
 /** Only a failed probe is treated as unreachable; a syncing node stays listed. */
@@ -151,6 +238,55 @@ export function egressProbeStateText(
     default:
       return t('Not checked')
   }
+}
+
+/**
+ * Short second line under the status word, describing whether the standalone
+ * domain can be used for forwarding. `none` means there is nothing extra to
+ * say: a live node with a working domain already shows its latency.
+ */
+export type EgressDomainHint = 'none' | 'unset' | 'checking' | 'failed'
+
+export function egressDomainHint(endpoint: EgressEndpoint): EgressDomainHint {
+  return egressNodeStatus(endpoint).hint
+}
+
+/**
+ * The egress directory order shared with the system-instance list: the master
+ * instance first, then natural name order. Input is not mutated.
+ */
+export function egressSortedEndpoints(
+  endpoints: readonly EgressEndpoint[]
+): EgressEndpoint[] {
+  return [...endpoints].sort((left, right) => {
+    if (left.is_master !== right.is_master) return left.is_master ? -1 : 1
+    return naturalNameCompare(
+      left.name || left.source_key,
+      right.name || right.source_key
+    )
+  })
+}
+
+function naturalNameCompare(left: string, right: string): number {
+  return new Intl.Collator(undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  }).compare(left, right)
+}
+
+/** Endpoints shown by the default (online) filter: heartbeat fresh. */
+export function egressOnlineEndpoints(
+  endpoints: readonly EgressEndpoint[]
+): EgressEndpoint[] {
+  return endpoints.filter((endpoint) => !egressNodeOffline(endpoint))
+}
+
+/** Reachability word for a row: heartbeat first, never "Not checked". */
+export function egressReachText(
+  endpoint: EgressEndpoint,
+  t: TFunction
+): string {
+  return egressInstanceOnline(endpoint) ? t('Online') : t('Stale')
 }
 
 /** Region groups are shown as their names; an unknown member keeps its ID. */
