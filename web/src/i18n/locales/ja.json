@@ -1,4 +1,11 @@
 {
+  "AI review failed": "AI 審査失敗",
+  "AI review: allowed": "AI 審査：許可",
+  "AI review: violation": "AI 審査：違反",
+  "All audit outcomes": "すべての監査結果",
+  "Prohibited words blocked": "禁止語をブロック",
+  "Prohibited words suspected": "禁止語の疑い",
+  "Security audit outcome": "セキュリティ監査結果",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -10351,5 +10358,8 @@
     "Zoom": "ズーム",
     "{{count}} flagged messages": "{{count}} 件のフラグ付きメッセージ",
     "{{count}} flagged messages cleared": "{{count}} 件のフラグ付きメッセージをクリアしました"
-  }
+  },
+  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません",
+  "Owner": "所有者",
+  "My keys": "自分のキー"
 }

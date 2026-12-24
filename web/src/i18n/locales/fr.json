@@ -1,4 +1,11 @@
 {
+  "AI review failed": "Échec de la revue IA",
+  "AI review: allowed": "Revue IA : autorisé",
+  "AI review: violation": "Revue IA : violation",
+  "All audit outcomes": "Tous les résultats d'audit",
+  "Prohibited words blocked": "Mots interdits bloqués",
+  "Prohibited words suspected": "Mots interdits suspects",
+  "Security audit outcome": "Résultat d'audit de sécurité",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -10351,5 +10358,8 @@
     "Zoom": "Zoom",
     "{{count}} flagged messages": "{{count}} messages signalés",
     "{{count}} flagged messages cleared": "{{count}} messages signalés vidés"
-  }
+  },
+  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit",
+  "Owner": "Propriétaire",
+  "My keys": "Mes clés"
 }

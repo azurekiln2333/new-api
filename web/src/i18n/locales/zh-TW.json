@@ -1,4 +1,11 @@
 {
+  "AI review failed": "AI 審核失敗",
+  "AI review: allowed": "AI 審核：放行",
+  "AI review: violation": "AI 審核：違規",
+  "All audit outcomes": "全部審計結果",
+  "Prohibited words blocked": "違禁詞已攔截",
+  "Prohibited words suspected": "違禁詞疑似",
+  "Security audit outcome": "安全審計結果",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -10351,5 +10358,8 @@
     "Zoom": "縮放",
     "{{count}} flagged messages": "{{count}} 條預雜湊項目",
     "{{count}} flagged messages cleared": "已清空 {{count}} 條預雜湊項目"
-  }
+  },
+  "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化",
+  "Owner": "歸屬",
+  "My keys": "我的密鑰"
 }

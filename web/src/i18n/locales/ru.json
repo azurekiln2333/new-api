@@ -1,4 +1,11 @@
 {
+  "AI review failed": "ИИ-проверка не удалась",
+  "AI review: allowed": "ИИ-проверка: разрешено",
+  "AI review: violation": "ИИ-проверка: нарушение",
+  "All audit outcomes": "Все результаты аудита",
+  "Prohibited words blocked": "Запрещённые слова заблокированы",
+  "Prohibited words suspected": "Подозрение на запрещённые слова",
+  "Security audit outcome": "Результат аудита безопасности",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -10351,5 +10358,8 @@
     "Zoom": "Zoom",
     "{{count}} flagged messages": "Отмеченные сообщения: {{count}}",
     "{{count}} flagged messages cleared": "Очищено сообщений: {{count}}"
-  }
+  },
+  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита",
+  "Owner": "Владелец",
+  "My keys": "Мои ключи"
 }

@@ -1,4 +1,11 @@
 {
+  "AI review failed": "AI review failed",
+  "AI review: allowed": "AI review: allowed",
+  "AI review: violation": "AI review: violation",
+  "All audit outcomes": "All audit outcomes",
+  "Prohibited words blocked": "Prohibited words blocked",
+  "Prohibited words suspected": "Prohibited words suspected",
+  "Security audit outcome": "Security audit outcome",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -10351,5 +10358,8 @@
     "Zoom": "Zoom",
     "{{count}} flagged messages": "{{count}} flagged messages",
     "{{count}} flagged messages cleared": "{{count}} flagged messages cleared"
-  }
+  },
+  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
+  "Owner": "Owner",
+  "My keys": "My keys"
 }
