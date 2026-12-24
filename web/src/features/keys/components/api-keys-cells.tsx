@@ -104,10 +104,7 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   return (
     <div className='flex max-w-full min-w-0 items-center'>
       <Popover open={popoverOpen} onOpenChange={handlePopoverOpen}>
-        <PopoverTrigger
-          disabled={isForeignRow}
-          render={<MaskedValueTrigger />}
-        >
+        <PopoverTrigger disabled={isForeignRow} render={<MaskedValueTrigger />}>
           <span className='truncate'>{maskedKey}</span>
         </PopoverTrigger>
         <PopoverContent

@@ -80,7 +80,11 @@ function isDisabledApiKeyRow(apiKey: ApiKey) {
 // Rows that belong to another user in the all-user view: the backend rejects
 // edits, status changes, key reveals, rotations and imports for them.
 function isForeignApiKeyRow(apiKey: ApiKey, userId: number | undefined) {
-  return userId !== undefined && apiKey.user_id !== undefined && apiKey.user_id !== userId
+  return (
+    userId !== undefined &&
+    apiKey.user_id !== undefined &&
+    apiKey.user_id !== userId
+  )
 }
 
 const OWNER_FILTER_OPTIONS = [

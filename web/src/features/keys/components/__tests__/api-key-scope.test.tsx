@@ -37,13 +37,13 @@ import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import type { AdminPermissionMatrix } from '@/lib/admin-permissions'
+import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
 } from '@/stores/system-config-store'
-import { useAuthStore } from '@/stores/auth-store'
-import type { AdminPermissionMatrix } from '@/lib/admin-permissions'
-import { api } from '@/lib/api'
 
 import { apiKeySchema, type ApiKey } from '../../types'
 import { ApiKeysDialogs } from '../api-keys-dialogs'
@@ -117,7 +117,12 @@ async function renderKeysPage(
     itemsForScope?: (scope: string | null) => ApiKey[]
   } = {}
 ) {
-  const { role = 100, permissions = {}, initialEntry = '/keys/', itemsForScope } = options
+  const {
+    role = 100,
+    permissions = {},
+    initialEntry = '/keys/',
+    itemsForScope,
+  } = options
   setUser(role, permissions)
   const requests: string[] = []
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
@@ -127,11 +132,12 @@ async function renderKeysPage(
     }
     if (url.startsWith('/api/token/')) {
       const scope = new URL(url, 'http://x').searchParams.get('scope')
-      const items = itemsForScope
-        ? itemsForScope(scope)
-        : scope === 'all'
-          ? [otherKey, ownerKey]
-          : [ownerKey]
+      let items = [ownerKey]
+      if (itemsForScope) {
+        items = itemsForScope(scope)
+      } else if (scope === 'all') {
+        items = [otherKey, ownerKey]
+      }
       return { data: { success: true, data: { items, total: items.length } } }
     }
     return { data: { success: true, data: { default: { ratio: 1 } } } }
@@ -189,9 +195,12 @@ it('requests only the caller tokens by default for an administrator with api_tok
   await waitFor(() =>
     expect(requests.some((url) => url.startsWith('/api/token/'))).toBe(true)
   )
-  const listRequest = requests.find((url) => url.startsWith('/api/token/'))!
+  const listRequest = requests.find((url) => url.startsWith('/api/token/'))
+  expect(listRequest).toBeDefined()
   expect(listRequest).not.toContain('scope=all')
-  expect(screen.queryByRole('columnheader', { name: 'User' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('columnheader', { name: 'User' })
+  ).not.toBeInTheDocument()
 })
 
 it('keeps chat and overview key pickers on the default own scope', async () => {
@@ -204,7 +213,8 @@ it('keeps chat and overview key pickers on the default own scope', async () => {
     }
     return { data: { success: true, data: {} } }
   })
-  const { fetchActiveChatKey } = await import('@/features/chat/hooks/use-active-chat-key')
+  const { fetchActiveChatKey } =
+    await import('@/features/chat/hooks/use-active-chat-key')
   vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: { key: 'fake-key-for-test-only' } },
   })
@@ -216,11 +226,16 @@ it('keeps chat and overview key pickers on the default own scope', async () => {
 })
 
 it('shows the owner filter only to administrators with api_token.read', async () => {
-  await renderKeysPage({ role: 100, permissions: { api_token: { read: true } } })
+  await renderKeysPage({
+    role: 100,
+    permissions: { api_token: { read: true } },
+  })
   expect(screen.getByRole('button', { name: 'Owner' })).toBeInTheDocument()
   cleanup()
   await renderKeysPage({ role: 1 })
-  expect(screen.queryByRole('button', { name: 'Owner' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Owner' })
+  ).not.toBeInTheDocument()
 })
 
 it('switches to all users with scope=all, resets page, clears selection and shows the user column', async () => {
@@ -237,7 +252,8 @@ it('switches to all users with scope=all, resets page, clears selection and show
   )
   await screen.findByText('other-production')
   expect(screen.getByRole('columnheader', { name: 'User' })).toBeInTheDocument()
-  const allRequest = requests.find((url) => url.includes('scope=all'))!
+  const allRequest = requests.find((url) => url.includes('scope=all'))
+  expect(allRequest).toBeDefined()
   expect(allRequest).not.toContain('page=2')
   expect(screen.queryByText('other-production')).toBeInTheDocument()
 })
@@ -250,8 +266,14 @@ it('disables non-delete actions on other users rows in the all view', async () =
   })
   await user.click(screen.getByRole('button', { name: 'Owner' }))
   await user.click(screen.getByRole('option', { name: 'All users' }))
-  const otherRow = (await screen.findByText('other-production')).closest('tr')!
-  expect(within(otherRow).getByRole('button', { name: 'Disable' })).toBeDisabled()
+  const otherRow = (await screen.findByText('other-production')).closest('tr')
+  expect(otherRow).not.toBeNull()
+  if (!otherRow) {
+    return
+  }
+  expect(
+    within(otherRow).getByRole('button', { name: 'Disable' })
+  ).toBeDisabled()
   expect(within(otherRow).getByRole('button', { name: 'Edit' })).toBeDisabled()
   expect(
     within(otherRow).getByRole('button', { name: 'Import configuration' })
@@ -259,16 +281,32 @@ it('disables non-delete actions on other users rows in the all view', async () =
   expect(within(otherRow).getAllByRole('button')[0].tagName).toBe('BUTTON')
   await user.click(within(otherRow).getByRole('button', { name: 'Open menu' }))
   const menuItems = screen.getAllByRole('menuitem')
-  expect(menuItems.find((item) => item.textContent?.includes('Copy Key'))).toHaveAttribute('aria-disabled', 'true')
-  expect(menuItems.find((item) => item.textContent?.includes('Rotate Key'))).toHaveAttribute('aria-disabled', 'true')
-  const deleteItem = menuItems.find((item) => item.textContent?.includes('Delete'))
+  expect(
+    menuItems.find((item) => item.textContent?.includes('Copy Key'))
+  ).toHaveAttribute('aria-disabled', 'true')
+  expect(
+    menuItems.find((item) => item.textContent?.includes('Rotate Key'))
+  ).toHaveAttribute('aria-disabled', 'true')
+  const deleteItem = menuItems.find((item) =>
+    item.textContent?.includes('Delete')
+  )
   expect(deleteItem).not.toHaveAttribute('aria-disabled', 'true')
   await user.keyboard('{Escape}')
-  const ownRow = screen.getByText('own-production').closest('tr')!
+  const ownRow = screen.getByText('own-production').closest('tr')
+  expect(ownRow).not.toBeNull()
+  if (!ownRow) {
+    return
+  }
   expect(within(ownRow).getByRole('button', { name: 'Disable' })).toBeEnabled()
   expect(within(ownRow).getByRole('button', { name: 'Edit' })).toBeEnabled()
-  expect(within(otherRow).getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true')
-  expect(within(ownRow).getByRole('checkbox')).not.toHaveAttribute('aria-disabled', 'true')
+  expect(within(otherRow).getByRole('checkbox')).toHaveAttribute(
+    'aria-disabled',
+    'true'
+  )
+  expect(within(ownRow).getByRole('checkbox')).not.toHaveAttribute(
+    'aria-disabled',
+    'true'
+  )
   await user.click(within(ownRow).getByRole('checkbox'))
   expect(within(ownRow).getByRole('checkbox')).toBeChecked()
 })
