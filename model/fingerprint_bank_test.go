@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -135,6 +137,46 @@ func TestFingerprintBankActiveSelectionSurvivesRestart(t *testing.T) {
 	cleared, err := ActiveFingerprintBank(ctx)
 	require.NoError(t, err)
 	assert.Nil(t, cleared, "clearing the selection falls back to the built-in bank")
+}
+
+// TestFingerprintBankUpdateTaskLeftRunningIsClearedOnExpiry proves a task that
+// was in progress when its node stopped does not stay "in progress" once the
+// lease expires: the runner marks it failed, which clears the active key so a
+// retry can start.
+func TestFingerprintBankUpdateTaskLeftRunningIsClearedOnExpiry(t *testing.T) {
+	useFingerprintBankDatabase(t)
+	task, err := CreateSystemTask(SystemTaskTypeFingerprintBankUpdate, nil, nil)
+	require.NoError(t, err)
+	lockUntil := common.GetTimestamp() + 60
+	claimed, ok, err := ClaimSystemTask(task.ID, SystemTaskTypeFingerprintBankUpdate, "node-that-stopped", lockUntil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, SystemTaskStatusRunning, claimed.Status)
+
+	lastTask, err := FindLatestSystemTask(SystemTaskTypeFingerprintBankUpdate)
+	require.NoError(t, err)
+	require.NotNil(t, lastTask)
+	assert.Equal(t, task.TaskID, lastTask.TaskID)
+
+	// While the lease is live a second task cannot be created.
+	_, createErr := CreateSystemTask(SystemTaskTypeFingerprintBankUpdate, nil, nil)
+	require.Error(t, createErr)
+
+	require.NoError(t, ExpireStaleSystemTaskLocks(lockUntil+1))
+	active, err := GetActiveSystemTask(SystemTaskTypeFingerprintBankUpdate)
+	require.NoError(t, err)
+	assert.Nil(t, active)
+	stored, err := GetSystemTaskByTaskID(task.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, SystemTaskStatusFailed, stored.Status)
+
+	retry, err := CreateSystemTask(SystemTaskTypeFingerprintBankUpdate, nil, nil)
+	require.NoError(t, err)
+	latest, err := FindLatestSystemTask(SystemTaskTypeFingerprintBankUpdate)
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	assert.Equal(t, retry.TaskID, latest.TaskID)
+	assert.Equal(t, SystemTaskStatusPending, latest.Status)
 }
 
 // TestFingerprintBankTablePrefixIsolatesDatabases proves the fixed table names

@@ -13,15 +13,51 @@ import (
 
 type AccountView struct {
 	model.Account
-	CredentialsMasked map[string]string            `json:"credentials_masked"`
-	Extra             map[string]common.RawMessage `json:"extra"`
-	ExtraJSON         string                       `json:"extra_json"`
-	UsageSnapshot     *AccountUsageSnapshot        `json:"usage_snapshot"`
-	ProxyPending      bool                         `json:"proxy_pending"`
+	CredentialsMasked map[string]string `json:"credentials_masked"`
+	// SiteAccount carries the non-secret fields of a check-in site account
+	// (platform newapi or sub2api). Passwords, tokens and TOTP never appear
+	// here; those stay in CredentialsMasked only.
+	SiteAccount   *AccountCheckinSiteView      `json:"site_account,omitempty"`
+	Extra         map[string]common.RawMessage `json:"extra"`
+	ExtraJSON     string                       `json:"extra_json"`
+	UsageSnapshot *AccountUsageSnapshot        `json:"usage_snapshot"`
+	ProxyPending  bool                         `json:"proxy_pending"`
+}
+
+// AccountCheckinSiteView are the non-secret, editable fields of a check-in
+// site account shown back to the console.
+type AccountCheckinSiteView struct {
+	SiteURL  string `json:"site_url"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	UserID   string `json:"user_id"`
+	AuthMode string `json:"auth_mode"`
+}
+
+// accountCheckinPublicFields are the credential keys of a check-in site
+// account that are ordinary metadata and must not be treated as secrets.
+var accountCheckinPublicFields = []string{AccountCredentialSiteURL, AccountCredentialUsername, AccountCredentialEmail, AccountCredentialUserID, AccountCredentialAuthMode}
+
+func accountCheckinSiteView(credentials map[string]common.RawMessage) *AccountCheckinSiteView {
+	top := func(key string) string {
+		raw, ok := credentials[key]
+		if !ok {
+			return ""
+		}
+		var value string
+		_ = common.Unmarshal(raw, &value)
+		return value
+	}
+	return &AccountCheckinSiteView{
+		SiteURL: top(AccountCredentialSiteURL), Username: top(AccountCredentialUsername),
+		Email: top(AccountCredentialEmail), UserID: top(AccountCredentialUserID), AuthMode: top(AccountCredentialAuthMode),
+	}
 }
 
 // AccountManagementView is the only non-export account projection. Each
 // credential is write-only, including short secrets and nested JSON values.
+// Check-in site accounts (newapi, sub2api) echo back their non-secret fields
+// in site_account only; their passwords, tokens and TOTP never leave.
 func AccountManagementView(account *model.Account) (*AccountView, error) {
 	credentials, err := account.OpenCredentials()
 	if err != nil {
@@ -41,6 +77,30 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 	})
 	for key := range credentials {
 		view.CredentialsMasked[redactAccountText(key, secrets)] = "set"
+	}
+	if accountCheckinPlatform(account.Platform) {
+		// Site URL, username, email, user ID and mode are metadata of a
+		// check-in account: they are shown back and never masked. Only the
+		// password, tokens and TOTP stay secrets.
+		view.SiteAccount = accountCheckinSiteView(credentials)
+	}
+	// The values of a check-in site account are ordinary identity metadata:
+	// they must not be treated as secrets when masking names, notes or extra.
+	var redactSecrets []string
+	if accountCheckinPlatform(account.Platform) {
+		for key, value := range credentials {
+			if slices.Contains(accountCheckinPublicFields, key) {
+				continue
+			}
+			redactSecrets = append(redactSecrets, accountCredentialStrings(value)...)
+		}
+		slices.SortFunc(redactSecrets, func(left, right string) int {
+			if len(left) != len(right) {
+				return len(right) - len(left)
+			}
+			return strings.Compare(left, right)
+		})
+		secrets = redactSecrets
 	}
 	if common.UnmarshalJsonStr(account.Extra, &view.Extra) != nil {
 		return nil, common.ErrSecretBoxInvalid

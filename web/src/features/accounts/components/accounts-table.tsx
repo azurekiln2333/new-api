@@ -67,6 +67,12 @@ import type { CpaCredential, CpaSource } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
 import { identityKey, metadataIdentity } from '../lib/account-metadata'
+import type { SiteAccountPlatform } from '../lib/site-account'
+import {
+  CHECKIN_IMPORT_EVENT,
+  SITE_ACCOUNT_CREATE_EVENT,
+  type SiteAccountCreateDetail,
+} from '../lib/site-account-events'
 import type {
   Account,
   AccountCredentialIdentity,
@@ -132,6 +138,10 @@ function AccountsTableContent() {
   const isRoot = scope.queryKey[2] === 100
   const { authorize, verificationActive } = useAccounts()
   const [editor, setEditor] = useState<Account | 'create' | null>(null)
+  const [siteCreate, setSiteCreate] = useState<{
+    platform: SiteAccountPlatform
+    siteUrl?: string
+  } | null>(null)
   const [cnbDetails, setCnbDetails] = useState<Account | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [cpaDialog, setCpaDialog] = useState<{
@@ -167,6 +177,26 @@ function AccountsTableContent() {
   // `role=group` contract used by the mobile flows.
   const isMobileViewport = useMediaQuery('(max-width: 640px)')
   const refreshRequest = useRef<ReturnType<typeof scope.begin> | null>(null)
+
+  // The channel check-in panel asks for a site account or an import without
+  // leaving its own page; these page-level hooks carry the request over.
+  useEffect(() => {
+    const handleSiteCreate = (event: Event) => {
+      const detail = (event as CustomEvent<SiteAccountCreateDetail>).detail
+      if (!detail?.platform) return
+      setSiteCreate({
+        platform: detail.platform,
+        siteUrl: detail.siteUrl?.trim() || undefined,
+      })
+    }
+    const handleImport = () => setImportOpen(true)
+    window.addEventListener(SITE_ACCOUNT_CREATE_EVENT, handleSiteCreate)
+    window.addEventListener(CHECKIN_IMPORT_EVENT, handleImport)
+    return () => {
+      window.removeEventListener(SITE_ACCOUNT_CREATE_EVENT, handleSiteCreate)
+      window.removeEventListener(CHECKIN_IMPORT_EVENT, handleImport)
+    }
+  }, [])
 
   const state = useTableUrlState({
     search: route.useSearch(),
@@ -1313,6 +1343,14 @@ function AccountsTableContent() {
       )}
       {importOpen && (
         <AccountsImportDialog onClose={() => setImportOpen(false)} />
+      )}
+      {siteCreate && (
+        <AccountsMutateDrawer
+          key={`site-create-${siteCreate.platform}-${siteCreate.siteUrl ?? ''}`}
+          initialPlatform={siteCreate.platform}
+          initialSiteUrl={siteCreate.siteUrl}
+          onClose={() => setSiteCreate(null)}
+        />
       )}
       {details.detail && (
         <AccountsDetailsDialog
