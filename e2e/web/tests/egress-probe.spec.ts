@@ -32,9 +32,9 @@ const FAILURE_TEXT: Record<string, string> = {
 
 const STATE_TEXT: Record<string, string> = {
   online: 'Online',
-  failed: 'Failed',
-  syncing: 'Syncing',
-  unknown: 'Not checked',
+  failed: 'Online',
+  syncing: 'Online',
+  unknown: 'Online',
 }
 
 function reasonText(endpoint: EgressProbeEndpoint): string {
@@ -43,6 +43,13 @@ function reasonText(endpoint: EgressProbeEndpoint): string {
   }
   if (!endpoint.failure_reason) return ''
   return FAILURE_TEXT[endpoint.failure_reason] ?? 'Probe failed'
+}
+
+/** Second-line domain hint for a live node whose domain probe failed. */
+function domainHintText(endpoint: EgressProbeEndpoint): string {
+  const reason = reasonText(endpoint)
+  if (!reason) return ''
+  return `Domain unreachable: ${reason}`
 }
 
 async function readEndpoints(page: Page): Promise<EgressProbeEndpoint[]> {
@@ -81,18 +88,26 @@ async function openEgressTab(page: Page): Promise<void> {
       .getByRole('button', { name: 'Create region group', exact: true })
       .first()
   ).toBeVisible()
-  // The directory defaults to the "online" filter, which hides a failed node.
-  // Show every node so the local probe result is on screen either way.
-  const filter = page.getByRole('group', {
-    name: 'Filter egress nodes by status',
-  })
-  await filter.getByRole('button', { name: /^All/ }).click()
+  // The directory hides stale rows behind a single Show stale (N) switch.
+  // With no stale node the switch is disabled, so only press it when it is
+  // enabled; a live node is always listed either way.
+  const toggle = page.getByRole('button', { name: /^Show stale \(\d+\)$/ })
+  if (await toggle.isEnabled()) {
+    await toggle.click()
+  }
 }
 
-function localRow(page: Page, localName: string) {
-  // Same-named "Test" buttons exist for every node, so every locator starts
-  // from this node's row and must stay unique in strict mode.
-  return page.getByRole('row').filter({ hasText: localName }).first()
+function localRow(page: Page, localName: string, width: number) {
+  // At 390px the directory renders a card (article) per node; on wide
+  // screens it is a table row. Same-named buttons exist for every node, so
+  // every locator starts from this node's own carrier and stays unique.
+  return width < 640
+    ? page.locator('article').filter({ hasText: localName }).first()
+    : page.getByRole('row').filter({ hasText: localName }).first()
+}
+
+function statusText(endpoint: EgressProbeEndpoint): string {
+  return STATE_TEXT[endpoint.probe_state ?? 'online'] ?? 'Online'
 }
 
 for (const width of [1440, 390]) {
@@ -106,31 +121,26 @@ for (const width of [1440, 390]) {
 
     await page.goto('/proxies')
     await openEgressTab(page)
-    const row = localRow(page, local.source_key)
+    const row = localRow(page, local.source_key, width)
     await expect(row).toBeVisible()
     const status = row.getByRole('button', { name: statusName })
-    await expect(status).toHaveCount(1)
-    await expect(status).toContainText(
-      STATE_TEXT[local.probe_state ?? 'unknown'] ?? 'Not checked'
-    )
-    if (reasonText(local)) {
-      await expect(status).toContainText(reasonText(local))
+    await expect(status).toContainText(statusText(local))
+    if (domainHintText(local)) {
+      await expect(row.getByText(domainHintText(local))).toBeVisible()
     }
 
     // The recorded result must survive a reload instead of falling back to an
     // empty "not checked" row.
     await page.reload()
     await openEgressTab(page)
-    const reloadedRow = localRow(page, local.source_key)
+    const reloadedRow = localRow(page, local.source_key, width)
     const reloadedStatus = reloadedRow.getByRole('button', {
       name: statusName,
     })
     await expect(reloadedStatus).toBeVisible()
-    await expect(reloadedStatus).toContainText(
-      STATE_TEXT[local.probe_state ?? 'unknown'] ?? 'Not checked'
-    )
-    if (reasonText(local)) {
-      await expect(reloadedStatus).toContainText(reasonText(local))
+    await expect(reloadedStatus).toContainText(statusText(local))
+    if (domainHintText(local)) {
+      await expect(reloadedRow.getByText(domainHintText(local))).toBeVisible()
     }
 
     // A manual test shows this round's concrete failure reason in the row, not
@@ -169,12 +179,19 @@ for (const width of [1440, 390]) {
       }
       await route.fulfill({ response, json: body })
     })
-    const polledStatus = localRow(page, local.source_key).getByRole('button', {
-      name: statusName,
-    })
-    await expect(polledStatus).toContainText(/Failed\s*·\s*HTTP 502/, {
-      timeout: 25_000,
-    })
+    const polledRow = localRow(page, local.source_key, width)
+    // Heartbeat stays fresh, so the row stays Online; the failed domain probe
+    // shows its concrete HTTP code on the second line.
+    await expect(
+      polledRow.getByRole('button', { name: statusName })
+    ).toContainText('Online', { timeout: 25_000 })
+    const polledHint = polledRow.getByText('Domain unreachable: HTTP 502')
+    await expect(polledHint).toBeVisible({ timeout: 25_000 })
+    // The reason stays fully readable: no clipping at 1440 or 390.
+    const clipped = await polledHint.evaluate(
+      (element) => element.scrollWidth > element.clientWidth
+    )
+    expect(clipped).toBe(false)
     expect(page.url()).toContain('/proxies')
   })
 }

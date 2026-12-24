@@ -71,6 +71,17 @@ function fixture(
 // Master sorts last alphabetically. A live node with a broken domain still
 // counts as Online, the stale node carries a healthy probe to prove the
 // heartbeat wins over the domain check, and heartbeat-only never ran a probe.
+// `filler` nodes give the directory enough rows to need its own scroll: 36
+// fillers plus the four named nodes above make the list taller than the
+// viewport, so the scroll contract can be asserted.
+const fillerNodes: EgressFixtureItem[] = Array.from(
+  { length: 36 },
+  (_, index) => {
+    const name = `filler-${String(index + 1).padStart(2, '0')}`
+    return fixture(`filler-${index + 1}`, name, { group_ids: [] })
+  }
+)
+
 const fixtures: EgressFixtureItem[] = [
   fixture('11', 'worker-b', { relay_url: '', latency_ms: null }),
   fixture('12', 'z-master', { is_master: true }),
@@ -100,7 +111,11 @@ const fixtures: EgressFixtureItem[] = [
     latency_ms: null,
     heartbeat_at: NOW - 3,
   }),
+  ...fillerNodes,
 ]
+
+const NAMED_NODES = ['z-master', 'domain-broken', 'worker-b', 'heartbeat-only']
+const FILLER_NAMES = fillerNodes.map((item) => item.source_key)
 
 async function routeEgressFixtures(page: Page, endpoints: EgressFixtureItem[]) {
   await page.route(`**${ENDPOINTS_PATH}**`, (route) =>
@@ -151,15 +166,27 @@ function nodeItem(page: Page, width: number, sourceKey: string) {
 
 async function nodeOrder(page: Page, width: number): Promise<string[]> {
   const selector = width === 390 ? 'article' : 'tbody tr'
-  return page.locator(selector).evaluateAll((nodes) =>
-    nodes.map((node) => {
-      const text = node.textContent ?? ''
-      const match = text
-        .trim()
-        .match(/^(?:z-master|domain-broken|worker-b|heartbeat-only)/)
-      return match ? match[0] : text.trim()
-    })
+  const known = [...NAMED_NODES, ...FILLER_NAMES]
+  return page.locator(selector).evaluateAll(
+    (nodes, names) =>
+      nodes.map((node) => {
+        const text = node.textContent ?? ''
+        const match = text.trim().match(/^[a-z0-9-]+/)
+        const first = match ? match[0] : text.trim()
+        return names.includes(first) ? first : text.trim()
+      }),
+    known
   )
+}
+
+/** The list area that owns vertical scrolling on the egress tab. */
+function egressScroller(page: Page) {
+  return page
+    .locator('div.overflow-y-auto')
+    .filter({
+      has: page.getByRole('button', { name: 'Show stale (1)' }).first(),
+    })
+    .first()
 }
 
 for (const width of [1440, 390]) {
@@ -179,7 +206,13 @@ for (const width of [1440, 390]) {
     // default no matter how healthy its last probe was.
     await expect
       .poll(() => nodeOrder(page, width))
-      .toEqual(['z-master', 'domain-broken', 'heartbeat-only', 'worker-b'])
+      .toEqual([
+        'z-master',
+        'domain-broken',
+        'heartbeat-only',
+        'worker-b',
+        ...FILLER_NAMES,
+      ])
     await expect(nodeItem(page, width, 'stale-node')).toHaveCount(0)
     const toggle = page.getByRole('button', { name: 'Show stale (1)' })
     await expect(toggle).toBeVisible()
@@ -194,9 +227,7 @@ for (const width of [1440, 390]) {
     await expect(
       broken.getByRole('button', { name: 'Probe status for domain-broken' })
     ).toContainText('Online')
-    await expect(
-      broken.getByText('Domain unreachable: HTTP 502')
-    ).toBeVisible()
+    await expect(broken.getByText('Domain unreachable: HTTP 502')).toBeVisible()
 
     // A live node without a domain still reads Online with the forwarding hint.
     const worker = nodeItem(page, width, 'worker-b')
@@ -236,65 +267,85 @@ for (const width of [1440, 390]) {
       page.getByRole('button', { name: 'Show stale (1)' })
     ).toHaveAttribute('aria-pressed', 'false')
 
-    // The tab's own column scrolls down to the region groups section.
-    const scroller = page
-      .locator('div.overflow-y-auto')
-      .filter({
-        has: page.getByRole('button', { name: 'Show stale (1)' }).first(),
-      })
-      .first()
+    // The list area owns the vertical scroll: with enough rows it scrolls,
+    // the page header and the tab strip stay put, and the last row plus the
+    // region groups section become visible at the bottom.
+    const scroller = egressScroller(page)
     const metrics = await scroller.evaluate((element) => ({
       scrollHeight: element.scrollHeight,
       clientHeight: element.clientHeight,
     }))
     expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight)
+
+    const header = page.getByRole('heading', { level: 1 }).first()
+    const tabStrip = page.getByRole('tab', { name: 'IP / Egress', exact: true })
+    const headerBefore = await header.boundingBox()
+    const tabBefore = await tabStrip.boundingBox()
+    expect(headerBefore).not.toBeNull()
+    expect(tabBefore).not.toBeNull()
+
+    const lastFiller = nodeItem(page, width, FILLER_NAMES.at(-1)!)
     await scroller.evaluate((element) => {
       element.scrollTop = element.scrollHeight
     })
+    await expect(lastFiller).toBeInViewport()
     await expect(
       page.getByText('Region groups', { exact: true })
     ).toBeInViewport()
+    const headerAfter = await header.boundingBox()
+    const tabAfter = await tabStrip.boundingBox()
+    expect(headerAfter?.y).toBe(headerBefore?.y)
+    expect(tabAfter?.y).toBe(tabBefore?.y)
     await scroller.evaluate((element) => {
       element.scrollTop = 0
     })
+    await expect(master).toBeInViewport()
 
     // Row actions: a horizontal icon strip (test, edit domain) plus the
-    // overflow menu; never stacked or text buttons.
-    const actions = master.locator('button').first().locator('..')
-    await expect(actions).toBeVisible()
-    const buttons = actions.locator('button')
-    await expect(buttons).toHaveCount(3)
-    for (const name of [
-      'Test z-master',
-      'Edit domain row z-master',
-      'Open menu',
-    ]) {
-      await expect(
-        actions.getByRole('button', { name, exact: true })
-      ).toBeVisible()
+    // overflow menu; never stacked or text buttons. The buttons are found by
+    // accessible name so the same assertions work for table rows and for the
+    // 390px card.
+    const actionButtons = [
+      master.getByRole('button', { name: 'Test z-master', exact: true }),
+      master.getByRole('button', {
+        name: 'Edit domain row z-master',
+        exact: true,
+      }),
+      master.getByRole('button', { name: 'Open menu', exact: true }),
+    ]
+    for (const button of actionButtons) {
+      await expect(button).toBeVisible()
+      await expect(button).toHaveText('')
     }
-    for (const text of ['Test', 'Edit domain']) {
-      await expect(actions.getByText(text, { exact: true })).toHaveCount(0)
+    const boxes = []
+    for (const button of actionButtons) {
+      boxes.push(await button.boundingBox())
     }
-    const boxes = await buttons.evaluateAll((elements) =>
-      elements.map((element) => {
-        const box = element.getBoundingClientRect()
-        return {
-          top: box.top,
-          left: box.left,
-          width: box.width,
-          height: box.height,
-        }
-      })
-    )
     for (const box of boxes) {
-      expect(box.width).toBeLessThanOrEqual(40)
-      expect(box.height).toBeLessThanOrEqual(40)
+      expect(box).not.toBeNull()
+      expect(box!.width).toBeLessThanOrEqual(40)
+      expect(box!.height).toBeLessThanOrEqual(40)
     }
+    const firstBox = boxes[0]!
+    const lastBox = boxes[boxes.length - 1]!
     for (let i = 1; i < boxes.length; i += 1) {
-      expect(Math.abs(boxes[i].top - boxes[0].top)).toBeLessThan(4)
-      expect(boxes[i].left).toBeGreaterThan(boxes[i - 1].left)
+      // Same line: the three icons share one vertical centre.
+      expect(Math.abs(boxes[i]!.y - firstBox.y)).toBeLessThan(4)
+      expect(boxes[i]!.x).toBeGreaterThan(boxes[i - 1]!.x)
     }
+    for (const label of ['Test', 'Edit domain']) {
+      // Icon-only: the tooltip/caption text is never rendered inside the
+      // node's own carrier.
+      await expect(master.getByText(label, { exact: true })).toHaveCount(0)
+    }
+    expect(lastBox.x).toBeGreaterThan(firstBox.x)
+
+    // No horizontal page scrolling at either width.
+    const overflow = await page.evaluate(() => ({
+      doc: document.documentElement.scrollWidth,
+      view: document.documentElement.clientWidth,
+    }))
+    expect(overflow.doc).toBeLessThanOrEqual(overflow.view)
 
     await testInfo.attach(`ip-egress-${width}`, {
       body: await page.screenshot({ animations: 'disabled' }),

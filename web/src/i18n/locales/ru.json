@@ -3894,7 +3894,6 @@
     "Filter by username": "Фильтр по имени пользователя",
     "Filter by username, name or email...": "Фильтр по имени пользователя, имени или email...",
     "Filter Dashboard Models": "Фильтровать модели панели управления",
-    "Filter egress nodes by status": "Фильтр узлов выхода по состоянию",
     "Filter instances by status": "Фильтровать экземпляры по состоянию",
     "Filter mappings": "Фильтр сопоставлений",
     "Filter models by provider, group, type, endpoint, and tags.": "Фильтруйте модели по поставщику, группе, типу, endpoint и тегам.",

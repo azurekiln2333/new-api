@@ -339,20 +339,22 @@ export function EgressEndpointsPanel(props: {
         >
           <TableHeader>
             <TableRow className='bg-muted/40 hover:bg-muted/40'>
-              <TableHead className='h-9 px-4 text-xs'>{t('Node')}</TableHead>
-              <TableHead className='h-9 w-[220px] px-4 text-xs'>
+              <TableHead className='h-9 w-[26%] px-4 text-xs'>
+                {t('Node')}
+              </TableHead>
+              <TableHead className='h-9 w-[30%] px-4 text-xs'>
                 {t('Status')}
               </TableHead>
-              <TableHead className='h-9 w-[96px] px-4 text-right text-xs'>
+              <TableHead className='h-9 w-[88px] px-4 text-right text-xs'>
                 {t('Latency')}
               </TableHead>
-              <TableHead className='h-9 w-[120px] px-4 text-xs'>
+              <TableHead className='h-9 w-[112px] px-4 text-xs'>
                 {t('Last checked')}
               </TableHead>
-              <TableHead className='h-9 w-[180px] px-4 text-xs'>
+              <TableHead className='h-9 w-[156px] px-4 text-xs'>
                 {t('Region groups')}
               </TableHead>
-              <TableHead className='h-9 w-[88px] pr-4 text-right text-xs'>
+              <TableHead className='h-9 w-[168px] pr-4 text-right text-xs'>
                 {t('Actions')}
               </TableHead>
             </TableRow>
@@ -472,11 +474,15 @@ function DomainHint(props: { endpoint: EgressEndpoint }) {
       </p>
     )
   }
+  const reason = t('Domain unreachable: {{reason}}', {
+    reason: egressFailureText(props.endpoint, t),
+  })
   return (
-    <p className='text-destructive mt-1 line-clamp-2 text-[11px]'>
-      {t('Domain unreachable: {{reason}}', {
-        reason: egressFailureText(props.endpoint, t),
-      })}
+    <p
+      className='text-destructive mt-1 line-clamp-2 text-[11px] break-words'
+      title={reason}
+    >
+      {reason}
     </p>
   )
 }

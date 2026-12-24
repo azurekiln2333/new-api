@@ -3894,7 +3894,6 @@
     "Filter by username": "按用户名筛选",
     "Filter by username, name or email...": "按用户名、姓名或邮箱筛选...",
     "Filter Dashboard Models": "筛选仪表板模型",
-    "Filter egress nodes by status": "按状态过滤出口节点",
     "Filter instances by status": "按状态筛选实例",
     "Filter mappings": "筛选映射",
     "Filter models by provider, group, type, endpoint, and tags.": "按供应商、分组、类型、端点和标签筛选模型。",

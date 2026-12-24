@@ -3894,7 +3894,6 @@
     "Filter by username": "Filtrer par nom d'utilisateur",
     "Filter by username, name or email...": "Filtrer par nom d'utilisateur, nom ou e-mail...",
     "Filter Dashboard Models": "Filtrer les modèles du tableau de bord",
-    "Filter egress nodes by status": "Filtrer les nœuds de sortie par état",
     "Filter instances by status": "Filtrer les instances par état",
     "Filter mappings": "Filtrer les correspondances",
     "Filter models by provider, group, type, endpoint, and tags.": "Filtrer les modèles par fournisseur, groupe, type, endpoint et tags.",

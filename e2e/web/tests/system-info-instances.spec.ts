@@ -70,12 +70,20 @@ const instances = [
   fixture('worker-stale', 'stale'),
 ]
 
-async function rowNames(page: Page): Promise<string[]> {
+/** Instance names in display order. The instance list renders cards, and the
+ * system tasks table below it also has `tbody tr` rows, so the cards are the
+ * only reliable carrier of the instance content. */
+async function cardTexts(page: Page): Promise<string[]> {
   return page
-    .locator('tbody tr')
-    .evaluateAll((rows) =>
-      rows.map((row) => row.querySelectorAll('td')[1]?.textContent ?? '')
-    )
+    .locator('article')
+    .evaluateAll((cards) => cards.map((card) => card.textContent ?? ''))
+}
+
+async function cardNames(page: Page): Promise<string[]> {
+  return (await cardTexts(page)).map((text) => {
+    const match = text.replaceAll('\u00a0', ' ').match(/[a-z0-9-]+/)
+    return match?.[0] ?? ''
+  })
 }
 
 test('system info instances list: master first, local tag, stale hidden with remembered toggle (1440)', async ({
@@ -92,32 +100,34 @@ test('system info instances list: master first, local tag, stale hidden with rem
 
   // Master instance stays first even though its name sorts last; stale hidden by default.
   await expect
-    .poll(async () =>
-      (await rowNames(page))
-        .map((text) => text.match(/[a-z0-9-]+/)?.[0] ?? '')
-        .join(',')
-    )
-    .toBe('z-master,worker-a,worker-b')
+    .poll(() => cardNames(page))
+    .toEqual(['z-master', 'worker-a', 'worker-b'])
 
-  const masterRow = page.getByRole('row', { name: /z-master/ })
-  await expect(masterRow.getByText('Master', { exact: true })).toBeVisible()
-  await expect(masterRow.getByText('Local', { exact: true })).toHaveCount(0)
-  const localRow = page.getByRole('row', { name: /worker-a/ })
-  await expect(localRow.getByText('Local', { exact: true })).toBeVisible()
+  const masterCard = page.locator('article').filter({ hasText: 'z-master' })
+  await expect(masterCard.getByText('Master', { exact: true })).toBeVisible()
+  await expect(masterCard.getByText('Local', { exact: true })).toHaveCount(0)
+  const localCard = page.locator('article').filter({ hasText: 'worker-a' })
+  await expect(localCard.getByText('Local', { exact: true })).toBeVisible()
 
   // The stale instance is hidden until the toggle is pressed.
-  await expect(page.getByRole('row', { name: /worker-stale/ })).toHaveCount(0)
+  await expect(
+    page.locator('article').filter({ hasText: 'worker-stale' })
+  ).toHaveCount(0)
   const toggle = page.getByRole('button', { name: 'Show stale (1)' })
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
   await toggle.click()
-  await expect(page.getByRole('row', { name: /worker-stale/ })).toBeVisible()
+  await expect(
+    page.locator('article').filter({ hasText: 'worker-stale' })
+  ).toBeVisible()
   await expect(
     page.getByRole('button', { name: 'Hide stale instances' })
   ).toHaveAttribute('aria-pressed', 'true')
 
   // The choice survives a reload.
   await page.reload()
-  await expect(page.getByRole('row', { name: /worker-stale/ })).toBeVisible()
+  await expect(
+    page.locator('article').filter({ hasText: 'worker-stale' })
+  ).toBeVisible()
 })
 
 test('system info instances list: icons only row actions and single-column cards at 390', async ({
