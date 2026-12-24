@@ -1797,6 +1797,7 @@ describe('ChannelDetailsDrawer', () => {
       })
     )
     let rejectSave = false
+    let pendingSave: ReturnType<typeof deferred<unknown>> | null = null
     const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
       if (url !== '/api/channel/7/checkin/schedule') {
         throw new Error(`unexpected put: ${url}`)
@@ -1810,7 +1811,7 @@ describe('ChannelDetailsDrawer', () => {
         jitter_minutes: number
         paused: boolean
       }
-      return {
+      const response = {
         data: {
           success: true,
           data: checkinSummary({
@@ -1819,6 +1820,10 @@ describe('ChannelDetailsDrawer', () => {
           }),
         },
       }
+      if (pendingSave) {
+        await pendingSave.promise
+      }
+      return response
     })
     renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
     const panel = await screen.findByRole('region', {
@@ -1861,7 +1866,15 @@ describe('ChannelDetailsDrawer', () => {
     expect(within(panel).getByText('Unsaved changes')).toBeVisible()
 
     rejectSave = false
+    pendingSave = deferred<unknown>()
     await user.click(saveButton)
+    // While the request is in flight the button and the status both say so and
+    // the draft stays editable so the operator can still see what was sent.
+    expect(await within(panel).findAllByText('Saving...')).not.toHaveLength(0)
+    expect(saveButton).toBeDisabled()
+    expect(timeInput).toBeDisabled()
+    pendingSave.resolve(undefined)
+    pendingSave = null
     await waitFor(() =>
       expect(put).toHaveBeenLastCalledWith(
         '/api/channel/7/checkin/schedule',
