@@ -10363,5 +10363,7 @@
     "Instance stopped reporting progress": "实例不再上报进度",
     "Retry the deployment to restart the engine on this instance.": "重新部署可在该实例上重新启动引擎。"
   },
-  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化"
+  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化",
+  "Owner": "归属",
+  "My keys": "我的密钥"
 }

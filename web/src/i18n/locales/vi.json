@@ -10363,5 +10363,7 @@
     "Instance stopped reporting progress": "Máy chủ ngừng báo tiến độ",
     "Retry the deployment to restart the engine on this instance.": "Thử triển khai lại để khởi động lại engine trên máy chủ này."
   },
-  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán"
+  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán",
+  "Owner": "Chủ sở hữu",
+  "My keys": "Khóa của tôi"
 }

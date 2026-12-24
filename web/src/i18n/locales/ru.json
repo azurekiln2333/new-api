@@ -10363,5 +10363,7 @@
     "Instance stopped reporting progress": "Экземпляр перестал сообщать о прогрессе",
     "Retry the deployment to restart the engine on this instance.": "Повторите развертывание, чтобы перезапустить движок на этом экземпляре."
   },
-  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита"
+  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита",
+  "Owner": "Владелец",
+  "My keys": "Мои ключи"
 }

@@ -10363,5 +10363,7 @@
     "Instance stopped reporting progress": "インスタンスが進捗を報告しなくなりました",
     "Retry the deployment to restart the engine on this instance.": "再デプロイすると、このインスタンスでエンジンが再起動します。"
   },
-  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
+  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません",
+  "Owner": "所有者",
+  "My keys": "自分のキー"
 }

@@ -10363,5 +10363,7 @@
     "Instance stopped reporting progress": "L'instance n'a plus signalé de progression",
     "Retry the deployment to restart the engine on this instance.": "Relancez le déploiement pour redémarrer le moteur sur cette instance."
   },
-  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit"
+  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit",
+  "Owner": "Propriétaire",
+  "My keys": "Mes clés"
 }

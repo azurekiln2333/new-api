@@ -10363,5 +10363,7 @@
     "Instance stopped reporting progress": "Instance stopped reporting progress",
     "Retry the deployment to restart the engine on this instance.": "Retry the deployment to restart the engine on this instance."
   },
-  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
+  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
+  "Owner": "Owner",
+  "My keys": "My keys"
 }
