@@ -885,64 +885,71 @@ type nodeRuntimeState struct {
 
 func collectNodeRuntimeState(ctx context.Context) nodeRuntimeState {
 	state := nodeRuntimeState{}
+	// The cluster switch and each instance's mihomo heartbeat are the only
+	// proof that listeners exist. A controller URL alone leaves the engine
+	// disabled even when the settings row is populated.
 	localEnabled, err := model.LocalMihomoEnabled(ctx)
-	if err != nil {
+	if err != nil || !localEnabled {
 		return state
 	}
-	settings, settingsErr := model.GetProxyMihomoSettings(ctx)
-	if settingsErr == nil && settings != nil && settings.Enabled() {
-		state.enabled = true
-	}
-	if !localEnabled {
-		// Local mode is the deployment switch that reports per-instance
-		// readiness through the cluster view; the controller URL alone does not
-		// prove an instance is serving listeners.
-		if !state.enabled {
-			return state
-		}
-	}
+	state.enabled = true
 	instances, listErr := model.ListSystemInstances()
 	if listErr != nil {
 		return state
 	}
 	now := common.GetTimestamp()
+	localNodeName := common.GetNodeIdentity().Name
+	localStatus := service.CurrentLocalMihomoStatus()
 	for _, instance := range instances {
 		if instance == nil || strings.TrimSpace(instance.NodeName) == "" {
 			continue
 		}
-		online := instance.LastSeenAt > 0 && instance.LastSeenAt <= now+service.NodeEgressClockSkewSeconds && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
-		if !online {
-			state.failed = true
-			continue
-		}
-		state.total++
-		if instance.NodeName == common.GetNodeIdentity().Name {
-			status := service.CurrentLocalMihomoStatus()
-			if status.Status == service.LocalMihomoStatusReady {
-				state.ready++
-			} else {
-				state.failed = true
-				if status.Status == service.LocalMihomoStatusFailed {
-					state.reason = "engine failed"
+		online := instance.LastSeenAt > 0 && now >= instance.LastSeenAt && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
+		status := service.LocalMihomoStatusUnavailable
+		localOnline := instance.NodeName == localNodeName
+		if localOnline && online {
+			// The local kernel status is this process's own readiness proof; the
+			// heartbeat still has to be fresh so a stopped reporter fails.
+			status = localStatus.Status
+		} else if online {
+			// The heartbeat stores a JSON object; older rows are a JSON-encoded
+			// string holding that object. Unwrap the string form before decoding
+			// so a legacy instance still reports its mihomo status.
+			payload := strings.TrimSpace(instance.Info)
+			if strings.HasPrefix(payload, "\"") {
+				var wrapped string
+				if common.UnmarshalJsonStr(payload, &wrapped) == nil {
+					payload = wrapped
 				}
 			}
-			continue
-		}
-		var info service.SystemInstanceInfo
-		if instance.Info == "" || common.UnmarshalJsonStr(instance.Info, &info) != nil || info.Mihomo == nil {
-			state.failed = true
-			continue
-		}
-		state.statuses = append(state.statuses, info.Mihomo.Status)
-		if info.Mihomo.Status == service.LocalMihomoStatusReady {
-			state.ready++
-		} else {
-			state.failed = true
-			if info.Mihomo.Status == service.LocalMihomoStatusFailed {
-				state.reason = "engine failed"
-			} else if info.Mihomo.Status == service.LocalMihomoStatusUnavailable {
-				state.reason = "engine unavailable"
+			var info service.SystemInstanceInfo
+			if payload != "" && common.UnmarshalJsonStr(payload, &info) == nil && info.Mihomo != nil {
+				status = info.Mihomo.Status
 			}
+		}
+		if !slices.Contains([]string{
+			service.LocalMihomoStatusDisabled,
+			service.LocalMihomoStatusPending,
+			service.LocalMihomoStatusReady,
+			service.LocalMihomoStatusFailed,
+			service.LocalMihomoStatusUnavailable,
+		}, status) {
+			status = service.LocalMihomoStatusUnavailable
+		}
+		state.statuses = append(state.statuses, status)
+		state.total++
+		if status == service.LocalMihomoStatusReady {
+			state.ready++
+			continue
+		}
+		state.failed = true
+		if localOnline {
+			continue
+		}
+		if status == service.LocalMihomoStatusFailed {
+			state.reason = "engine failed"
+		} else if status == service.LocalMihomoStatusUnavailable {
+			state.reason = "engine unavailable"
 		}
 	}
 	return state

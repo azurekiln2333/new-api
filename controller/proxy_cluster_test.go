@@ -95,3 +95,70 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	assert.False(t, cluster.LocalEnabled)
 	assert.Equal(t, "disabled", cluster.Nodes[0].Status)
 }
+
+// With the cluster switch off, a populated controller URL must not make the
+// runtime look enabled; the instance heartbeat alone drives readiness once the
+// switch is on.
+func TestManagedProxyNodeRuntimeRequiresClusterEngineAndInstanceHeartbeat(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-controller-cluster-secret-32bytes!!")
+	prevNodeName := common.NodeName
+	common.NodeName = "runtime-node-a"
+	t.Cleanup(func() { common.NodeName = prevNodeName })
+	_, identity, _ := setupAdminUserTest(t)
+	prepareProxyEgressHandlerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
+	require.NoError(t, model.DB.Where("node_name <> ''").Delete(&model.SystemInstance{}).Error)
+	prevStart := common.StartTime
+	common.StartTime = time.Now().Unix() - 5
+	t.Cleanup(func() { common.StartTime = prevStart })
+	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{
+		ControllerURL: common.GetPointer("https://controller.example.invalid"),
+		Secret:        common.GetPointer("synthetic-controller-secret"),
+	})
+	require.NoError(t, err)
+	enabled, err := model.LocalMihomoEnabled(t.Context())
+	require.NoError(t, err)
+	assert.False(t, enabled, "the settings write leaves the cluster switch off")
+	state := collectNodeRuntimeState(t.Context())
+	assert.False(t, state.enabled, "a controller URL without the local switch is not a running engine")
+	node := &model.ProxyNode{Id: 1, Enabled: true, Supported: true}
+	status, applied, total := state.forNode(node)
+	assert.Equal(t, "unavailable", status)
+	assert.Zero(t, applied)
+	assert.Zero(t, total)
+
+	enableProof := proxyEgressProof(t, identity, "mihomo_deploy", []int{})
+	resp := adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":true}`, enableProof, identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	state = collectNodeRuntimeState(t.Context())
+	assert.True(t, state.enabled)
+	status, _, _ = state.forNode(node)
+	assert.Equal(t, "pending", status, "enabled engine without heartbeats is pending, not ready")
+
+	now := common.GetTimestamp()
+	readyInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusReady}})
+	require.NoError(t, err)
+	require.NoError(t, model.UpsertSystemInstance("cluster-node-remote", string(readyInfo), now-10, now))
+	state = collectNodeRuntimeState(t.Context())
+	status, applied, total = state.forNode(node)
+	assert.Equal(t, "ready", status, "the heartbeat alone drives readiness once the switch is on")
+	assert.Equal(t, 1, applied)
+	assert.Equal(t, 1, total)
+
+	// Another online instance reporting that its kernel never started must not
+	// be counted as ready, even when one peer is ready.
+	disabledInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusDisabled}})
+	require.NoError(t, err)
+	require.NoError(t, model.UpsertSystemInstance("runtime-node-a", string(disabledInfo), now-10, now))
+	state = collectNodeRuntimeState(t.Context())
+	status, applied, total = state.forNode(node)
+	assert.Equal(t, "failed", status)
+	assert.Equal(t, 1, applied)
+	assert.Equal(t, 2, total)
+
+	// A stale heartbeat fails the runtime even if the last reported status was ready.
+	require.NoError(t, model.UpsertSystemInstance("cluster-node-remote", string(readyInfo), now-10, now-100))
+	state = collectNodeRuntimeState(t.Context())
+	status, _, _ = state.forNode(node)
+	assert.Equal(t, "failed", status, "a stale peer heartbeat fails the runtime")
+}
