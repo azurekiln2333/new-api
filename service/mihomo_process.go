@@ -13,11 +13,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"gopkg.in/yaml.v3"
 )
 
 // ManagedMihomoProcess runs the kernel that is baked into this image as a child
@@ -197,19 +197,29 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 
 	// Only the controller is configured. There are no providers, subscriptions,
 	// rule sources, listeners or LAN bindings; the host pushes every proxy
-	// through the authenticated controller afterwards.
-	content := strings.Join([]string{
-		"log-level: error",
-		"mode: rule",
-		"allow-lan: false",
-		"find-process-mode: off",
-		"external-controller: " + controller,
-		"secret: " + secret,
-		"profile: {store-selected: false, store-fake-ip: false}",
-		"rules: [MATCH,REJECT]",
-		"",
-	}, "\n")
+	// through the authenticated controller afterwards. The document is
+	// marshaled so values such as the secret and the matcher rule survive YAML
+	// quoting rules exactly.
+	configDoc, err := yaml.Marshal(struct {
+		LogLevel        string         `yaml:"log-level"`
+		Mode            string         `yaml:"mode"`
+		AllowLAN        bool           `yaml:"allow-lan"`
+		FindProcessMode string         `yaml:"find-process-mode"`
+		Controller      string         `yaml:"external-controller"`
+		Secret          string         `yaml:"secret"`
+		Profile         map[string]any `yaml:"profile"`
+		Rules           []string       `yaml:"rules"`
+	}{LogLevel: "error", Mode: "rule", AllowLAN: false, FindProcessMode: "off",
+		Controller: controller, Secret: secret,
+		Profile: map[string]any{"store-selected": false, "store-fake-ip": false},
+		Rules:   []string{"MATCH,REJECT"}})
+	if err != nil {
+		clear([]byte(secret))
+		return ErrManagedMihomoUnavailable
+	}
+	content := configDoc
 	if len(content) > managedMihomoConfigLimit {
+		clear(content)
 		return ErrManagedMihomoUnavailable
 	}
 	// The generated config is the only file written into the restricted
@@ -223,10 +233,11 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 	} else if !os.IsNotExist(err) {
 		return ErrManagedMihomoUnavailable
 	}
-	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(configPath, content, 0o600); err != nil {
+		clear(content)
 		return ErrManagedMihomoUnavailable
 	}
-	clear([]byte(content))
+	clear(content)
 	// WriteFile only applies its mode on creation; an existing file keeps its
 	// old permissions, so the owner-only mode is enforced explicitly.
 	if err := os.Chmod(configPath, 0o600); err != nil {
