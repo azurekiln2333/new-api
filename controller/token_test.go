@@ -562,10 +562,10 @@ func TestTokenListingScopeRequiresExplicitAllAndPermission(t *testing.T) {
 	for _, endpoint := range []string{"/api/token/?p=1&size=10", "/api/token/search?keyword=%25keyword%25&p=1&size=10"} {
 		for _, tc := range []struct {
 			name, credential, query string
-			status                int
-			wantInvalid           bool
-			wantTotal             int
-			wantUsername          string
+			status                  int
+			wantInvalid             bool
+			wantTotal               int
+			wantUsername            string
 		}{
 			{name: "root default own", credential: rootSession, wantTotal: 1},
 			{name: "root own explicit", credential: rootSession, query: "&scope=own", wantTotal: 1},
