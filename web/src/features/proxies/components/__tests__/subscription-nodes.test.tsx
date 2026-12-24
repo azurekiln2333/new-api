@@ -549,8 +549,100 @@ test('group view lists synced groups and switches the selected member', async ()
   expect(
     within(autoCard).getByText('Automatic speed test · 3 members')
   ).toBeVisible()
-  expect(within(autoCard).getByText('Current selection: HK 10')).toBeVisible()
+  expect(
+    within(autoCard).getByText('Current selection: HK 10 · 91 ms')
+  ).toBeVisible()
   expect(within(autoCard).queryByRole('button', { name: 'Choose' })).toBeNull()
+})
+
+test('group cards show the selected node latency from one endpoints request', async () => {
+  const { user } = renderSubscriptions()
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'View nodes Synthetic subscription',
+    })
+  )
+  await user.click(await screen.findByRole('button', { name: 'Groups' }))
+  const streamingCard = (
+    await screen.findByText('Streaming', { selector: 'p' })
+  ).closest('article')
+  if (!streamingCard) throw new Error('Streaming group card missing')
+  const autoCard = screen
+    .getByText('Auto', { selector: 'p' })
+    .closest('article')
+  if (!autoCard) throw new Error('Auto group card missing')
+
+  // Selected node and its latency come from the existing endpoints response.
+  expect(
+    await within(streamingCard).findByText('Current selection: HK 1 · 62 ms')
+  ).toBeVisible()
+  expect(
+    await within(autoCard).findByText('Current selection: HK 10 · 91 ms')
+  ).toBeVisible()
+  const endpointCalls = vi
+    .mocked(api.get)
+    .mock.calls.filter(([url]) =>
+      String(url).includes('/api/proxy/egress/endpoints')
+    )
+  expect(endpointCalls.length).toBeGreaterThan(0)
+  for (const [, options] of endpointCalls) {
+    expect(
+      (options as { params?: { group_id?: string } }).params?.group_id
+    ).toBeUndefined()
+  }
+})
+
+test('group cards omit the latency when the selected endpoint has none', async () => {
+  const baseGet = vi.mocked(api.get).getMockImplementation()
+  vi.mocked(api.get).mockImplementation(async (url, options) => {
+    if (String(url).includes('/api/proxy/egress/endpoints')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: '31',
+                kind: 'mihomo_node',
+                source_key: '11',
+                name: '11',
+                group_ids: ['21'],
+                enabled: true,
+                online: true,
+                eligible: true,
+                unavailable_reason: '',
+                relay_url: '',
+                exit_ip: null,
+                region: null,
+                latency_ms: null,
+                checked_at: null,
+                bound_channel_count: 0,
+              },
+            ],
+            total: 1,
+          },
+        },
+      }
+    }
+    if (!baseGet) throw new Error('base mock missing')
+    return baseGet(url, options)
+  })
+  const { user } = renderSubscriptions()
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'View nodes Synthetic subscription',
+    })
+  )
+  await user.click(await screen.findByRole('button', { name: 'Groups' }))
+  const streamingCard = (
+    await screen.findByText('Streaming', { selector: 'p' })
+  ).closest('article')
+  if (!streamingCard) throw new Error('Streaming group card missing')
+
+  expect(
+    await within(streamingCard).findByText('Current selection: HK 1')
+  ).toBeVisible()
+  expect(within(streamingCard).queryByText(/\d+ ms/)).toBeNull()
 })
 
 test('import dialog previews nodes and groups and enables all supported nodes', async () => {

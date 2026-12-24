@@ -10029,6 +10029,7 @@
     "Chains via front: {{count}}": "フロント経由のチェーン: {{count}}",
     "Needs file upload": "ファイルのアップロードが必要",
     "Providers": "プロバイダー",
+    "Current selection: {{name}} · {{latency}} ms": "現在の選択: {{name}} · {{latency}} ms",
     "Via {{name}}": "{{name}} 経由",
     "Video": "動画",
     "Video length in seconds": "動画の長さ（秒）",

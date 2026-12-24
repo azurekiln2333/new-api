@@ -10029,6 +10029,7 @@
     "Chains via front: {{count}}": "经由前置链路 {{count}} 条",
     "Needs file upload": "需要上传该文件",
     "Providers": "节点来源（Providers）",
+    "Current selection: {{name}} · {{latency}} ms": "当前选择：{{name}} · {{latency}} ms",
     "Via {{name}}": "经由 {{name}}",
     "Video": "视频",
     "Video length in seconds": "视频时长（秒）",

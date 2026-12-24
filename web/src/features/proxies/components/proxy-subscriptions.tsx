@@ -45,6 +45,8 @@ import {
   getEgressEndpoints,
   getEgressGroups,
   selectEgressGroupMember,
+  type EgressEndpoint,
+  type EgressGroup,
 } from '../egress-api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import type { ProxyNode, ProxySubscription } from '../types'
@@ -770,7 +772,8 @@ function GroupView(props: {
   nodes: ProxyNode[]
   onClose: () => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) ?? 'en'
   const session = useProxySession()
   const client = useQueryClient()
   const egress = useQuery({
@@ -799,6 +802,53 @@ function GroupView(props: {
   const synced = (egress.data?.items ?? []).filter(
     (group) => group.source_subscription_id === String(props.subscriptionId)
   )
+  const endpoints = useQuery({
+    queryKey: [
+      ...session.queryKey,
+      'subscription-egress-endpoints',
+      props.subscriptionId,
+    ],
+    queryFn: async ({ signal }) => {
+      const request = session.beginRequest(signal)
+      try {
+        const result = await getEgressEndpoints(
+          { p: 1, page_size: 100 },
+          request.signal
+        )
+        if (!session.isCurrent()) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        return result
+      } finally {
+        request.finish()
+      }
+    },
+    enabled: synced.length > 0,
+    gcTime: 0,
+  })
+  const nodeNameById = useMemo(() => {
+    const names = new Map<string, string>()
+    for (const node of props.nodes) names.set(String(node.id), node.name)
+    return names
+  }, [props.nodes])
+  const endpointById = useMemo(() => {
+    const byId = new Map<string, EgressEndpoint>()
+    for (const endpoint of endpoints.data?.items ?? []) {
+      byId.set(endpoint.id, endpoint)
+    }
+    return byId
+  }, [endpoints.data])
+  const selectedMemberLatency = (group: EgressGroup): number | null => {
+    if (group.direct || !group.selected || group.selected === 'DIRECT')
+      return null
+    for (const endpointId of group.endpoint_ids) {
+      const endpoint = endpointById.get(endpointId)
+      if (!endpoint) continue
+      const label = nodeNameById.get(endpoint.source_key) ?? endpoint.name
+      if (label === group.selected) return endpoint.latency_ms ?? null
+    }
+    return null
+  }
   const selectMember = useMutation({
     mutationFn: async (input: {
       groupId: string
@@ -868,6 +918,14 @@ function GroupView(props: {
             group.direct || group.selected === 'DIRECT'
               ? t('Direct connection')
               : group.selected || ''
+          const latency = selectedMemberLatency(group)
+          const selectionLabel =
+            latency != null
+              ? t('Current selection: {{name}} · {{latency}} ms', {
+                  name: selectedLabel || t('None'),
+                  latency: formatNumber(latency, locale),
+                })
+              : `${t('Current selection')}: ${selectedLabel || t('None')}`
           return (
             <article key={group.id} className='rounded-md border p-2'>
               <p className='truncate text-sm font-medium'>{group.name}</p>
@@ -884,7 +942,7 @@ function GroupView(props: {
               {group.kind === 'select' && (
                 <div className='mt-1 flex flex-wrap items-center gap-2'>
                   <span className='text-muted-foreground text-xs'>
-                    {t('Current selection')}: {selectedLabel || t('None')}
+                    {selectionLabel}
                   </span>
                   <DropdownMenu>
                     <DropdownMenuTrigger
@@ -926,7 +984,7 @@ function GroupView(props: {
               )}
               {group.kind !== 'select' && (
                 <p className='text-muted-foreground mt-1 text-xs'>
-                  {t('Current selection')}: {selectedLabel || t('None')}
+                  {selectionLabel}
                 </p>
               )}
               <GroupMembers

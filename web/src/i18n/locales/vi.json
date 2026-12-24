@@ -10029,6 +10029,7 @@
     "Chains via front: {{count}}": "Chuỗi qua tiền tố: {{count}}",
     "Needs file upload": "Cần tải tệp lên",
     "Providers": "Nhà cung cấp",
+    "Current selection: {{name}} · {{latency}} ms": "Lựa chọn hiện tại: {{name}} · {{latency}} ms",
     "Via {{name}}": "Qua {{name}}",
     "Video": "Video",
     "Video length in seconds": "Độ dài video (giây)",

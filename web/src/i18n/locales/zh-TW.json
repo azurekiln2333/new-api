@@ -10029,6 +10029,7 @@
     "Chains via front: {{count}}": "經由前置鏈路 {{count}} 條",
     "Needs file upload": "需要上傳該檔案",
     "Providers": "節點來源（Providers）",
+    "Current selection: {{name}} · {{latency}} ms": "目前選擇：{{name}} · {{latency}} ms",
     "Via {{name}}": "經由 {{name}}",
     "Video": "影片",
     "Video length in seconds": "影片時長（秒）",

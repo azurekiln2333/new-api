@@ -10029,6 +10029,7 @@
     "Chains via front: {{count}}": "Chains via front: {{count}}",
     "Needs file upload": "Needs file upload",
     "Providers": "Providers",
+    "Current selection: {{name}} · {{latency}} ms": "Current selection: {{name}} · {{latency}} ms",
     "Via {{name}}": "Via {{name}}",
     "Video": "Video",
     "Video length in seconds": "Video length in seconds",

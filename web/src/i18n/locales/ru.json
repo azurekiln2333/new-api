@@ -10029,6 +10029,7 @@
     "Chains via front: {{count}}": "Цепочек через фронт: {{count}}",
     "Needs file upload": "Требуется загрузка файла",
     "Providers": "Провайдеры",
+    "Current selection: {{name}} · {{latency}} ms": "Текущий выбор: {{name}} · {{latency}} мс",
     "Via {{name}}": "Через {{name}}",
     "Video": "Видео",
     "Video length in seconds": "Длительность видео в секундах",
