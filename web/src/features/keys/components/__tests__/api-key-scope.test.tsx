@@ -172,6 +172,22 @@ async function renderKeysPage(
   return { requests, post, router, view }
 }
 
+function ownerScopeSelect() {
+  return screen.getByRole('combobox', { name: 'Owner' })
+}
+
+async function chooseOwnerScope(
+  user: ReturnType<typeof userEvent.setup>,
+  label: 'My keys' | 'All users'
+) {
+  await user.click(ownerScopeSelect())
+  await user.click(await screen.findByRole('option', { name: label }))
+}
+
+function ownerScopeValue() {
+  return ownerScopeSelect().textContent?.trim()
+}
+
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   localStorage.clear()
@@ -230,12 +246,55 @@ it('shows the owner filter only to administrators with api_token.read', async ()
     role: 100,
     permissions: { api_token: { read: true } },
   })
-  expect(screen.getByRole('button', { name: 'Owner' })).toBeInTheDocument()
+  expect(ownerScopeSelect()).toBeInTheDocument()
   cleanup()
   await renderKeysPage({ role: 1 })
   expect(
-    screen.queryByRole('button', { name: 'Owner' })
+    screen.queryByRole('combobox', { name: 'Owner' })
   ).not.toBeInTheDocument()
+})
+
+it('shows My keys by default, All users in the all view, and every clear path returns to own keys', async () => {
+  const user = userEvent.setup()
+  const { requests } = await renderKeysPage({
+    role: 100,
+    permissions: { api_token: { read: true } },
+    initialEntry: '/keys/?page=2',
+  })
+  expect(ownerScopeValue()).toBe('My keys')
+
+  await chooseOwnerScope(user, 'All users')
+  await screen.findByText('other-production')
+  expect(ownerScopeValue()).toBe('All users')
+
+  // Switching back to My keys clears owner and returns to page 1.
+  await chooseOwnerScope(user, 'My keys')
+  await waitFor(() => expect(requests.at(-1) ?? '').not.toContain('scope=all'))
+  await screen.findByText('own-production')
+  expect(screen.queryByText('other-production')).not.toBeInTheDocument()
+  expect(ownerScopeValue()).toBe('My keys')
+  expect(requests.at(-1) ?? '').not.toContain('page=2')
+
+  await chooseOwnerScope(user, 'All users')
+  await screen.findByText('other-production')
+  const ownRow = screen.getByText('own-production').closest('tr')
+  expect(ownRow).not.toBeNull()
+  if (!ownRow) {
+    return
+  }
+  await user.click(within(ownRow).getByRole('checkbox'))
+  expect(within(ownRow).getByRole('checkbox')).toBeChecked()
+  expect(
+    screen.getByRole('button', { name: 'Clear selection' })
+  ).toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: /Reset/ }))
+  await waitFor(() => expect(requests.at(-1) ?? '').not.toContain('scope=all'))
+  await screen.findByText('own-production')
+  expect(screen.queryByText('other-production')).not.toBeInTheDocument()
+  expect(ownerScopeValue()).toBe('My keys')
+  expect(screen.queryByText(/API key$/)).not.toBeInTheDocument()
+  expect(requests.at(-1) ?? '').not.toContain('page=2')
 })
 
 it('switches to all users with scope=all, resets page, clears selection and shows the user column', async () => {
@@ -245,8 +304,7 @@ it('switches to all users with scope=all, resets page, clears selection and show
     permissions: { api_token: { read: true } },
     initialEntry: '/keys/?page=2',
   })
-  await user.click(screen.getByRole('button', { name: 'Owner' }))
-  await user.click(screen.getByRole('option', { name: 'All users' }))
+  await chooseOwnerScope(user, 'All users')
   await waitFor(() =>
     expect(requests.some((url) => url.includes('scope=all'))).toBe(true)
   )
@@ -264,8 +322,7 @@ it('disables non-delete actions on other users rows in the all view', async () =
     role: 100,
     permissions: { api_token: { read: true } },
   })
-  await user.click(screen.getByRole('button', { name: 'Owner' }))
-  await user.click(screen.getByRole('option', { name: 'All users' }))
+  await chooseOwnerScope(user, 'All users')
   const otherRow = (await screen.findByText('other-production')).closest('tr')
   expect(otherRow).not.toBeNull()
   if (!otherRow) {
