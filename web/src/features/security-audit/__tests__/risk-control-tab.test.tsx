@@ -445,7 +445,7 @@ describe('C3 suspicion and confirmed violations', () => {
     { role: 100, user: 'root', canUnban: true },
     { role: 10, user: 'admin', canUnban: false },
   ])(
-    'shows a disabled unban entry only for $user when a real ban exists',
+    'offers the audited unban action only for $user when a real ban exists',
     async ({ role, user, canUnban }) => {
       useAuthStore.getState().auth.setUser({ id: 1, username: user, role })
       mockApi(
@@ -466,18 +466,99 @@ describe('C3 suspicion and confirmed violations', () => {
       expect(screen.getByText('4 confirmed violations')).toBeVisible()
       const entry = screen.queryByRole('button', { name: /^Unban$/ })
       if (canUnban) {
-        expect(entry).toBeDisabled()
-        expect(entry).toHaveAttribute(
-          'title',
-          'Available once the audited unban endpoint is released'
-        )
-        await userEvent.click(entry as HTMLElement)
+        expect(entry).toBeEnabled()
+        expect(entry).not.toHaveAttribute('title')
       } else {
         expect(entry).not.toBeInTheDocument()
       }
       expect(post).not.toHaveBeenCalled()
     }
   )
+
+  it('runs the secure verification bound to the account id before sending the unban', async () => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+      if (url === INSTANCE_PATH) return envelope({ instances: [instance()] })
+      if (url === RUNTIME_PATH) {
+        return envelope(
+          runtime({
+            banned: [
+              {
+                user_id: 42,
+                username: 'banned-user',
+                banned_at: 1788600600,
+                violations: 4,
+              },
+            ],
+          })
+        )
+      }
+      if (url === '/api/verify/methods') {
+        expect(config?.params).toEqual({ scope: 'audit.unban' })
+        return envelope({
+          scope: 'audit.unban',
+          methods: [{ method: 'password', available: true }],
+          oauth_providers: [],
+          password_encryption_enabled: false,
+        })
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') {
+        return envelope({
+          proof_token: 'single-use-unban-proof',
+          scope: 'audit.unban',
+          method: 'password',
+          expires_at: Math.floor(Date.now() / 1000) + 60,
+        })
+      }
+      if (url === '/api/security-audit/unban') {
+        return envelope({ user_id: 42, username: 'banned-user', status: 1 })
+      }
+      throw new Error(`Unexpected POST ${url}`)
+    })
+    renderTab()
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: /^Unban$/ })
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Unban account' })
+    expect(post).not.toHaveBeenCalled()
+    expect(get).toHaveBeenCalledWith(
+      '/api/verify/methods',
+      expect.objectContaining({ params: { scope: 'audit.unban' } })
+    )
+    const passwordPanel = within(dialog).getByRole('tabpanel', {
+      name: 'Password',
+    })
+    await userEvent.type(
+      within(passwordPanel).getByLabelText('Password', { selector: 'input' }),
+      'root-password'
+    )
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Verify' })
+    )
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/security-audit/unban',
+        { user_id: 42 },
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': 'single-use-unban-proof' },
+          singleUseAuthorization: true,
+        })
+      )
+    )
+    expect(post).toHaveBeenCalledWith(
+      '/api/verify',
+      expect.objectContaining({
+        method: 'password',
+        scope: 'audit.unban',
+        context: { user_id: 42 },
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  })
 })
 
 describe('C6 review retention', () => {

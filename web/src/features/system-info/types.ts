@@ -118,6 +118,8 @@ export type SystemInstance = {
   stale_after_seconds: number
   started_at: number
   last_seen_at: number
+  /** Whether this node is blocked from every edge-node call. */
+  disabled?: boolean
   /** Whether this node has a host-local manual updater configured. */
   update_capable?: boolean
   info?: SystemInstanceInfo

@@ -31,6 +31,7 @@ const TAB_VALUES = [
   'anomalies',
   'interception',
   'risk',
+  'prehash',
   'settings',
 ] as const
 
