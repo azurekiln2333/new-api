@@ -335,7 +335,7 @@ for (const viewport of [
       await pageAction(page, 'Reference bank: Official').click()
       const officialPopover = page.getByRole('dialog')
       await expect(
-        officialPopover.locator('dt').filter({ hasText: 'Reference bank' })
+        officialPopover.getByText('Reference bank', { exact: true })
       ).toBeVisible()
       await expect(
         officialPopover.getByText('Official', { exact: true })
