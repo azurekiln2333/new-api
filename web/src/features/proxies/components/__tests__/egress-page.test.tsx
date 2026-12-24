@@ -181,6 +181,9 @@ function mockCatalog(
         },
       }
     }
+    if (path === '/api/system-info/update/targets') {
+      return { data: { success: true, data: { nodes: [], self: '' } } }
+    }
     throw new Error(`Unexpected GET ${path}`)
   })
 }
@@ -228,16 +231,14 @@ test('a node whose heartbeat went stale is hidden by default and the all filter 
   expect(screen.getByText('hk-1')).toBeVisible()
   expect(screen.queryByText('hk-02')).not.toBeInTheDocument()
   // Counts follow the same heartbeat rule: Online 1, All 2, Stale 1.
-  expect(screen.getByRole('button', { name: /^Online/ })).toHaveTextContent(
+  expect(screen.getByRole('button', { name: /^Show stale/ })).toHaveTextContent(
     '1'
   )
-  expect(screen.getByRole('button', { name: /All|Show stale/ })).toHaveTextContent(
-    '2'
-  )
+  expect(screen.getByRole('button', { name: /^All/ })).toHaveTextContent('2')
 
-  await user.click(screen.getByRole('button', { name: /All|Show stale/ }))
+  await user.click(screen.getByRole('button', { name: /^All/ }))
   expect(await screen.findByText('hk-02')).toBeVisible()
-  expect(screen.getByRole('button', { name: /^Online/ })).toHaveAttribute(
+  expect(screen.getByRole('button', { name: /^Show stale/ })).toHaveAttribute(
     'aria-pressed',
     'false'
   )
@@ -259,9 +260,11 @@ test('a live node that was never probed stays listed and reads Online', () => {
   })
   renderPanel([unchecked])
   expect(screen.getByText('newapi-node-hk02')).toBeVisible()
-  expect(screen.getByRole('button', { name: /^Online/ })).toHaveTextContent(
-    '1'
+  // A live node without a domain is online, so nothing is hidden as stale.
+  expect(screen.getByRole('button', { name: /^Show stale/ })).toHaveTextContent(
+    '0'
   )
+  expect(screen.getByRole('button', { name: /^All/ })).toHaveTextContent('1')
   expect(screen.queryByText('Not checked')).not.toBeInTheDocument()
 })
 
@@ -315,7 +318,10 @@ test('heartbeat decides reachability first, then the domain state', () => {
     'Online'
   )
   expect(
-    egressReachText(node({ instance_online: false }), ((key: string) => key) as never)
+    egressReachText(
+      node({ instance_online: false }),
+      ((key: string) => key) as never
+    )
   ).toBe('Stale')
 })
 
@@ -343,7 +349,7 @@ test('the online/all choice is remembered across a reload', async () => {
       />
     </ProxySessionContext.Provider>
   )
-  await user.click(screen.getByRole('button', { name: /All|Show stale/ }))
+  await user.click(screen.getByRole('button', { name: /^All/ }))
   expect(readEgressVisibility()).toBe('all')
   first.unmount()
   renderPanel([node(), failingNode])
@@ -419,9 +425,102 @@ test('a failed row prints the short reason and keeps the last result visible', (
   writeEgressVisibility('all')
   renderPanel([node(), failingNode])
   const failed = screen.getByRole('row', { name: /us-1/ })
-  expect(within(failed).getByText('Failed')).toBeVisible()
-  expect(within(failed).getByText(/HTTP 502/)).toBeVisible()
+  expect(within(failed).getByText('Online')).toBeVisible()
+  expect(within(failed).getByText(/Domain unreachable: HTTP 502/)).toBeVisible()
   expect(within(failed).getByText('198.51.100.9 · US')).toBeVisible()
+})
+
+test('rows follow the system-instance order: master first, then natural name order', () => {
+  writeEgressVisibility('all')
+  renderPanel([
+    node({
+      id: '21',
+      name: 'node-10',
+      source_key: 'node-10',
+      relay_url: '',
+      instance_online: false,
+    }),
+    node({
+      id: '22',
+      name: 'node-2',
+      source_key: 'node-2',
+      relay_url: '',
+    }),
+    node({
+      id: '23',
+      name: 'zz-master',
+      source_key: 'zz-master',
+      relay_url: '',
+      is_master: true,
+    }),
+  ])
+  const rows = screen.getAllByRole('row').slice(1)
+  expect(rows.map((row) => row.textContent)).toEqual([
+    expect.stringContaining('zz-master'),
+    expect.stringContaining('node-2'),
+    expect.stringContaining('node-10'),
+  ])
+})
+
+test('a row with no probe yet shows the heartbeat time in Last checked', () => {
+  writeEgressVisibility('all')
+  renderPanel([
+    node({
+      name: 'fresh',
+      source_key: 'fresh',
+      relay_url: '',
+      checked_at: null,
+      last_checked_at: null,
+      last_success_at: null,
+      probe_state: undefined,
+      eligible: false,
+      unavailable_reason: 'missing_relay_url',
+      instance_online: true,
+      heartbeat_at: NOW - 5,
+    }),
+  ])
+  const row = screen.getByRole('row', { name: /fresh/ })
+  expect(within(row).getByText('Online')).toBeVisible()
+  // The check time cell prints the heartbeat relative time, not a dash.
+  expect(within(row).queryByText('-')).not.toBeInTheDocument()
+  const times = within(row)
+    .getAllByTitle(/^\d{1,4}[-/年]/)
+    .filter(
+      (element) => element.textContent && element.textContent !== 'Online'
+    )
+  expect(times.length).toBeGreaterThan(0)
+  expect(within(row).getByText('No domain. Cannot forward.')).toBeVisible()
+})
+
+test('the master tag comes from the instance list when rows omit is_master', async () => {
+  render(
+    <QueryClientProvider client={client()}>
+      <ProxySessionContext.Provider value={session()}>
+        <EgressEndpointsPanel
+          endpoints={[
+            node({ id: '31', name: 'node-a', source_key: 'node-a' }),
+            node({
+              id: '32',
+              name: 'node-b',
+              source_key: 'node-b',
+              is_master: true,
+            }),
+          ]}
+          masterNodes={new Set(['node-a'])}
+          isPending={false}
+          isError={false}
+          loaded
+          onRetry={() => undefined}
+        />
+      </ProxySessionContext.Provider>
+    </QueryClientProvider>
+  )
+  const rows = screen.getAllByRole('row').slice(1)
+  expect(rows.map((row) => row.textContent)).toEqual([
+    expect.stringContaining('node-a'),
+    expect.stringContaining('node-b'),
+  ])
+  expect(within(rows[0]).getByText('Master')).toBeVisible()
 })
 
 test('a stale probe result still shows the last checked time', () => {
@@ -572,7 +671,11 @@ test('the node table scrolls inside its own card instead of the page', () => {
 test('the IP / Egress tab scrolls its own column below the fixed tab bar', async () => {
   mockCatalog(
     Array.from({ length: 30 }, (_, index) =>
-      node({ id: String(100 + index), source_key: `n-${index}`, name: `n-${index}` })
+      node({
+        id: String(100 + index),
+        source_key: `n-${index}`,
+        name: `n-${index}`,
+      })
     )
   )
   render(
@@ -593,7 +696,11 @@ test('the IP / Egress tab scrolls its own column below the fixed tab bar', async
 
 test('with thirty nodes the last row is laid out below the fold, not clipped', () => {
   const many = Array.from({ length: 30 }, (_, index) =>
-    node({ id: String(100 + index), source_key: `n-${index}`, name: `n-${index}` })
+    node({
+      id: String(100 + index),
+      source_key: `n-${index}`,
+      name: `n-${index}`,
+    })
   )
   render(
     <ProxySessionContext.Provider value={session()}>
@@ -647,7 +754,7 @@ test('region group cards keep the available node count and bound channel count',
   const card = (await screen.findByText('Hong Kong')).closest('article')
   expect(card).not.toBeNull()
   expect(
-    within(card as HTMLElement).getByText('1 / 2 nodes available')
+    within(card as HTMLElement).getByText('2 / 2 nodes available')
   ).toBeVisible()
   expect(
     within(card as HTMLElement).getByText('4 channels bound')
@@ -682,7 +789,7 @@ test('a group card recomputes the available count from the live probe state', as
   expect(card).not.toBeNull()
   // The stored eligible_count is stale: node 12 is online, node 13 failed.
   expect(
-    within(card as HTMLElement).getByText('1 / 2 nodes available')
+    within(card as HTMLElement).getByText('2 / 2 nodes available')
   ).toBeVisible()
 })
 
