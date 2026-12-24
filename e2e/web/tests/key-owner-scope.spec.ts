@@ -54,14 +54,20 @@ test.describe('API key owner scope', () => {
         })
 
         await page.goto('/keys')
+        const ownerScope = page.getByRole('combobox', {
+          name: 'Owner',
+          exact: true,
+        })
+        await expect(ownerScope).toContainText('My keys')
         await expect(page.getByText(rootKey, { exact: true })).toBeVisible()
         await expect(page.getByText(memberKey, { exact: true })).toHaveCount(0)
         await expect(
           page.getByRole('columnheader', { name: 'User', exact: true })
         ).toHaveCount(0)
 
-        await page.getByRole('button', { name: 'Owner', exact: true }).click()
+        await ownerScope.click()
         await page.getByRole('option', { name: 'All users', exact: true }).click()
+        await expect(ownerScope).toContainText('All users')
         await expect(page.getByText(memberKey, { exact: true })).toBeVisible()
         await expect(page.getByText(rootKey, { exact: true })).toBeVisible()
         await expect(page).toHaveURL(/owner=all/)
@@ -82,9 +88,16 @@ test.describe('API key owner scope', () => {
         })
 
         await page.reload()
+        await expect(ownerScope).toContainText('All users')
         await expect(page.getByText(memberKey, { exact: true })).toBeVisible()
         await expect(page.getByText(rootKey, { exact: true })).toBeVisible()
         await expect(page).toHaveURL(/owner=all/)
+
+        await page.getByRole('button', { name: 'Reset', exact: true }).click()
+        await expect(ownerScope).toContainText('My keys')
+        await expect(page).not.toHaveURL(/owner=all/)
+        await expect(page.getByText(memberKey, { exact: true })).toHaveCount(0)
+        await expect(page.getByText(rootKey, { exact: true })).toBeVisible()
 
         await memberPage.goto('/keys')
         await expect(
@@ -94,7 +107,7 @@ test.describe('API key owner scope', () => {
           0
         )
         await expect(
-          memberPage.getByRole('button', { name: 'Owner', exact: true })
+          memberPage.getByRole('combobox', { name: 'Owner', exact: true })
         ).toHaveCount(0)
       } finally {
         await memberContext.close()
