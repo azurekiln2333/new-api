@@ -498,7 +498,11 @@ for (const width of [1440, 390]) {
         body: await typed.details.screenshot(),
         contentType: 'image/png',
       })
-      await page.keyboard.press('Escape')
+      // Reopening by keyboard focuses the first action and shows its tooltip,
+      // which takes the first Escape; close with the button instead.
+      await typed.details
+        .getByRole('button', { name: 'Close', exact: true })
+        .click()
       await expect(typed.details).toHaveCount(0)
       // Manual New API and Sub2API site accounts from the accounts page.
       await page.goto('/accounts')

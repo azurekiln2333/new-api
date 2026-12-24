@@ -100,12 +100,16 @@ export function AccountsMutateDrawer(props: {
     platform: props.initialPlatform ?? 'sub2api',
     siteUrl: props.initialSiteUrl,
     account: props.account,
+    initialStep: props.initialPlatform ? 1 : 0,
     onSaved: () => props.onClose(),
   }
   const siteForm = useSiteAccountForm(siteProps)
   const form = useForm<AccountForm>({
     resolver: zodResolver(accountFormSchema(t)),
-    defaultValues: accountFormDefaults(props.account),
+    defaultValues: {
+      ...accountFormDefaults(props.account),
+      ...(props.initialPlatform ? { platform: props.initialPlatform } : {}),
+    },
   })
   const { dirtyFields } = form.formState
   const platform = form.watch('platform')
@@ -241,13 +245,17 @@ export function AccountsMutateDrawer(props: {
     form.setValue('clear_credentials', [])
     form.clearErrors('credentials')
   }
-  const siteEditing = siteAccount !== null
-  const siteActive = siteAccount !== null
-  // The site account form carries its own three steps; the drawer header
-  // follows it while the site form is the one on screen.
+  const siteEditing = isSiteAccountPlatform(props.account?.platform)
+  // The platform step is shared: the site form takes over from the connection
+  // step, and going back returns to the full platform list.
+  const siteActive = siteAccount !== null && (siteEditing || siteForm.step > 0)
   const shownStep = siteActive ? siteForm.step : step
   async function nextStep(): Promise<void> {
     if (step === 0) {
+      if (siteAccount) {
+        siteForm.onStart(siteAccount)
+        return
+      }
       if (await form.trigger('platform')) setStep(1)
       return
     }

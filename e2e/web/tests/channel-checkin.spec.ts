@@ -57,9 +57,10 @@ for (const mobile of [false, true]) {
             type: 'apikey',
             credentials: {
               api_key: `r73-synthetic-${prefix}`,
-              // The account view redacts every credential value out of the
-              // display name; keep the identity label out of the name.
-              user_id: 'r73-fixture-user',
+              // Another site than the channel's, so nothing binds by itself and
+              // the operator picks the account.
+              site_url: 'https://account-site.example.invalid',
+              user_id: '73',
             },
             status: 'active',
           },

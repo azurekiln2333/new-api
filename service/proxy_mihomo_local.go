@@ -58,7 +58,7 @@ var (
 // in-memory readiness while healthy peers continue serving uninterrupted.
 func SyncLocalMihomo(ctx context.Context, secret string) (int, error) {
 	if secret == "" {
-		return 0, ErrMihomoSync
+		return 0, localMihomoSyncFailure(LocalMihomoReasonConfigRejected, "", 0)
 	}
 	localMihomoSyncMu.Lock()
 	defer localMihomoSyncMu.Unlock()
@@ -69,23 +69,31 @@ func SyncLocalMihomo(ctx context.Context, secret string) (int, error) {
 			model.ClearLocalMihomoReady()
 			return 0, errLocalMihomoNotConfigured
 		}
-		return 0, err
+		model.ClearLocalMihomoReady()
+		return 0, localMihomoSyncFailure(LocalMihomoReasonDatabaseError, "", 0)
 	}
 	localSecret := string(localSecretBytes)
 	clear(localSecretBytes)
 
-	payload, proxies, err := buildLocalMihomoPlan(snapshot, localSecret)
+	payload, proxies, skipped, err := buildLocalMihomoPlan(snapshot, localSecret)
 	if err != nil {
 		model.ClearLocalMihomoReady()
-		return 0, ErrMihomoSync
+		return 0, err
 	}
 	defer clear(payload)
+	if len(proxies) == 0 && len(skipped) > 0 {
+		// Every node in the plan was rejected; nothing is left to bind, so the
+		// whole instance fails with the first skipped node's reason instead of
+		// pushing an empty listener document.
+		model.ClearLocalMihomoReady()
+		return 0, skipped[0]
+	}
 	encoded, err := common.Marshal(struct {
 		Payload string `json:"payload"`
 	}{Payload: string(payload)})
 	if err != nil {
 		model.ClearLocalMihomoReady()
-		return 0, ErrMihomoSync
+		return 0, localMihomoSyncFailure(LocalMihomoReasonConfigRejected, "", 0)
 	}
 	defer clear(encoded)
 	callContext, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -93,7 +101,7 @@ func SyncLocalMihomo(ctx context.Context, secret string) (int, error) {
 	request, err := http.NewRequestWithContext(callContext, http.MethodPut, model.ProxyMihomoLocalController+"/configs?force=true", bytes.NewReader(encoded))
 	if err != nil {
 		model.ClearLocalMihomoReady()
-		return 0, ErrMihomoSync
+		return 0, localMihomoSyncFailure(LocalMihomoReasonConfigRejected, "", 0)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+secret)
@@ -104,7 +112,7 @@ func SyncLocalMihomo(ctx context.Context, secret string) (int, error) {
 	response, err := httpClient.Do(request)
 	if err != nil {
 		model.ClearLocalMihomoReady()
-		return 0, ErrMihomoSync
+		return 0, localMihomoSyncFailure(LocalMihomoReasonConfigRejected, "", 0)
 	}
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, (8<<10)+1))
 	_ = response.Body.Close()
@@ -112,24 +120,31 @@ func SyncLocalMihomo(ctx context.Context, secret string) (int, error) {
 	clear(body)
 	if readErr != nil || tooLarge || response.StatusCode != http.StatusNoContent && response.StatusCode != http.StatusOK {
 		model.ClearLocalMihomoReady()
-		return 0, ErrMihomoSync
+		return 0, localMihomoSyncFailure(LocalMihomoReasonConfigRejected, "", 0)
 	}
 	// mihomo answers 204 even when a listener could not bind, so each listener
 	// is verified on the real loopback socket before marking local readiness.
+	// A listener that fails this single-node check is isolated: it is never
+	// marked ready and never falls back to a direct connection, while the
+	// healthy listeners still become usable on this host.
 	ready := make([]model.LocalListenerReady, 0, len(proxies))
 	for i := range proxies {
 		if err := localMihomoListenerCheck(callContext, &proxies[i]); err != nil {
-			model.ClearLocalMihomoReady()
-			return 0, ErrMihomoSync
+			if proxies[i].NodeId == nil {
+				skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonListenerFailed, "", proxies[i].Port))
+				continue
+			}
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonListenerFailed, localMihomoNodeLabel(proxies[i].NodeId), proxies[i].Port))
+			continue
 		}
 		if proxies[i].NodeId == nil {
-			model.ClearLocalMihomoReady()
-			return 0, ErrMihomoSync
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonListenerFailed, "", proxies[i].Port))
+			continue
 		}
 		username, password, credentialErr := model.LocalListenerCredentials(*proxies[i].NodeId, localSecret)
 		if credentialErr != nil {
-			model.ClearLocalMihomoReady()
-			return 0, ErrMihomoSync
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonDatabaseError, localMihomoNodeLabel(proxies[i].NodeId), proxies[i].Port))
+			continue
 		}
 		ready = append(ready, model.LocalListenerReady{NodeID: *proxies[i].NodeId, Port: proxies[i].Port,
 			CredentialHash: model.LocalListenerCredentialHash(username, password)})
@@ -138,25 +153,43 @@ func SyncLocalMihomo(ctx context.Context, secret string) (int, error) {
 	}
 	if callContext.Err() != nil {
 		model.ClearLocalMihomoReady()
-		return 0, ErrMihomoSync
+		return 0, localMihomoSyncFailure(LocalMihomoReasonListenerFailed, "", 0)
 	}
 	if err := model.CommitLocalMihomoReadiness(callContext, snapshot, ready); err != nil {
-		return 0, err
+		model.ClearLocalMihomoReady()
+		return 0, localMihomoSyncFailure(LocalMihomoReasonDatabaseError, "", 0)
+	}
+	if len(skipped) > 0 {
+		return len(ready), &PartialPlanSyncError{Skipped: skipped}
 	}
 	return len(ready), nil
 }
 
+// localMihomoSyncFailure keeps the failing node id (never a node name or
+// password) and the listener port with the bounded reason code.
+func localMihomoSyncFailure(code, node string, port int) *SyncLocalMihomoFailure {
+	return &SyncLocalMihomoFailure{Code: code, Node: node, Port: port}
+}
+
+func localMihomoNodeLabel(nodeID *int) string {
+	if nodeID == nil {
+		return ""
+	}
+	return "node:" + strconv.Itoa(*nodeID)
+}
+
 // buildLocalMihomoPlan renders the sidecar configuration. It derives each
-// listener credential from the shared local secret and refuses state the local
-// mode cannot guarantee: a port below the local allocation range, a non-socks5
-// listener, or a proxy row that does not match its node.
-func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret string) ([]byte, []model.Proxy, error) {
+// listener credential from the shared local secret. A node whose row cannot be
+// expressed safely is skipped and reported in the returned skipped list: the
+// rest of the plan is still pushed, and the skipped node is never marked ready
+// nor turned into a direct connection.
+func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret string) ([]byte, []model.Proxy, []*SyncLocalMihomoFailure, error) {
 	proxies := make([]model.Proxy, 0, len(snapshot.Proxies))
 	proxyByName := make(map[int]*model.Proxy, len(snapshot.Proxies))
 	for i := range snapshot.Proxies {
 		proxy := snapshot.Proxies[i]
-		if proxy.NodeId == nil {
-			return nil, nil, ErrMihomoSync
+		if proxy.NodeId == nil || proxyByName[*proxy.NodeId] != nil {
+			continue
 		}
 		proxies = append(proxies, proxy)
 		proxyByName[*proxy.NodeId] = &proxies[len(proxies)-1]
@@ -172,22 +205,27 @@ func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret strin
 	}{AllowLAN: false, LogLevel: "error", Mode: "rule", FindProcessMode: "off",
 		Proxies: make([]map[string]any, 0, len(snapshot.Nodes)), Listeners: make([]mihomoListener, 0, len(snapshot.Nodes)),
 		Rules: []string{"MATCH,REJECT"}}
+	skipped := make([]*SyncLocalMihomoFailure, 0)
+	usable := make([]model.Proxy, 0, len(proxies))
 	for i := range snapshot.Nodes {
 		node := &snapshot.Nodes[i]
 		proxy := proxyByName[node.Id]
 		if proxy == nil || !node.Supported || node.ListenerPort == nil || *node.ListenerPort < model.ProxyMihomoLocalPortBase || *node.ListenerPort > 65535 ||
 			proxy.Host != snapshot.Settings.ListenHost || proxy.Port != *node.ListenerPort || proxy.Protocol != "socks5" || proxy.Username == "" {
-			return nil, nil, ErrMihomoSync
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
+			continue
 		}
 		plain, err := node.OpenConfig()
 		if err != nil {
-			return nil, nil, ErrMihomoSync
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
+			continue
 		}
 		var mapping map[string]any
 		decodeErr := common.Unmarshal(plain, &mapping)
 		clear(plain)
 		if decodeErr != nil || mapping == nil || ClashNodeUnsupportedReason(mapping) != "" {
-			return nil, nil, ErrMihomoSync
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
+			continue
 		}
 		name := "local-node-" + strconv.Itoa(node.Id)
 		mapping["name"] = name
@@ -196,17 +234,24 @@ func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret strin
 		config.Proxies = append(config.Proxies, mapping)
 		username, password, credentialErr := model.LocalListenerCredentials(node.Id, localSecret)
 		if credentialErr != nil {
-			return nil, nil, ErrMihomoSync
+			config.Proxies = config.Proxies[:len(config.Proxies)-1]
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
+			continue
 		}
 		config.Listeners = append(config.Listeners, mihomoListener{Name: "local-listener-" + strconv.Itoa(node.Id), Type: "socks",
 			Listen: "127.0.0.1", Port: *node.ListenerPort, Proxy: name,
 			Users: []mihomoListenerUser{{Username: username, Password: password}}})
+		usable = append(usable, *proxy)
 		passwordBytes := []byte(password)
 		clear(passwordBytes)
 	}
 	payload, err := yaml.Marshal(config)
 	if err != nil || len(payload) > 5<<20 {
-		return nil, nil, ErrMihomoSync
+		return nil, nil, nil, localMihomoSyncFailure(LocalMihomoReasonConfigRejected, "", 0)
 	}
-	return payload, proxies, nil
+	return payload, usable, skipped, nil
 }
+
+// ReportLocalMihomoProgress publishes a stage change immediately so the cluster
+// view names the current stage instead of waiting for the next heartbeat. It is
+// declared once in proxy_cluster.go.
