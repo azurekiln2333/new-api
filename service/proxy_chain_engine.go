@@ -42,9 +42,11 @@ type clashEngineGroupPlan struct {
 
 // buildClashEngineGroupDefinitions renders the proxy-groups for a snapshot of
 // synced groups. groups are the synced group rows, members the group endpoint
-// node IDs, nodes every node row and providerMembers the provider node names
-// per source group in subscription order.
-func buildClashEngineGroupDefinitions(groups []model.EgressGroup, members map[int][]int, nodes map[int]model.ProxyNode, providerMembers map[string][]string) []map[string]any {
+// node IDs, nodes every enabled node row, providerMembers the engine proxy
+// names per source group in subscription order, nestedGroups the source names
+// of groups that include nested groups and groupUses the source members of each
+// source group name (to resolve a selected member name to its engine name).
+func buildClashEngineGroupDefinitions(groups []model.EgressGroup, members map[int][]int, nodes map[int]model.ProxyNode, providerMembers map[string][]string, nested map[string]bool) []map[string]any {
 	definitions := make([]map[string]any, 0, len(groups))
 	for _, group := range groups {
 		kind := strings.ToLower(strings.TrimSpace(group.Kind))
@@ -64,10 +66,12 @@ func buildClashEngineGroupDefinitions(groups []model.EgressGroup, members map[in
 				names = append(names, name)
 			}
 		}
-		for _, name := range providerMembers[group.SourceName] {
-			if name != "" && !seen[name] {
-				seen[name] = true
-				names = append(names, name)
+		for _, sourceName := range []string{group.SourceName} {
+			for _, name := range providerMembers[sourceName] {
+				if name != "" && !seen[name] {
+					seen[name] = true
+					names = append(names, name)
+				}
 			}
 		}
 		if len(names) == 0 {
@@ -75,15 +79,36 @@ func buildClashEngineGroupDefinitions(groups []model.EgressGroup, members map[in
 		}
 		definition := map[string]any{"name": engineGroupName(group.SourceName), "type": kind, "proxies": names}
 		if kind == "select" {
-			if group.Direct || strings.EqualFold(group.Selected, "DIRECT") {
+			switch {
+			case group.Direct || strings.EqualFold(group.Selected, "DIRECT"):
 				definition["selected"] = "DIRECT"
-			} else if group.Selected != "" && seen[group.Selected] {
-				definition["selected"] = group.Selected
+			case group.Selected != "":
+				if selected := clashGroupMemberName(group.Selected, nodes, nested); selected != "" && seen[selected] {
+					definition["selected"] = selected
+				}
 			}
 		}
 		definitions = append(definitions, definition)
 	}
 	return definitions
+}
+
+// clashGroupMemberName maps a stored member name to the engine member name of
+// a group: an enabled node's engine name, a nested group's engine name, a
+// provider proxy name kept as is, or DIRECT.
+func clashGroupMemberName(member string, nodes map[int]model.ProxyNode, nested map[string]bool) string {
+	if strings.EqualFold(member, "DIRECT") {
+		return "DIRECT"
+	}
+	for _, node := range nodes {
+		if node.Name == member {
+			return engineNodeName(node.Id)
+		}
+	}
+	if nested[member] {
+		return engineGroupName(member)
+	}
+	return ""
 }
 
 // clashChainFronts computes, for each enabled node, the enabled front node
@@ -352,7 +377,11 @@ func attachClashEngineGroups(ctx context.Context, snapshot *model.ProxyMihomoSna
 	for i := range snapshot.Nodes {
 		allNodes[snapshot.Nodes[i].Id] = snapshot.Nodes[i]
 	}
-	*target = buildClashEngineGroupDefinitions(enabled, groupMembers, allNodes, clashProviderGroupMembers(snapshot, enabled))
+	nested := map[string]bool{}
+	for _, group := range enabled {
+		nested[group.SourceName] = true
+	}
+	*target = buildClashEngineGroupDefinitions(enabled, groupMembers, allNodes, clashProviderGroupMembers(snapshot, enabled), nested)
 	return nil
 }
 

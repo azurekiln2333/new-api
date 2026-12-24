@@ -238,6 +238,10 @@ func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret strin
 	for _, group := range enabledGroups {
 		groupNames[group.SourceName] = true
 	}
+	nestedGroups := map[string]bool{}
+	for _, group := range enabledGroups {
+		nestedGroups[group.SourceName] = true
+	}
 	for i := range snapshot.Nodes {
 		node := &snapshot.Nodes[i]
 		proxy := proxyByName[node.Id]
@@ -279,7 +283,7 @@ func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret strin
 	}
 	if len(enabledGroups) > 0 {
 		providerMembers := clashProviderGroupMembers(snapshot, enabledGroups)
-		config.ProxyGroups = buildClashEngineGroupDefinitions(enabledGroups, groupMembers, allNodes, providerMembers)
+		config.ProxyGroups = buildClashEngineGroupDefinitions(enabledGroups, groupMembers, allNodes, providerMembers, nestedGroups)
 	}
 	payload, err := yaml.Marshal(config)
 	if err != nil || len(payload) > 5<<20 {
