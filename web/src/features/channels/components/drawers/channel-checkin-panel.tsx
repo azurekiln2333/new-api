@@ -23,8 +23,16 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
 import {
   Select,
   SelectContent,
@@ -33,10 +41,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import {
-  SecureVerificationDialog,
-  useSecureVerification,
-} from '@/features/auth/secure-verification'
+  CHECKIN_SCHEDULE_DEFAULTS,
+  openCheckinImport,
+  openSiteAccountCreate,
+  openSiteAccountEdit,
+  type SiteAccountPlatform,
+} from '@/features/accounts/lib/site-account'
+import { accountsMatchingSite } from '@/features/accounts/lib/site-url'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
@@ -45,11 +58,7 @@ import {
 } from '@/lib/admin-permissions'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
-import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
-import { AuthOperationError } from '@/lib/secure-verification'
-import { openCheckinImport, openSiteAccountCreate } from '@/features/accounts/lib/site-account'
-import { accountsMatchingSite } from '@/features/accounts/lib/site-url'
 import {
   getServerErrorMessage,
   getServerErrorStatus,
@@ -59,6 +68,8 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   getChannelCheckinAccounts,
   getChannelCheckinSummary,
+  postChannelCheckinLogin,
+  putChannelCheckinSchedule,
   requestChannelCheckin,
 } from '../../api'
 import { channelsQueryKeys } from '../../lib/query-keys'
@@ -406,6 +417,13 @@ function CheckinSummary(props: { summary: ChannelCheckinSummary }) {
         {label ? (
           <StatusBadge label={label} variant={variant} copyable={false} />
         ) : null}
+        {summary.paused ? (
+          <StatusBadge
+            label={t('Check-in paused')}
+            variant='neutral'
+            copyable={false}
+          />
+        ) : null}
       </div>
       <dl className='grid min-w-0 grid-cols-1 gap-x-3 gap-y-1 text-xs sm:grid-cols-2'>
         <div className='min-w-0 space-y-0.5'>
@@ -449,6 +467,441 @@ function CheckinSummary(props: { summary: ChannelCheckinSummary }) {
   )
 }
 
+function CheckinScheduleEditor(props: {
+  channelId: number
+  summary: ChannelCheckinSummary
+  canOperate: boolean
+  siteType: SiteAccountPlatform
+  siteUrl: string
+  busy: boolean
+  onSaved: (summary: ChannelCheckinSummary) => void
+}) {
+  const { t } = useTranslation()
+  const { summary } = props
+  const serverSchedule = useMemo(
+    () => ({
+      dailyTime: summary.daily_time || CHECKIN_SCHEDULE_DEFAULTS.dailyTime,
+      timeZone: summary.time_zone || CHECKIN_SCHEDULE_DEFAULTS.timeZone,
+      jitter: String(
+        summary.jitter_minutes ?? CHECKIN_SCHEDULE_DEFAULTS.jitterMinutes
+      ),
+      paused: summary.paused ?? CHECKIN_SCHEDULE_DEFAULTS.paused,
+    }),
+    [summary]
+  )
+  const [dailyTime, setDailyTime] = useState(serverSchedule.dailyTime)
+  const [timeZone, setTimeZone] = useState(serverSchedule.timeZone)
+  const [jitter, setJitter] = useState(serverSchedule.jitter)
+  const [paused, setPaused] = useState(serverSchedule.paused)
+  const [fieldError, setFieldError] = useState('')
+  const [fieldErrorTarget, setFieldErrorTarget] = useState<
+    'daily_time' | 'jitter' | ''
+  >('')
+
+  // A fresh summary replaces the draft only when the server fields changed;
+  // a background poll must not wipe what the operator is typing.
+  const serverKey = `${serverSchedule.dailyTime}|${serverSchedule.timeZone}|${serverSchedule.jitter}|${serverSchedule.paused}`
+  const appliedServerKey = useRef(serverKey)
+  useEffect(() => {
+    if (appliedServerKey.current === serverKey) return
+    appliedServerKey.current = serverKey
+    setDailyTime(serverSchedule.dailyTime)
+    setTimeZone(serverSchedule.timeZone)
+    setJitter(serverSchedule.jitter)
+    setPaused(serverSchedule.paused)
+    setFieldError('')
+    setFieldErrorTarget('')
+  }, [serverKey, serverSchedule])
+
+  const timeZones = useMemo(() => checkinTimeZoneOptions(timeZone), [timeZone])
+
+  const dirty =
+    dailyTime !== serverSchedule.dailyTime ||
+    timeZone !== serverSchedule.timeZone ||
+    jitter.trim() !== serverSchedule.jitter ||
+    paused !== serverSchedule.paused
+
+  const save = useMutation({
+    mutationFn: () =>
+      putChannelCheckinSchedule(props.channelId, {
+        daily_time: dailyTime,
+        time_zone: timeZone,
+        jitter_minutes: Number(jitter),
+        paused,
+      }),
+    retry: false,
+    meta: { errorToast: false },
+    onSuccess: (next) => {
+      setFieldError('')
+      setFieldErrorTarget('')
+      props.onSaved(next)
+    },
+  })
+
+  function submit(): void {
+    if (!props.canOperate || save.isPending || props.busy) return
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dailyTime.trim())) {
+      setFieldError(t('Enter a time in HH:MM, for example 08:00.'))
+      setFieldErrorTarget('daily_time')
+      return
+    }
+    if (!/^\d+$/.test(jitter.trim())) {
+      setFieldError(t('Enter a whole number of minutes from 0 to 120.'))
+      setFieldErrorTarget('jitter')
+      return
+    }
+    const minutes = Number(jitter)
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > 120) {
+      setFieldError(t('Enter a whole number of minutes from 0 to 120.'))
+      setFieldErrorTarget('jitter')
+      return
+    }
+    if (!timeZone.trim()) {
+      setFieldError(t('Choose a time zone.'))
+      setFieldErrorTarget('')
+      return
+    }
+    save.mutate()
+  }
+
+  const errorText = save.isError ? getServerErrorMessage(save.error) : ''
+  const timeInvalid = fieldErrorTarget === 'daily_time'
+  const jitterInvalid = fieldErrorTarget === 'jitter'
+  let saveStatus = t('Schedule saved')
+  if (save.isPending) {
+    saveStatus = t('Saving...')
+  } else if (dirty) {
+    saveStatus = t('Unsaved changes')
+  }
+
+  return (
+    <div className='space-y-2 rounded-md border p-2'>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <h4 className='text-xs font-medium'>{t('Check-in schedule')}</h4>
+        <span className='text-muted-foreground text-xs'>{saveStatus}</span>
+      </div>
+      <FieldGroup className='gap-3'>
+        <Field data-invalid={timeInvalid || undefined}>
+          <FieldLabel htmlFor={`checkin-daily-time-${props.channelId}`}>
+            {t('Daily check-in time')}
+          </FieldLabel>
+          <Input
+            id={`checkin-daily-time-${props.channelId}`}
+            type='time'
+            value={dailyTime}
+            onChange={(event) => {
+              setDailyTime(event.target.value)
+              setFieldError('')
+              setFieldErrorTarget('')
+            }}
+            disabled={!props.canOperate || save.isPending}
+            aria-invalid={timeInvalid || undefined}
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`checkin-time-zone-${props.channelId}`}>
+            {t('Time zone')}
+          </FieldLabel>
+          <NativeSelect
+            id={`checkin-time-zone-${props.channelId}`}
+            value={timeZone}
+            onChange={(event) => {
+              setTimeZone(event.target.value)
+              save.reset()
+            }}
+            disabled={!props.canOperate || save.isPending}
+          >
+            {timeZones.map((zone) => (
+              <option key={zone} value={zone}>
+                {zone}
+              </option>
+            ))}
+          </NativeSelect>
+          <FieldDescription>
+            {t('The time is local to this IANA time zone.')}
+          </FieldDescription>
+        </Field>
+        <Field data-invalid={jitterInvalid || undefined}>
+          <FieldLabel htmlFor={`checkin-jitter-${props.channelId}`}>
+            {t('Random delay (minutes)')}
+          </FieldLabel>
+          <Input
+            id={`checkin-jitter-${props.channelId}`}
+            type='number'
+            inputMode='numeric'
+            min={0}
+            max={120}
+            step={1}
+            value={jitter}
+            onChange={(event) => {
+              setJitter(event.target.value)
+              setFieldError('')
+              setFieldErrorTarget('')
+            }}
+            disabled={!props.canOperate || save.isPending}
+            aria-invalid={jitterInvalid || undefined}
+          />
+          <FieldDescription>
+            {t(
+              'The run starts at a random minute within this window after the daily time. 0 disables the delay.'
+            )}
+          </FieldDescription>
+        </Field>
+        <div className='flex items-center gap-2'>
+          <Switch
+            id={`checkin-paused-${props.channelId}`}
+            aria-label={t('Pause automatic check-ins')}
+            checked={paused}
+            disabled={!props.canOperate || save.isPending}
+            onCheckedChange={(checked) => {
+              setPaused(checked)
+              save.reset()
+            }}
+          />
+          <FieldLabel htmlFor={`checkin-paused-${props.channelId}`}>
+            {t('Pause automatic check-ins')}
+          </FieldLabel>
+        </div>
+        <FieldDescription>
+          {t(
+            'Pausing stops automatic check-ins only. Token renewal and manual check-in still work.'
+          )}
+        </FieldDescription>
+      </FieldGroup>
+      {fieldError ? <FieldError role='alert'>{fieldError}</FieldError> : null}
+      {errorText ? (
+        <p role='alert' className='text-destructive text-xs wrap-anywhere'>
+          {errorText}
+        </p>
+      ) : null}
+      <div className='flex flex-wrap items-center gap-2'>
+        <Button
+          type='button'
+          size='sm'
+          disabled={!props.canOperate || save.isPending || props.busy || !dirty}
+          onClick={submit}
+        >
+          {save.isPending ? t('Saving...') : t('Save schedule')}
+        </Button>
+        {dirty && !save.isPending ? (
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={!props.canOperate || props.busy}
+            onClick={() => {
+              setDailyTime(serverSchedule.dailyTime)
+              setTimeZone(serverSchedule.timeZone)
+              setJitter(serverSchedule.jitter)
+              setPaused(serverSchedule.paused)
+              setFieldError('')
+              setFieldErrorTarget('')
+              save.reset()
+            }}
+          >
+            {t('Discard changes')}
+          </Button>
+        ) : null}
+        <span className='text-muted-foreground text-xs'>
+          {t('Next scheduled run')}:{' '}
+          {summary.next_run_at
+            ? formatTimestampToDate(summary.next_run_at)
+            : t('Not scheduled')}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function checkinTimeZoneOptions(current: string): string[] {
+  const zones: string[] = []
+  const add = (zone?: string) => {
+    const trimmed = zone?.trim()
+    if (trimmed && !zones.includes(trimmed)) zones.push(trimmed)
+  }
+  add('UTC')
+  try {
+    const supported =
+      typeof Intl.supportedValuesOf === 'function'
+        ? Intl.supportedValuesOf('timeZone')
+        : []
+    for (const zone of supported) add(zone)
+  } catch {
+    // Intl.supportedValuesOf is optional; the current and runtime zones follow.
+  }
+  add(
+    typeof Intl.DateTimeFormat === 'function'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone
+      : undefined
+  )
+  add(current)
+  return zones
+}
+
+function CheckinHumanReason(props: {
+  channelId: number
+  siteType: SiteAccountPlatform
+  siteUrl: string
+  canOperate: boolean
+  canBind: boolean
+  pending: boolean
+  reason: string
+  result: string
+  accountId?: number
+  onLogin: (summary: ChannelCheckinSummary) => void
+}) {
+  const { t } = useTranslation()
+  const reason = props.reason
+  const [code, setCode] = useState('')
+  const [codeError, setCodeError] = useState('')
+  const [lastFailure, setLastFailure] = useState<unknown>(null)
+  const login = useMutation({
+    mutationFn: () => postChannelCheckinLogin(props.channelId, code.trim()),
+    retry: false,
+    meta: { errorToast: false },
+    onSuccess: (next) => {
+      setCode('')
+      setCodeError('')
+      setLastFailure(null)
+      props.onLogin(next)
+    },
+    onError: (error) => {
+      setLastFailure(error)
+    },
+  })
+  if (
+    !reason ||
+    (reason !== 'code_required' &&
+      reason !== 'site_challenge' &&
+      reason !== 'credentials_invalid')
+  ) {
+    if (props.result !== 'requires_human') return null
+    return (
+      <p role='status' className='text-muted-foreground text-xs'>
+        {t(
+          'This check-in needs a person to finish it on the site, then try again.'
+        )}
+      </p>
+    )
+  }
+  if (reason === 'code_required') {
+    return (
+      <div className='space-y-2 rounded-md border p-2'>
+        <p className='text-xs'>
+          {t('This account needs a verification code to sign in again.')}
+        </p>
+        <div className='flex flex-wrap items-end gap-2'>
+          <Field className='min-w-0 flex-1'>
+            <FieldLabel htmlFor={`checkin-login-code-${props.channelId}`}>
+              {t('Verification code')}
+            </FieldLabel>
+            <Input
+              id={`checkin-login-code-${props.channelId}`}
+              value={code}
+              inputMode='numeric'
+              autoComplete='one-time-code'
+              placeholder={t('Authenticator code or recovery code')}
+              disabled={!props.canOperate || login.isPending}
+              onChange={(event) => {
+                setCode(event.target.value)
+                setCodeError('')
+              }}
+              aria-invalid={Boolean(codeError) || undefined}
+            />
+          </Field>
+          <Button
+            type='button'
+            size='sm'
+            disabled={
+              !props.canOperate ||
+              login.isPending ||
+              props.pending ||
+              !code.trim()
+            }
+            onClick={() => {
+              if (!code.trim()) {
+                setCodeError(t('Enter the verification code.'))
+                return
+              }
+              login.mutate()
+            }}
+          >
+            {login.isPending ? t('Signing in...') : t('Sign in again')}
+          </Button>
+        </div>
+        {codeError ? <FieldError role='alert'>{codeError}</FieldError> : null}
+        {login.isError ? (
+          <p role='alert' className='text-destructive text-xs wrap-anywhere'>
+            {getServerErrorMessage(lastFailure ?? login.error)}
+          </p>
+        ) : null}
+      </div>
+    )
+  }
+  if (reason === 'site_challenge') {
+    const siteLink = props.siteUrl.trim()
+    return (
+      <div className='space-y-2 rounded-md border p-2'>
+        <p className='text-xs'>
+          {t(
+            'The site needs a person to complete its verification before check-in can continue.'
+          )}
+        </p>
+        <div className='flex flex-wrap items-center gap-2'>
+          {siteLink ? (
+            <a
+              href={siteLink}
+              target='_blank'
+              rel='noreferrer'
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            >
+              {t('Open site')}
+            </a>
+          ) : null}
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={!props.canOperate || !props.canBind}
+            onClick={() =>
+              openSiteAccountEdit({
+                platform: props.siteType,
+                siteUrl: props.siteUrl,
+              })
+            }
+          >
+            {t('Edit site account')}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div className='space-y-2 rounded-md border p-2'>
+      <p className='text-xs'>
+        {t(
+          'The saved site account credentials are no longer valid. Update the credentials and try again.'
+        )}
+      </p>
+      <Button
+        type='button'
+        variant='outline'
+        size='sm'
+        disabled={!props.canOperate || !props.canBind}
+        onClick={() =>
+          openSiteAccountEdit({
+            platform: props.siteType,
+            siteUrl: props.siteUrl,
+            accountId: props.accountId,
+          })
+        }
+      >
+        {t('Edit site account')}
+      </Button>
+    </div>
+  )
+}
+
 function ChannelCheckinContent(props: {
   channelId: number
   siteType: CheckinSiteType
@@ -459,9 +912,6 @@ function ChannelCheckinContent(props: {
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const verification = useSecureVerification()
-  const cancelVerification = verification.cancel
-  const requestVerification = verification.requestVerification
   const alive = useRef(true)
   const operation = useRef<AbortController | null>(null)
   const autoBindRef = useRef(false)
@@ -476,6 +926,7 @@ function ChannelCheckinContent(props: {
   // render, and the binder must not accept a second account mid-flight.
   const [operating, setOperating] = useState(false)
   const [selectedAccount, setSelectedAccount] = useState('')
+  const [lastRequestError, setLastRequestError] = useState<unknown>(null)
   const { channelId, scope } = props
   const queryKey = useMemo(
     () => [...channelsQueryKeys.detail(channelId), 'checkin', scope] as const,
@@ -487,9 +938,8 @@ function ChannelCheckinContent(props: {
       alive.current = false
       operation.current?.abort()
       operation.current = null
-      cancelVerification()
     }
-  }, [cancelVerification])
+  }, [])
 
   const summaryQuery = useQuery({
     queryKey,
@@ -520,12 +970,10 @@ function ChannelCheckinContent(props: {
       action: CheckinAction
       controller: AbortController
       accountId?: number
-      proof?: string
     }) =>
       requestChannelCheckin(props.channelId, input.action, {
         signal: input.controller.signal,
         accountId: input.accountId,
-        proof: input.proof,
       }),
     retry: false,
     meta: { errorToast: false },
@@ -538,6 +986,7 @@ function ChannelCheckinContent(props: {
       ) {
         return
       }
+      setLastRequestError(null)
       // A status POST is also the first binding: it queues a read-only check.
       // The POST receipt is authoritative only for its own immediate result;
       // queued work is read back through the GET poll.
@@ -575,6 +1024,7 @@ function ChannelCheckinContent(props: {
       if (!alive.current || operation.current !== input.controller) return
       if (input.controller.signal.aborted) return
       if (input.action === 'submit') setNeedsStatusCheck(true)
+      setLastRequestError(error)
       const status = getServerErrorStatus(error) ?? 0
       if (status === 409) {
         // Same-scope 409 erases the stale binding and shows the setup prompt.
@@ -636,7 +1086,7 @@ function ChannelCheckinContent(props: {
     autoBindRef.current = true
     window.setTimeout(() => {
       if (!alive.current || !canBindRef.current) return
-      void bindAccount(matches[0].id)
+      bindAccount(matches[0].id)
     }, 0)
   }
 
@@ -667,11 +1117,7 @@ function ChannelCheckinContent(props: {
     summaryQuery.isError,
   ])
 
-  function start(
-    action: CheckinAction,
-    accountId?: number,
-    proof?: string
-  ): void {
+  function start(action: CheckinAction, accountId?: number): void {
     if (
       !props.canOperate ||
       operation.current ||
@@ -684,15 +1130,14 @@ function ChannelCheckinContent(props: {
     const controller = new AbortController()
     operation.current = controller
     setOperating(true)
-    request.mutate({ action, controller, accountId, proof })
+    request.mutate({ action, controller, accountId })
   }
 
-  // Binding an account to a channel is a sensitive channel change: the
-  // server requires a fresh step-up proof for the exact account. Ask for it
-  // before the status request, and only send the request once it is issued.
-  // Selecting an account or auto-binding a unique site match binds directly:
-  // the console no longer asks for a second verification dialog.
-  async function bindAccount(accountId: number): Promise<void> {
+  // Binding an account to a channel is a sensitive channel change. The server
+  // still checks ChannelSensitiveWrite, a live root session and writes the
+  // audit entry; the console no longer asks for a second verification dialog.
+  // Selecting an account or auto-binding a unique site match binds directly.
+  function bindAccount(accountId: number): void {
     if (
       !props.canOperate ||
       operation.current ||
@@ -701,20 +1146,7 @@ function ChannelCheckinContent(props: {
     ) {
       return
     }
-    try {
-      const proof = await requestVerification({
-        scope: 'admin.account.manage',
-        context: { action: 'update', ids: [accountId] },
-        title: t('Verify to bind the site account'),
-        description: t(
-          'Use Passkey or 2FA to confirm your identity before binding this account to the channel.'
-        ),
-      })
-      if (!proof || !alive.current || operation.current) return
-      start('status', accountId, proof.proof_token)
-    } catch (error) {
-      handleServerError(AuthOperationError.from(error))
-    }
+    start('status', accountId)
   }
 
   let body = null
@@ -768,12 +1200,10 @@ function ChannelCheckinContent(props: {
             selected={selectedAccount}
             onSelect={setSelectedAccount}
             onListed={handleAccountList}
-            disabled={
-              request.isPending || pending || operating || verification.isActive
-            }
+            disabled={request.isPending || pending || operating}
             onBind={(accountId) => {
               setSelectedAccount('')
-              void bindAccount(accountId)
+              bindAccount(accountId)
             }}
             bindLabel={
               request.isPending && request.variables?.action === 'status'
@@ -785,7 +1215,45 @@ function ChannelCheckinContent(props: {
       </div>
     )
   } else if (summary) {
-    body = <CheckinSummary summary={summary} />
+    body = (
+      <div className='space-y-3'>
+        <CheckinSummary summary={summary} />
+        <CheckinHumanReason
+          key={`${summary.result}|${summary.human_reason ?? ''}|${summary.account_id ?? 0}`}
+          channelId={props.channelId}
+          siteType={props.siteType}
+          siteUrl={props.siteUrl ?? ''}
+          canOperate={props.canOperate}
+          canBind={props.canBind}
+          pending={pending || operating || request.isPending}
+          reason={summary.human_reason ?? ''}
+          result={summary.result}
+          accountId={summary.account_id}
+          onLogin={(next) => {
+            client.setQueryData(queryKey, next)
+            setNeedsStatusCheck(true)
+            void client.invalidateQueries({
+              queryKey: channelsQueryKeys.lists(),
+            })
+            void client.invalidateQueries({
+              queryKey: channelsQueryKeys.detail(props.channelId),
+              exact: true,
+            })
+          }}
+        />
+        <CheckinScheduleEditor
+          channelId={props.channelId}
+          summary={summary}
+          canOperate={props.canOperate}
+          siteType={props.siteType}
+          siteUrl={props.siteUrl ?? ''}
+          busy={request.isPending || pending || operating}
+          onSaved={(next) => {
+            client.setQueryData(queryKey, next)
+          }}
+        />
+      </div>
+    )
   }
 
   // An unavailable summary (403/404) has no actions; its GET error is shown
@@ -798,8 +1266,8 @@ function ChannelCheckinContent(props: {
       errorMessage = t(
         'Check-in request could not be confirmed. Check status before submitting again.'
       )
-    } else if (request.isError) {
-      errorMessage = getServerErrorMessage(request.error)
+    } else if (request.isError && lastRequestError) {
+      errorMessage = getServerErrorMessage(lastRequestError)
     }
   }
 
@@ -851,7 +1319,6 @@ function ChannelCheckinContent(props: {
           {errorMessage}
         </p>
       ) : null}
-      <SecureVerificationDialog {...verification.dialogProps} />
     </section>
   )
 }

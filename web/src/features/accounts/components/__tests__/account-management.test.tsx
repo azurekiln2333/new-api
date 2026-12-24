@@ -1159,6 +1159,63 @@ async function renderAccounts(
   })
 }
 
+test('the check-in panel edit link opens the site account edit form with the bound account', async () => {
+  const siteAccount: Account = {
+    ...account,
+    id: 91,
+    name: 'Site bound account',
+    platform: 'newapi',
+    type: 'upstream',
+    credentials_masked: {
+      site_url: 'https://site.example.invalid',
+      username: 'bound-user',
+      password: 'set',
+    },
+  }
+  const baseGet = async (url: string, request?: unknown) => {
+    if (url === '/api/account/91') {
+      return { data: { success: true, data: siteAccount } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/cnb/orgs') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    const params = ((request as { params?: { p?: number; page_size?: number } })
+      ?.params ?? {}) as { p?: number; page_size?: number }
+    return unifiedLocalResponse([siteAccount], 1, params)
+  }
+  await renderAccounts(false, { items: [siteAccount] })
+  vi.spyOn(api, 'get').mockImplementation(baseGet)
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent('checkin-site-account:edit', {
+        detail: {
+          platform: 'newapi',
+          siteUrl: 'https://site.example.invalid',
+          accountId: 91,
+        },
+      })
+    )
+  })
+  const drawer = await screen.findByRole('dialog', { name: 'Edit account' })
+  const siteAddress = await within(drawer).findByLabelText('Site address')
+  expect(siteAddress).toHaveValue('https://site.example.invalid')
+  expect(within(drawer).getByLabelText('Username')).toHaveValue('')
+  expect(within(drawer).getByLabelText('Username')).toHaveAttribute(
+    'placeholder',
+    'Configured'
+  )
+  const siteGet = vi.mocked(api.get)
+  expect(
+    siteGet.mock.calls.filter(([url]) => url === '/api/account/91')
+  ).toHaveLength(1)
+})
+
 test('accounts render the persisted card view, toggle the list view and open details from a card', async () => {
   const user = userEvent.setup()
   localStorage.setItem('accounts:view-mode', 'card')
