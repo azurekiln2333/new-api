@@ -167,6 +167,10 @@ for (const width of [1440, 390]) {
           document.documentElement.clientWidth
       )
       expect(overflow).toBeLessThanOrEqual(1)
+      await test.info().attach(`log-total-capacity-${width}`, {
+        body: await page.screenshot({ fullPage: true }),
+        contentType: 'image/png',
+      })
     } finally {
       await apiRequest(page, '/api/option/batch', {
         method: 'PUT',
