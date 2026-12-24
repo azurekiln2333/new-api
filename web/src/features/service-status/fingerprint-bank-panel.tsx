@@ -65,8 +65,10 @@ export function FingerprintBankUpdate() {
   )
   const [resetOpen, setResetOpen] = useState(false)
   const [failure, setFailure] = useState('')
-  // The task id whose terminal state this page has already reported, so a
-  // reload that reads a finished task announces it exactly once.
+  // A task only toasts when this page watched it run and then finish. A task
+  // that was already finished before the page mounted still shows its failure
+  // reason but never announces itself again on reload.
+  const observedRunningTaskId = useRef('')
   const announcedTaskId = useRef('')
 
   const statusQuery = useQuery({
@@ -98,6 +100,9 @@ export function FingerprintBankUpdate() {
   const taskActive = taskQuery.data?.active === true
   const activeTaskId = taskActive ? taskQuery.data?.task_id ?? '' : ''
   useEffect(() => {
+    if (activeTaskId) observedRunningTaskId.current = activeTaskId
+  }, [activeTaskId])
+  useEffect(() => {
     if (!activeTaskId) {
       pollingTaskId.current = ''
       return
@@ -111,23 +116,28 @@ export function FingerprintBankUpdate() {
   const finishedTaskId = taskFinished ? taskQuery.data?.task_id ?? '' : ''
   const finishedTaskStatus = taskFinished ? taskQuery.data?.status ?? '' : ''
   const finishedTaskError = taskFinished ? taskQuery.data?.error ?? '' : ''
-  useEffect(() => {
-    if (!finishedTaskId || finishedTaskId === announcedTaskId.current) return
-    announcedTaskId.current = finishedTaskId
-    if (finishedTaskStatus === 'succeeded') {
-      toast.success(t('Fingerprint reference bank updated'))
-      setFailure('')
-      void queryClient.invalidateQueries({ queryKey: FINGERPRINT_BANK_QUERY_KEY })
-      return
-    }
-    const message = finishedTaskError
+  let failureText = ''
+  if (finishedTaskStatus === 'failed') {
+    failureText = finishedTaskError
       ? t('Failed to update the fingerprint reference bank: {{reason}}', {
           reason: finishedTaskError,
         })
       : t('Failed to update the fingerprint reference bank')
-    setFailure(message)
-    toast.error(message)
-  }, [finishedTaskId, finishedTaskStatus, finishedTaskError, queryClient, t])
+  }
+  useEffect(() => {
+    if (!finishedTaskId || finishedTaskId === announcedTaskId.current) return
+    if (observedRunningTaskId.current !== finishedTaskId) return
+    announcedTaskId.current = finishedTaskId
+    if (finishedTaskStatus === 'succeeded') {
+      toast.success(t('Fingerprint reference bank updated'))
+      void queryClient.invalidateQueries({ queryKey: FINGERPRINT_BANK_QUERY_KEY })
+      return
+    }
+    if (failureText) toast.error(failureText)
+  }, [finishedTaskId, finishedTaskStatus, failureText, queryClient, t])
+  useEffect(() => {
+    setFailure(failureText)
+  }, [failureText])
   const syncStatus = (status: FingerprintBankStatus) => {
     queryClient.setQueryData(FINGERPRINT_BANK_QUERY_KEY, status)
     void queryClient.invalidateQueries({ queryKey: FINGERPRINT_BANK_QUERY_KEY })
@@ -140,8 +150,10 @@ export function FingerprintBankUpdate() {
       let timer = 0
       const timeout = new Promise<never>((_, reject) => {
         timer = window.setTimeout(() => {
-          controller.abort()
           reject(new Error(timeoutMessage))
+          // Stop the request after the race has settled so the abort cannot
+          // race the timeout rejection.
+          controller.abort()
         }, CHECK_TIMEOUT_MS)
       })
       try {
@@ -174,6 +186,7 @@ export function FingerprintBankUpdate() {
     onSuccess: (task) => {
       setPendingCheck(null)
       if (task.task_id) {
+        if (task.active) observedRunningTaskId.current = task.task_id
         queryClient.setQueryData(UPDATE_TASK_QUERY_KEY, (current: FingerprintBankUpdateTask | null | undefined) => {
           // A poll that already reported the task's outcome wins over the
           // queue response, which only says the task was created.
@@ -231,6 +244,12 @@ export function FingerprintBankUpdate() {
     ? formatNumber(status.model_count, locale)
     : t('Unknown')
   const checksum = status?.bank_sha256 || ''
+  let updateButtonLabel = t('Update fingerprint bank')
+  if (checkMutation.isPending) {
+    updateButtonLabel = t('Checking for updates…')
+  } else if (updating) {
+    updateButtonLabel = t('Updating…')
+  }
 
   let disabledReason = ''
   if (directoryPinned) {
@@ -315,11 +334,7 @@ export function FingerprintBankUpdate() {
           ) : (
             <RefreshCw aria-hidden='true' />
           )}
-          {checkMutation.isPending
-            ? t('Checking for updates…')
-            : updating
-              ? t('Updating…')
-              : t('Update fingerprint bank')}
+          {updateButtonLabel}
         </Button>
       </div>
       {statusQuery.isError && (
