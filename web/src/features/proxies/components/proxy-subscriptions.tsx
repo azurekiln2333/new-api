@@ -38,6 +38,7 @@ import {
   getAllProxyNodes,
   getMihomoSettings,
   getProxyCluster,
+  getProxyNodeGroups,
   getProxySubscriptions,
   setProxyNodesEnabledBatched,
 } from '../api'
@@ -724,7 +725,6 @@ function SubscriptionCard(props: {
           {showGroups && (
             <GroupView
               subscriptionId={subscription.id}
-              groups={subscription.groups}
               nodes={allNodes}
               onClose={() => setShowGroups(false)}
             />
@@ -952,7 +952,6 @@ function NodeRow(props: {
 
 function GroupView(props: {
   subscriptionId: number
-  groups: ProxySubscription['groups']
   nodes: ProxyNode[]
   onClose: () => void
 }) {
@@ -983,6 +982,33 @@ function GroupView(props: {
     },
     gcTime: 0,
   })
+  const groupRows = useQuery({
+    queryKey: [
+      ...session.queryKey,
+      'subscription-group-rows',
+      props.subscriptionId,
+    ],
+    queryFn: async ({ signal }) => {
+      const request = session.beginRequest(signal)
+      try {
+        const result = await getProxyNodeGroups(
+          props.subscriptionId,
+          request.signal
+        )
+        if (!session.isCurrent()) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        return result
+      } finally {
+        request.finish()
+      }
+    },
+    gcTime: 0,
+  })
+  const rowByName = useMemo(
+    () => new Map((groupRows.data ?? []).map((row) => [row.name, row])),
+    [groupRows.data]
+  )
   const synced = (egress.data?.items ?? []).filter(
     (group) => group.source_subscription_id === String(props.subscriptionId)
   )
@@ -1023,8 +1049,9 @@ function GroupView(props: {
     return byId
   }, [endpoints.data])
   const selectedMemberLatency = (group: EgressGroup): number | null => {
-    if (group.direct || !group.selected || group.selected === 'DIRECT')
+    if (group.direct || !group.selected || group.selected === 'DIRECT') {
       return null
+    }
     for (const endpointId of group.endpoint_ids) {
       const endpoint = endpointById.get(endpointId)
       if (!endpoint) continue
@@ -1075,7 +1102,14 @@ function GroupView(props: {
   return (
     <div className='space-y-2 rounded-lg border p-3'>
       <div className='flex items-center justify-between'>
-        <p className='text-sm font-semibold'>{t('Groups')}</p>
+        <div>
+          <p className='text-sm font-semibold'>{t('Groups')}</p>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Enable a group to use it as one exit for channels and accounts.'
+            )}
+          </p>
+        </div>
         <Button size='sm' variant='ghost' onClick={props.onClose}>
           {t('Close')}
         </Button>
@@ -1087,6 +1121,12 @@ function GroupView(props: {
           onRetry={() => void egress.refetch()}
         />
       )}
+      {groupRows.isError && (
+        <ErrorState
+          title={t('Failed to load groups')}
+          onRetry={() => void groupRows.refetch()}
+        />
+      )}
       {egress.data && synced.length === 0 && (
         <p className='text-muted-foreground text-xs'>
           {t('No subscription groups found')}
@@ -1094,10 +1134,10 @@ function GroupView(props: {
       )}
       <div className='grid grid-cols-1 gap-2 md:grid-cols-2'>
         {synced.map((group) => {
-          const source = props.groups.find(
-            (item) => item.name === group.source_name
+          const row = rowByName.get(group.source_name || group.name)
+          const choices = (row?.members ?? []).filter(
+            (member) => member !== 'DIRECT'
           )
-          const choices = source?.proxies ?? []
           const selectedLabel =
             group.direct || group.selected === 'DIRECT'
               ? t('Direct connection')
@@ -1112,7 +1152,19 @@ function GroupView(props: {
               : `${t('Current selection')}: ${selectedLabel || t('None')}`
           return (
             <article key={group.id} className='rounded-md border p-2'>
-              <p className='truncate text-sm font-medium'>{group.name}</p>
+              <div className='flex items-start justify-between gap-2'>
+                <div className='min-w-0'>
+                  <p className='truncate text-sm font-medium'>{group.name}</p>
+                  {row && (
+                    <p className='text-muted-foreground text-xs'>
+                      {row.supported
+                        ? engineStatusLabel(row, t)
+                        : t(row.unsupported_reason || 'Not supported')}
+                    </p>
+                  )}
+                </div>
+                {row && <ProxyNodeEnableButton node={row} />}
+              </div>
               <p className='text-muted-foreground text-xs'>
                 {groupTypeLabel(group.kind || 'select')} ·{' '}
                 {t('{{count}} members', {
@@ -1153,13 +1205,11 @@ function GroupView(props: {
                             selectMember.mutate({
                               groupId: group.id,
                               member: choice,
-                              direct: choice === 'DIRECT',
+                              direct: false,
                             })
                           }
                         >
-                          {choice === 'DIRECT'
-                            ? t('Direct connection')
-                            : choice}
+                          {choice}
                         </DropdownMenuItem>
                       ))}
                     </DropdownMenuContent>
@@ -1324,7 +1374,7 @@ function NodeDetailsDialog(props: {
           {node.unsupported_reason && (
             <>
               <dt className='text-muted-foreground'>{t('Reason')}</dt>
-              <dd className='text-destructive'>{node.unsupported_reason}</dd>
+              <dd className='text-destructive'>{t(node.unsupported_reason)}</dd>
             </>
           )}
           {chainLabel && (

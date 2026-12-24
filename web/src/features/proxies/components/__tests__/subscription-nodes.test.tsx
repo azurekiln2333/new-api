@@ -175,10 +175,34 @@ const nodes = [
   },
 ]
 
+const groupRows = [
+  {
+    ...nodes[0],
+    id: 41,
+    name: 'Streaming',
+    type: 'select',
+    supported: true,
+    enabled: false,
+    engine_status: 'disabled' as const,
+    members: ['HK 1', 'HK 10', 'DIRECT'],
+  },
+  {
+    ...nodes[0],
+    id: 42,
+    name: 'Auto',
+    type: 'url-test',
+    supported: false,
+    unsupported_reason: 'Group has no usable members',
+    enabled: false,
+    engine_status: 'disabled' as const,
+    members: [],
+  },
+]
+
 beforeEach(() => {
   signIn()
   window.localStorage.clear()
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     const path = String(url)
     if (path.includes('/api/verify/methods')) {
       return {
@@ -339,8 +363,10 @@ beforeEach(() => {
       }
     }
     if (path.includes('/nodes')) {
+      const params = config?.params as { kind?: string } | undefined
+      const items = params?.kind === 'group' ? groupRows : nodes
       return {
-        data: { success: true, data: { items: nodes, total: nodes.length } },
+        data: { success: true, data: { items, total: items.length } },
       }
     }
     if (path.includes('/subscriptions')) {
@@ -665,6 +691,31 @@ test('group view lists synced groups and switches the selected member', async ()
   expect(within(autoCard).queryByRole('button', { name: 'Choose' })).toBeNull()
 })
 
+test('a group is enabled like a node and an unusable group says why', async () => {
+  const { user } = renderSubscriptions()
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'View nodes Synthetic subscription',
+    })
+  )
+  await user.click(await screen.findByRole('button', { name: 'Groups' }))
+
+  expect(await screen.findByText('Group has no usable members')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Enable Auto' })).toBeDisabled()
+
+  await user.click(screen.getByRole('button', { name: 'Enable Streaming' }))
+  await verifyPassword(user)
+  await waitFor(() =>
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/verify',
+      expect.objectContaining({
+        context: { action: 'node_enable', ids: [41] },
+      }),
+      expect.anything()
+    )
+  )
+})
+
 test('group cards show the selected node latency from one endpoints request', async () => {
   const { user } = renderSubscriptions()
   await user.click(
@@ -871,12 +922,16 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
                   type: 'http',
                   override_dialer_proxy: 'Front Group',
                   need_upload: false,
+                  nodes: 4,
                 },
                 {
                   name: 'Local',
                   type: 'file',
                   path: 'local.yaml',
                   need_upload: true,
+                  nodes: 0,
+                  skipped:
+                    'The provider is a local file; import that file as its own subscription',
                 },
               ],
             },
@@ -917,7 +972,12 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
   expect(screen.getByText(/Landing \(ss\): Via Front Group/)).toBeVisible()
   expect(screen.getByText('Providers')).toBeVisible()
   expect(screen.getByText(/Remote \(http\): Via Front Group/)).toBeVisible()
-  expect(screen.getByText('Needs file upload')).toBeVisible()
+  expect(screen.getByText('4 nodes')).toBeVisible()
+  expect(
+    screen.getByText(
+      'The provider is a local file; import that file as its own subscription'
+    )
+  ).toBeVisible()
   expect(screen.getByLabelText('Create group Streaming')).toBeChecked()
   expect(screen.getByLabelText('Sync group Existing')).toBeChecked()
   expect(

@@ -378,3 +378,58 @@ func mustProxyEgressID(t *testing.T, value string) int {
 	require.Positive(t, id)
 	return id
 }
+
+func TestManagedProxyNodesListsGroupRowsWithTheirMembers(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-controller-group-secret-32bytes!!!")
+	_, identity, _ := setupAdminUserTest(t)
+	prepareProxyEgressHandlerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
+	imported, err := service.ImportClashSubscription(t.Context(), service.ClashSubscriptionImport{
+		Name: "synthetic groups", Source: "file", Data: []byte(`
+proxies:
+  - {name: Front, type: ss, server: front.example.com, port: 443, cipher: aes-256-gcm, password: synthetic-group-password}
+  - {name: Exit, type: ss, server: exit.example.com, port: 443, cipher: aes-256-gcm, password: synthetic-group-password}
+proxy-groups:
+  - {name: Pick, type: select, proxies: [Front, Exit]}
+`),
+	})
+	require.NoError(t, err)
+
+	list := func(query string) *httptest.ResponseRecorder {
+		id := strconv.Itoa(imported.SubscriptionID)
+		return adminUserRequest(http.MethodGet, "/api/proxy/subscriptions/"+id+"/nodes"+query, "", "", identity, common.RoleRootUser,
+			gin.Params{{Key: "id", Value: id}}, GetManagedProxyNodes)
+	}
+	names := func(response *httptest.ResponseRecorder) []string {
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.NotContains(t, response.Body.String(), "synthetic-group-password")
+		var page struct {
+			Items []struct {
+				Name string `json:"name"`
+			} `json:"items"`
+		}
+		require.NoError(t, common.Unmarshal(decodeProxyEgressResponse(t, response).Data, &page))
+		result := make([]string, 0, len(page.Items))
+		for _, item := range page.Items {
+			result = append(result, item.Name)
+		}
+		return result
+	}
+
+	assert.ElementsMatch(t, []string{"Front", "Exit"}, names(list("")), "groups stay out of the node list")
+	groups := list("?kind=group")
+	assert.Equal(t, []string{"Pick"}, names(groups))
+	assert.Contains(t, groups.Body.String(), `"members":["Front","Exit"]`)
+	assert.Contains(t, groups.Body.String(), `"engine_status"`)
+	assert.Equal(t, http.StatusBadRequest, list("?kind=other").Code)
+}
+
+func TestProxyProviderFailureTellsTheAdministratorNothingChanged(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/proxy/subscriptions/import", nil)
+	proxyWriteError(c, fmt.Errorf("import: %w", &service.ClashProviderUnavailableError{Name: "private-provider"}))
+	assert.Equal(t, http.StatusBadGateway, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), "nothing was changed")
+	assert.NotContains(t, recorder.Body.String(), "private-provider")
+}

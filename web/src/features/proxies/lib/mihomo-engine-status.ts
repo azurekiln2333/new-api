@@ -141,6 +141,8 @@ export function clusterReasonKey(reason?: ClusterLocalMihomoReason): string {
     case 'invalid_node':
     case 'node_invalid':
       return 'Node configuration is invalid'
+    case 'chain_unavailable':
+      return 'The front node or group is not usable'
     case 'listener_failed':
       return 'Listener failed to bind'
     case 'database_error':
@@ -191,6 +193,8 @@ export function clusterReasonHint(
     case 'invalid_node':
     case 'node_invalid':
       return t('Disable or fix the named node, then retry.')
+    case 'chain_unavailable':
+      return t('Pick another member in the front group, then retry.')
     case 'listener_failed':
       return t('Free the listener port on this host, then retry.')
     case 'database_error':

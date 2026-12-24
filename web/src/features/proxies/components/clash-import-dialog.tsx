@@ -381,7 +381,7 @@ export function ClashImportDialog(props: {
                   {preview.unsupported.map((node) => (
                     <li key={node.name}>
                       {node.name} ({node.type})
-                      {node.reason ? `: ${node.reason}` : ''}
+                      {node.reason ? `: ${t(node.reason)}` : ''}
                     </li>
                   ))}
                 </ul>
@@ -458,9 +458,12 @@ export function ClashImportDialog(props: {
                               })}`
                             : ''}
                         </span>
-                        {provider.need_upload && (
-                          <span className='text-muted-foreground'>
-                            {t('Needs file upload')}
+                        <span className='text-muted-foreground'>
+                          {t('{{count}} nodes', { count: provider.nodes })}
+                        </span>
+                        {provider.skipped && (
+                          <span className='text-destructive'>
+                            {t(provider.skipped)}
                           </span>
                         )}
                       </li>
@@ -472,7 +475,7 @@ export function ClashImportDialog(props: {
               <ul className='text-muted-foreground list-inside list-disc text-xs'>
                 {preview.unsupported_groups.map((group) => (
                   <li key={group.name}>
-                    {group.name}: {group.reason}
+                    {group.name}: {t(group.reason)}
                   </li>
                 ))}
               </ul>

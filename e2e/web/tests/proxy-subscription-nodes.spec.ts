@@ -71,6 +71,14 @@ async function setClusterEngine(page: Page, enabled: boolean): Promise<void> {
   if (!response.data) throw new Error('Cluster engine switch was rejected')
 }
 
+/** The card of one subscription group in the open Groups view. */
+function groupCard(page: Page, name: string) {
+  return page
+    .locator('article')
+    .filter({ has: page.getByText(name, { exact: true }) })
+    .filter({ hasText: 'Current selection:' })
+}
+
 for (const width of [1440, 390]) {
   test(`subscription chains and providers ${width}: preview, group switch persists and full-page screenshot`, async ({
     page,
@@ -134,7 +142,11 @@ for (const width of [1440, 390]) {
         new RegExp(`${providerName} \\(file\\): Via ${frontNode}`)
       )
     ).toBeVisible()
-    await expect(importer.getByText('Needs file upload')).toBeVisible()
+    await expect(
+      importer.getByText(
+        'The provider is a local file; import that file as its own subscription'
+      )
+    ).toBeVisible()
     const selectPlanItem = importer
       .locator('li')
       .filter({ hasText: selectGroup })
@@ -178,9 +190,7 @@ for (const width of [1440, 390]) {
       await page.getByRole('button', { name: 'Groups' }).click()
     }
     await openGroups()
-    const selectCard = page
-      .getByText(selectGroup, { exact: true, selector: 'p' })
-      .locator('..')
+    const selectCard = groupCard(page, selectGroup)
     await expect(selectCard).toBeVisible()
     await expect(selectCard.getByText(/Current selection:/)).toBeVisible()
     await selectCard.getByRole('button', { name: 'Members' }).click()
@@ -200,9 +210,7 @@ for (const width of [1440, 390]) {
     )
 
     await openGroups()
-    const reopenedCard = page
-      .getByText(selectGroup, { exact: true, selector: 'p' })
-      .locator('..')
+    const reopenedCard = groupCard(page, selectGroup)
     await expect(reopenedCard.getByText(/Current selection:/)).toContainText(
       landingNode
     )
@@ -230,7 +238,7 @@ for (const width of [1440, 390]) {
 for (const width of [1440, 390]) {
   test(`subscription nodes ${width}: import with groups, preview, enable all, channel group, sort persists`, async ({
     page,
-  }) => {
+  }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     await loginAsRoot(page)
     const suffix = randomUUID().slice(0, 6)
@@ -371,6 +379,21 @@ for (const width of [1440, 390]) {
         .poll(() => sortRequests.at(-1) ?? '')
         .toContain('sort=latency')
       page.removeAllListeners('request')
+
+      // A group is enabled as one exit of its own, and stays enabled.
+      await page.getByRole('button', { name: 'Groups', exact: true }).click()
+      const card = groupCard(page, groupName)
+      await card
+        .getByRole('button', { name: `Enable ${groupName}`, exact: true })
+        .click()
+      await answerVerification(page)
+      await expect(
+        card.getByRole('button', { name: `Disable ${groupName}`, exact: true })
+      ).toBeVisible()
+      await testInfo.attach(`subscription-group-enabled-${width}`, {
+        body: await page.screenshot({ animations: 'disabled' }),
+        contentType: 'image/png',
+      })
 
       // The synced group is selectable as a channel egress group.
       const groups = await apiRequest<{ items: EgressGroupView[] }>(

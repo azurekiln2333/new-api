@@ -231,6 +231,19 @@ export async function getProxyNodes(
   return resultData(response.data)
 }
 
+/** Group rows of a subscription. They share the node shape, so the same enable
+ * and status handling applies. */
+export async function getProxyNodeGroups(
+  id: number,
+  signal?: AbortSignal
+): Promise<ProxyNode[]> {
+  const response = await api.get<Envelope<ProxyPage<ProxyNode>>>(
+    `/api/proxy/subscriptions/${id}/nodes`,
+    { params: { kind: 'group' }, signal, disableDuplicate: true }
+  )
+  return resultData(response.data).items
+}
+
 export const BATCH_ENABLE_LIMIT = 2000
 
 export interface ProxyNodePage {

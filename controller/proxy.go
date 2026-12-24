@@ -138,7 +138,10 @@ func recordProxyActionAudit(c *gin.Context, action string, params map[string]any
 }
 
 func proxyWriteError(c *gin.Context, err error) {
+	var providerDown *service.ClashProviderUnavailableError
 	switch {
+	case errors.As(err, &providerDown):
+		proxyRequestFailure(c, http.StatusBadGateway, "A proxy provider could not be loaded; nothing was changed")
 	case errors.Is(err, model.ErrProxyInvalid), errors.Is(err, service.ErrClashSubscriptionInvalid):
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 	case errors.Is(err, model.ErrProxyNodeNotFound), errors.Is(err, gorm.ErrRecordNotFound):
@@ -717,6 +720,15 @@ func GetManagedProxyNodes(c *gin.Context) {
 		proxyWriteError(c, err)
 		return
 	}
+	switch c.Query("kind") {
+	case "":
+	case "group":
+		writeManagedProxyNodeGroups(c, subscriptionID)
+		return
+	default:
+		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
+		return
+	}
 	page, size, ok := parseManagedPage(c, 100)
 	if !ok {
 		return
@@ -770,6 +782,35 @@ func GetManagedProxyNodes(c *gin.Context) {
 		items = append(items, view)
 	}
 	common.ApiSuccess(c, managedProxyPage{Items: items, Total: total, Page: page, PageSize: size})
+}
+
+// writeManagedProxyNodeGroups returns every group row of a subscription in one
+// page. A group is enabled and bound like a node; its members are source names.
+func writeManagedProxyNodeGroups(c *gin.Context, subscriptionID int) {
+	rows, err := model.ListProxyNodeGroups(c.Request.Context(), subscriptionID)
+	if err != nil {
+		proxyWriteError(c, err)
+		return
+	}
+	runtime := collectNodeRuntimeState(c.Request.Context())
+	latencyByNode := nodeLatencyByNode(c.Request.Context(), rows)
+	items := make([]gin.H, 0, len(rows))
+	for i := range rows {
+		members, err := service.ProxyGroupMembers(&rows[i])
+		if err != nil {
+			proxyWriteError(c, model.ErrProxyStorage)
+			return
+		}
+		view := managedProxyNodeView(&rows[i])
+		view["members"] = members
+		view["engine_status"], view["engine_applied"], view["engine_total"] = runtime.forNode(&rows[i])
+		view["engine_reason"] = runtime.reason
+		if latency, ok := latencyByNode[rows[i].Id]; ok {
+			view["last_latency_ms"] = latency
+		}
+		items = append(items, view)
+	}
+	common.ApiSuccess(c, managedProxyPage{Items: items, Total: int64(len(items)), Page: 1, PageSize: len(items)})
 }
 
 type nodeMembership struct {

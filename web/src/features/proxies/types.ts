@@ -152,6 +152,8 @@ export interface ProxyNode {
   group_ids?: string[]
   group_names?: string[]
   chain_next?: string
+  /** Source member names; only group rows carry them. */
+  members?: string[]
   engine_status?: ProxyEngineStatus
   engine_applied?: number
   engine_total?: number
@@ -201,6 +203,8 @@ export interface ClashProviderCatalogEntry {
   filter?: string
   exclude_filter?: string
   need_upload: boolean
+  nodes: number
+  skipped?: string
 }
 
 export interface ClashGroupCatalogEntry {
