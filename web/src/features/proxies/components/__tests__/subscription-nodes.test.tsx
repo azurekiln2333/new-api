@@ -66,7 +66,7 @@ function renderSubscriptions() {
       <ProxySessionProvider
         identity={`1:100:${useAuthStore.getState().auth.session?.sid ?? ''}`}
       >
-        <ProxySubscriptions onOpenEngineSettings={() => {}} />
+        <ProxySubscriptions />
       </ProxySessionProvider>
     </QueryClientProvider>
   )
@@ -129,6 +129,7 @@ const nodes = [
     listener_port: null,
     unsupported_reason: 'This node disabled certificate verification',
     engine_status: 'failed' as const,
+    engine_reason: 'node_invalid',
     group_names: [],
   },
   {
@@ -465,45 +466,29 @@ async function verifyPassword(user: ReturnType<typeof userEvent.setup>) {
   )
 }
 
-test('top engine status row shows ready count, engine settings and failed-node retry', async () => {
-  const onOpenEngineSettings = vi.fn()
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  })
-  clients.push(client)
-  render(
-    <QueryClientProvider client={client}>
-      <ProxySessionProvider
-        identity={`1:100:${useAuthStore.getState().auth.session?.sid ?? ''}`}
-      >
-        <ProxySubscriptions onOpenEngineSettings={onOpenEngineSettings} />
-      </ProxySessionProvider>
-    </QueryClientProvider>
-  )
-  const user = userEvent.setup()
+test('a card names nodes that failed to synchronize and leaves engine controls to the page', async () => {
+  const { user } = renderSubscriptions()
   await user.click(
     await screen.findByRole('button', {
       name: 'View nodes Synthetic subscription',
     })
   )
-  const statusRow = await screen.findByText('Cluster engine ready on 1 of 1')
-  expect(statusRow).toBeVisible()
-  const engineSettings = screen.getAllByRole('button', {
-    name: 'Engine settings',
-  })
-  expect(engineSettings.length).toBeGreaterThan(0)
-  await user.click(engineSettings[0])
-  expect(onOpenEngineSettings).toHaveBeenCalled()
-
   expect(
-    await screen.findByText('Some nodes failed to synchronize: US 2')
+    await screen.findByText(
+      'Some nodes failed to synchronize: US 2: Node configuration is invalid'
+    )
   ).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Engine settings' })
+  ).not.toBeInTheDocument()
   const getMock = vi.mocked(api.get)
   const before = getMock.mock.calls.filter(([url]) =>
     String(url).includes('/api/proxy/subscriptions/3/nodes')
   ).length
   const banner = screen
-    .getByText('Some nodes failed to synchronize: US 2')
+    .getByText(
+      'Some nodes failed to synchronize: US 2: Node configuration is invalid'
+    )
     .closest('[role="alert"]')
   await user.click(
     within(banner as HTMLElement).getByRole('button', { name: 'Retry' })
@@ -537,7 +522,9 @@ test('node rows show group badges, chain hint and detail dialog with internal po
   const viaNode = await screen.findByTestId('node-row-14')
   expect(within(viaNode).getByText('Via HK 1')).toBeVisible()
   const failedRow = await screen.findByTestId('node-row-13')
-  expect(within(failedRow).getByText('Synchronization failed')).toBeVisible()
+  expect(
+    within(failedRow).getByText('Failed: Node configuration is invalid')
+  ).toBeVisible()
   expect(
     within(failedRow).getByRole('button', { name: 'Retry US 2' })
   ).toBeVisible()

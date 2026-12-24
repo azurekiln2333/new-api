@@ -269,9 +269,7 @@ function ProxyManagementBody() {
                 className='flex min-h-0 flex-col gap-3 overflow-y-auto'
               >
                 <ProxyClusterEngineRow onOpen={() => setMihomoOpen(true)} />
-                <ProxySubscriptions
-                  onOpenEngineSettings={() => setMihomoOpen(true)}
-                />
+                <ProxySubscriptions />
               </TabsContent>
               <TabsContent
                 value='egress'

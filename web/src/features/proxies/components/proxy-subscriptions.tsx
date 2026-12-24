@@ -37,7 +37,6 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 import {
   getAllProxyNodes,
   getMihomoSettings,
-  getProxyCluster,
   getProxyNodeGroups,
   getProxySubscriptions,
   setProxyNodesEnabledBatched,
@@ -50,6 +49,7 @@ import {
   type EgressGroup,
 } from '../egress-api'
 import { useProxySession } from '../hooks/use-proxy-session'
+import { clusterReasonKey } from '../lib/mihomo-engine-status'
 import type { ProxyNode, ProxySubscription } from '../types'
 import { ProxyNodeEnableButton } from './proxy-node-enable-button'
 
@@ -94,7 +94,9 @@ function engineStatusLabel(
       return t('Waiting for engine')
     case 'failed':
       return node.engine_reason
-        ? t('Failed: {{reason}}', { reason: node.engine_reason })
+        ? t('Failed: {{reason}}', {
+            reason: t(clusterReasonKey({ code: node.engine_reason })),
+          })
         : t('Synchronization failed')
     case 'unavailable':
       return t('Engine is not enabled')
@@ -127,9 +129,7 @@ function chainDisplayLabel(
     node: group.selected,
   })
 }
-export function ProxySubscriptions(props: {
-  onOpenEngineSettings?: () => void
-}) {
+export function ProxySubscriptions() {
   const { t } = useTranslation()
   const session = useProxySession()
   const [page, setPage] = useState(1)
@@ -171,11 +171,7 @@ export function ProxySubscriptions(props: {
   return (
     <div className='space-y-3'>
       {subscriptions.data.items.map((subscription) => (
-        <SubscriptionCard
-          key={subscription.id}
-          subscription={subscription}
-          onOpenEngineSettings={props.onOpenEngineSettings}
-        />
+        <SubscriptionCard key={subscription.id} subscription={subscription} />
       ))}
       {subscriptions.data.total > 100 && (
         <div className='flex justify-end gap-2'>
@@ -199,10 +195,7 @@ export function ProxySubscriptions(props: {
   )
 }
 
-function SubscriptionCard(props: {
-  subscription: ProxySubscription
-  onOpenEngineSettings?: () => void
-}) {
+function SubscriptionCard(props: { subscription: ProxySubscription }) {
   const { t, i18n } = useTranslation()
   const subscription = props.subscription
   const [open, setOpen] = useState(false)
@@ -228,22 +221,10 @@ function SubscriptionCard(props: {
   const [filterType, setFilterType] = useState('')
   const [keyword, setKeyword] = useState('')
   const [showGroups, setShowGroups] = useState(false)
-  const cluster = useQuery({
-    queryKey: [...session.queryKey, 'proxy-cluster'],
-    queryFn: async ({ signal }) => {
-      const request = session.beginRequest(signal)
-      try {
-        const result = await getProxyCluster(request.signal)
-        if (!session.isCurrent()) {
-          throw new DOMException('Aborted', 'AbortError')
-        }
-        return result
-      } finally {
-        request.finish()
-      }
-    },
-    enabled: open,
-  })
+  const refreshCluster = () =>
+    client.invalidateQueries({
+      queryKey: [...session.queryKey, 'proxy-cluster'],
+    })
   const settings = useQuery({
     queryKey: [...session.queryKey, 'mihomo-settings'],
     queryFn: async ({ signal }) => {
@@ -456,18 +437,15 @@ function SubscriptionCard(props: {
   }
 
   const engineEnabled = settings.data?.controller_url.trim() !== ''
-  const engineNodes = cluster.data?.nodes ?? []
-  const engineReadyCount = engineNodes.filter(
-    (node) => node.status === 'ready'
-  ).length
-  const showClusterStatus = cluster.isSuccess && engineNodes.length > 0
   const failedNodes = (nodes.data?.items ?? []).filter(
     (node) => node.engine_status === 'failed'
   )
   const failedNodeNames = failedNodes
     .slice(0, 3)
     .map((node) =>
-      node.engine_reason ? `${node.name}: ${node.engine_reason}` : node.name
+      node.engine_reason
+        ? `${node.name}: ${t(clusterReasonKey({ code: node.engine_reason }))}`
+        : node.name
     )
     .join(', ')
 
@@ -477,7 +455,7 @@ function SubscriptionCard(props: {
   const triggerRefresh = () => {
     setActionNotice(null)
     void nodes.refetch()
-    void cluster.refetch()
+    void refreshCluster()
   }
 
   const [selectedNode, setSelectedNode] = useState<ProxyNode | null>(null)
@@ -524,80 +502,29 @@ function SubscriptionCard(props: {
           </div>
         </div>
         <CollapsibleContent className='space-y-3 border-t p-3'>
-          <div className='flex flex-wrap items-center gap-2 rounded-md border p-2 text-sm'>
-            {showClusterStatus && (
-              <span className='text-muted-foreground'>
-                {t('Cluster engine ready on {{ready}} of {{total}}', {
-                  ready: engineReadyCount,
-                  total: engineNodes.length,
+          {engineEnabled && failedNodes.length > 0 && syncBannerOpen && (
+            <div
+              role='alert'
+              className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-sm'
+            >
+              <span>
+                {t('Some nodes failed to synchronize: {{names}}', {
+                  names: failedNodeNames,
                 })}
               </span>
-            )}
-            {engineEnabled === false && (
-              <>
-                <span>
-                  {t(
-                    'Nodes need the cluster engine to be enabled before they can be used'
-                  )}
-                </span>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  onClick={props.onOpenEngineSettings}
-                >
-                  {t('Enable engine')}
-                </Button>
-              </>
-            )}
-            {settings.isError && (
-              <span role='alert' className='text-destructive text-xs'>
-                {t('Failed to load engine settings')}
-              </span>
-            )}
-            <Button
-              size='sm'
-              variant='ghost'
-              onClick={() => {
-                void settings.refetch()
-                void cluster.refetch()
-              }}
-            >
-              {t('Retry')}
-            </Button>
-            <Button
-              size='sm'
-              variant='outline'
-              className='ms-auto'
-              onClick={props.onOpenEngineSettings}
-            >
-              {t('Engine settings')}
-            </Button>
-          </div>
-          {engineEnabled === true &&
-            failedNodes.length > 0 &&
-            syncBannerOpen && (
-              <div
-                role='alert'
-                className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-sm'
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => {
+                  setSyncBannerOpen(false)
+                  setNodesRefetchToken((value) => value + 1)
+                  void refreshCluster()
+                }}
               >
-                <span>
-                  {t('Some nodes failed to synchronize: {{names}}', {
-                    names: failedNodeNames,
-                  })}
-                </span>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  onClick={() => {
-                    setSyncBannerOpen(false)
-                    setNodesRefetchToken((value) => value + 1)
-                    void cluster.refetch()
-                  }}
-                >
-                  {t('Retry')}
-                </Button>
-              </div>
-            )}
+                {t('Retry')}
+              </Button>
+            </div>
+          )}
           {settings.isError && (
             <p role='alert' className='text-destructive text-xs'>
               {t('Failed to load engine settings')}
@@ -1368,7 +1295,9 @@ function NodeDetailsDialog(props: {
           {node.engine_status === 'failed' && node.engine_reason && (
             <>
               <dt className='text-muted-foreground'>{t('Failure reason')}</dt>
-              <dd className='text-destructive'>{node.engine_reason}</dd>
+              <dd className='text-destructive'>
+                {t(clusterReasonKey({ code: node.engine_reason }))}
+              </dd>
             </>
           )}
           {node.unsupported_reason && (
