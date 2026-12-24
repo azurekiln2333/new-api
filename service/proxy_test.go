@@ -2843,7 +2843,7 @@ func TestManagedProxyClashParserAcceptsExtendedProtocolsAndIgnoresExtraFields(t 
 	assert.True(t, byName["AnyTLS-1"].Supported)
 	assert.True(t, byName["VLESS-Extra"].Supported, "protocol-irrelevant extra fields are ignored")
 	assert.False(t, byName["Skip-Cert"].Supported, "skip-cert-verify: true stays unsupported")
-	assert.Equal(t, "This node disabled certificate verification", byName["Skip-Cert"].UnsupportedReason)
+	assert.Equal(t, "该节点关闭了证书校验", byName["Skip-Cert"].UnsupportedReason)
 }
 
 func TestManagedProxyNodesNaturalSortOrderSurvivesPagination(t *testing.T) {
