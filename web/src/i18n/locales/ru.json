@@ -10381,5 +10381,7 @@
   "Sync group {{name}}": "Синхронизировать группу {{name}}",
   "Failure reason": "Причина сбоя",
   "Test all": "Проверить все",
-  "Engine settings": "Настройки движка"
+  "Engine settings": "Настройки движка",
+  "Testing {{done}} of {{total}}": "Проверка {{done}} из {{total}}",
+  "Updating {{done}} of {{total}}": "Обновление {{done}} из {{total}}"
 }

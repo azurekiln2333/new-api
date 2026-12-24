@@ -35,11 +35,11 @@ import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
-  batchSetProxyNodesEnabled,
+  getAllProxyNodes,
   getMihomoSettings,
   getProxyCluster,
-  getProxyNodes,
   getProxySubscriptions,
+  setProxyNodesEnabledBatched,
 } from '../api'
 import {
   getEgressEndpoints,
@@ -274,23 +274,19 @@ function SubscriptionCard(props: {
     queryFn: async ({ signal }) => {
       const request = session.beginRequest(signal)
       try {
-        const pages: ProxyNode[] = []
-        let total = 0
-        for (let next = 1; ; next++) {
-          const result = await getProxyNodes(
-            subscription.id,
-            next,
-            request.signal,
-            { sort: sort.key, order: sort.direction }
-          )
-          total = result.total
-          pages.push(...result.items)
-          if (result.items.length === 0 || pages.length >= total) break
-        }
+        const all = await getAllProxyNodes(subscription.id, request.signal, {
+          sort: sort.key,
+          order: sort.direction,
+        })
         if (!session.isCurrent()) {
           throw new DOMException('Aborted', 'AbortError')
         }
-        return { items: pages, total, page: 1, page_size: pages.length }
+        return {
+          items: all.items,
+          total: all.total,
+          page: 1,
+          page_size: all.items.length,
+        }
       } finally {
         request.finish()
       }
@@ -402,21 +398,30 @@ function SubscriptionCard(props: {
     void client.invalidateQueries({ queryKey: [...session.queryKey] })
   }
 
+  const [batchProgress, setBatchProgress] = useState<{
+    done: number
+    total: number
+  } | null>(null)
+  const [batchRunning, setBatchRunning] = useState(false)
+
   const runBatch = async (ids: number[], enabled: boolean) => {
-    if (!ids.length) return
+    if (!ids.length || batchRunning) return
     setActionNotice(null)
     setFailures([])
-    const authorized = await session.authorize('node_enable_batch', ids)
-    if (!authorized) return
+    setBatchRunning(true)
+    setBatchProgress({ done: 0, total: ids.length })
     try {
-      const result = await batchSetProxyNodesEnabled(
+      const outcome = await setProxyNodesEnabledBatched(
         ids,
         enabled,
-        authorized.proof,
-        authorized.request.signal
+        (chunk) => session.authorize('node_enable_batch', chunk),
+        (done, total) => {
+          if (session.isCurrent()) setBatchProgress({ done, total })
+        }
       )
       if (!session.isCurrent()) return
-      const failureList = (result.failures ?? []).map((failure) => {
+      if (!outcome.completed) return
+      const failureList = outcome.failures.map((failure) => {
         const node = allNodes.find((item) => item.id === failure.id)
         return {
           id: failure.id,
@@ -427,7 +432,7 @@ function SubscriptionCard(props: {
       setFailures(failureList)
       setActionNotice(
         t('Completed {{done}} of {{total}}', {
-          done: result.succeeded,
+          done: outcome.succeeded,
           total: ids.length,
         })
       )
@@ -440,7 +445,10 @@ function SubscriptionCard(props: {
         )
       }
     } finally {
-      authorized.request.finish()
+      if (session.isCurrent()) {
+        setBatchRunning(false)
+        setBatchProgress(null)
+      }
     }
   }
 
@@ -449,6 +457,7 @@ function SubscriptionCard(props: {
   const engineReadyCount = engineNodes.filter(
     (node) => node.status === 'ready'
   ).length
+  const showClusterStatus = cluster.isSuccess && engineNodes.length > 0
   const failedNodes = (nodes.data?.items ?? []).filter(
     (node) => node.engine_status === 'failed'
   )
@@ -513,12 +522,14 @@ function SubscriptionCard(props: {
         </div>
         <CollapsibleContent className='space-y-3 border-t p-3'>
           <div className='flex flex-wrap items-center gap-2 rounded-md border p-2 text-sm'>
-            <span className='text-muted-foreground'>
-              {t('Cluster engine ready on {{ready}} of {{total}}', {
-                ready: engineReadyCount,
-                total: engineNodes.length,
-              })}
-            </span>
+            {showClusterStatus && (
+              <span className='text-muted-foreground'>
+                {t('Cluster engine ready on {{ready}} of {{total}}', {
+                  ready: engineReadyCount,
+                  total: engineNodes.length,
+                })}
+              </span>
+            )}
             {engineEnabled === false && (
               <>
                 <span>
@@ -651,6 +662,7 @@ function SubscriptionCard(props: {
                   </span>
                   <Button
                     size='sm'
+                    disabled={batchRunning}
                     onClick={() => void runBatch([...selected], true)}
                   >
                     {t('Enable selected')}
@@ -658,6 +670,7 @@ function SubscriptionCard(props: {
                   <Button
                     size='sm'
                     variant='outline'
+                    disabled={batchRunning}
                     onClick={() => void runBatch([...selected], false)}
                   >
                     {t('Disable selected')}
@@ -667,6 +680,7 @@ function SubscriptionCard(props: {
               <Button
                 size='sm'
                 variant='outline'
+                disabled={batchRunning}
                 onClick={() =>
                   void runBatch(
                     enabledNodes.map((node) => node.id),
@@ -678,6 +692,19 @@ function SubscriptionCard(props: {
               </Button>
             </div>
           </div>
+          {batchProgress && batchRunning && (
+            <p
+              role='status'
+              aria-live='polite'
+              className='text-muted-foreground text-sm'
+              data-testid='node-batch-progress'
+            >
+              {t('Updating {{done}} of {{total}}', {
+                done: batchProgress.done,
+                total: batchProgress.total,
+              })}
+            </p>
+          )}
           {actionNotice && (
             <p role='status' className='text-muted-foreground text-sm'>
               {actionNotice}

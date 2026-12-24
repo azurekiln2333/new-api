@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -44,7 +44,18 @@ function ProxyManagementBody() {
   const [deleting, setDeleting] = useState<ProxyView | null>(null)
   const [deleteProofRequested, setDeleteProofRequested] = useState(false)
   const [testingAll, setTestingAll] = useState(false)
+  const [testAllProgress, setTestAllProgress] = useState<{
+    done: number
+    total: number
+  } | null>(null)
   const [testAllNotice, setTestAllNotice] = useState('')
+  const testAllController = useRef<AbortController | null>(null)
+  useEffect(
+    () => () => {
+      testAllController.current?.abort()
+    },
+    []
+  )
   const mihomo = useQuery({
     queryKey: [...session.queryKey, 'mihomo-settings'],
     queryFn: async ({ signal }) => {
@@ -89,9 +100,12 @@ function ProxyManagementBody() {
     queryClient.invalidateQueries({ queryKey: session.queryKey })
   const testAllProxies = async () => {
     if (testingAll || !mihomoEnabled || !session.isCurrent()) return
+    const controller = new AbortController()
+    testAllController.current = controller
     setTestingAll(true)
     setTestAllNotice('')
-    const request = session.beginRequest()
+    setTestAllProgress(null)
+    const request = session.beginRequest(controller.signal)
     try {
       const first = await getProxies({ p: 1, page_size: 100 }, request.signal)
       const proxies = [...first.items]
@@ -103,22 +117,41 @@ function ProxyManagementBody() {
         if (page.items.length === 0) break
         proxies.push(...page.items)
       }
-      if (!session.isCurrent()) return
+      if (!session.isCurrent() || controller.signal.aborted) return
       const testable = proxies.filter(
         (proxy) => proxy.selectable && !proxy.node_id
       )
+      setTestAllProgress({ done: 0, total: testable.length })
       let passed = 0
       let failed = 0
-      for (const proxy of testable) {
-        try {
-          const result = await testProxy(proxy.id, request.signal)
-          if (result.success) passed++
-          else failed++
-        } catch {
-          failed++
+      let next = 0
+      let done = 0
+      const worker = async () => {
+        for (;;) {
+          if (controller.signal.aborted || !session.isCurrent()) return
+          const index = next++
+          if (index >= testable.length) return
+          const proxy = testable[index]
+          try {
+            const result = await testProxy(proxy.id, controller.signal)
+            if (result.success) passed++
+            else failed++
+          } catch {
+            if (controller.signal.aborted) return
+            failed++
+          }
+          done++
+          if (session.isCurrent() && !controller.signal.aborted) {
+            setTestAllProgress({ done, total: testable.length })
+          }
         }
       }
-      if (!session.isCurrent()) return
+      await Promise.all([
+        ...Array.from({ length: Math.min(4, testable.length) }, () =>
+          worker()
+        ),
+      ])
+      if (!session.isCurrent() || controller.signal.aborted) return
       await queryClient.invalidateQueries({
         queryKey: [...session.queryKey, 'list'],
       })
@@ -129,14 +162,20 @@ function ProxyManagementBody() {
         })
       )
     } catch (failure) {
-      if (session.isCurrent()) {
+      if (session.isCurrent() && !controller.signal.aborted) {
         setTestAllNotice(
           getServerErrorMessage(failure, t('Failed to test proxies'))
         )
       }
     } finally {
       request.finish()
-      if (session.isCurrent()) setTestingAll(false)
+      if (testAllController.current === controller) {
+        testAllController.current = null
+      }
+      if (session.isCurrent()) {
+        setTestingAll(false)
+        setTestAllProgress(null)
+      }
     }
   }
   const mihomoEnabled = mihomo.data?.controller_url.trim() !== ''
@@ -196,6 +235,19 @@ function ProxyManagementBody() {
                 <TabsTrigger value='egress'>{t('IP / Egress')}</TabsTrigger>
               </TabsList>
               <TabsContent value='proxies' className='min-h-0'>
+                {testingAll && testAllProgress && (
+                  <p
+                    role='status'
+                    aria-live='polite'
+                    className='text-muted-foreground text-sm'
+                    data-testid='test-all-progress'
+                  >
+                    {t('Testing {{done}} of {{total}}', {
+                      done: testAllProgress.done,
+                      total: testAllProgress.total,
+                    })}
+                  </p>
+                )}
                 {testAllNotice && (
                   <p role='status' className='text-muted-foreground text-sm'>
                     {testAllNotice}

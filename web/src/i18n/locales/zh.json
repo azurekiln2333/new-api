@@ -10381,5 +10381,7 @@
   "Sync group {{name}}": "同步分组 {{name}}",
   "Failure reason": "失败原因",
   "Test all": "测试全部",
-  "Engine settings": "引擎设置"
+  "Engine settings": "引擎设置",
+  "Testing {{done}} of {{total}}": "正在测试 {{done}}/{{total}}",
+  "Updating {{done}} of {{total}}": "正在更新 {{done}}/{{total}}"
 }

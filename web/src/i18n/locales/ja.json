@@ -10381,5 +10381,7 @@
   "Sync group {{name}}": "グループ {{name}} を同期",
   "Failure reason": "失敗理由",
   "Test all": "すべてテスト",
-  "Engine settings": "エンジン設定"
+  "Engine settings": "エンジン設定",
+  "Testing {{done}} of {{total}}": "テスト中 {{done}}/{{total}}",
+  "Updating {{done}} of {{total}}": "更新中 {{done}}/{{total}}"
 }

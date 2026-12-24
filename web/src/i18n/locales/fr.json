@@ -10381,5 +10381,7 @@
   "Sync group {{name}}": "Synchroniser le groupe {{name}}",
   "Failure reason": "Raison de l'échec",
   "Test all": "Tout tester",
-  "Engine settings": "Paramètres du moteur"
+  "Engine settings": "Paramètres du moteur",
+  "Testing {{done}} of {{total}}": "Test {{done}} sur {{total}}",
+  "Updating {{done}} of {{total}}": "Mise à jour {{done}} sur {{total}}"
 }

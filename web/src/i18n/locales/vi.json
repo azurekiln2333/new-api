@@ -10381,5 +10381,7 @@
   "Sync group {{name}}": "Đồng bộ nhóm {{name}}",
   "Failure reason": "Lý do thất bại",
   "Test all": "Kiểm tra tất cả",
-  "Engine settings": "Cài đặt engine"
+  "Engine settings": "Cài đặt engine",
+  "Testing {{done}} of {{total}}": "Đang kiểm tra {{done}}/{{total}}",
+  "Updating {{done}} of {{total}}": "Đang cập nhật {{done}}/{{total}}"
 }

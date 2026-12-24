@@ -231,6 +231,75 @@ export async function getProxyNodes(
   return resultData(response.data)
 }
 
+export const BATCH_ENABLE_LIMIT = 2000
+
+export interface ProxyNodePage {
+  items: ProxyNode[]
+  total: number
+}
+
+/** Reads every node of a subscription page by page until the backend's
+ * reported total is covered, so subscriptions larger than one page are never
+ * silently truncated to the first page. */
+export async function getAllProxyNodes(
+  id: number,
+  signal?: AbortSignal,
+  sort?: { sort?: string; order?: string }
+): Promise<ProxyNodePage> {
+  const items: ProxyNode[] = []
+  let total = 0
+  for (let page = 1; ; page++) {
+    const result = await getProxyNodes(id, page, signal, sort)
+    total = result.total
+    items.push(...result.items)
+    if (result.items.length === 0 || items.length >= total) break
+  }
+  return { items, total }
+}
+
+/** Applies one batch change to node IDs. The backend accepts at most
+ * BATCH_ENABLE_LIMIT IDs per proof-bound request, so larger selections are
+ * sent as consecutive batches, each with its own proof. */
+export async function setProxyNodesEnabledBatched(
+  ids: number[],
+  enabled: boolean,
+  authorize: (
+    ids: number[]
+  ) => Promise<{ proof: string; request: { signal: AbortSignal; finish: () => void } } | null>,
+  onProgress?: (done: number, total: number) => void
+): Promise<{
+  succeeded: number
+  failures: { id: number; reason: string }[]
+  completed: boolean
+}> {
+  const total = Math.max(ids.length, 1)
+  let succeeded = 0
+  const failures: { id: number; reason: string }[] = []
+  let done = 0
+  for (let start = 0; start < ids.length; start += BATCH_ENABLE_LIMIT) {
+    const chunk = ids.slice(start, start + BATCH_ENABLE_LIMIT)
+    const authorized = await authorize(chunk)
+    if (!authorized) {
+      return { succeeded, failures, completed: false }
+    }
+    try {
+      const result = await batchSetProxyNodesEnabled(
+        chunk,
+        enabled,
+        authorized.proof,
+        authorized.request.signal
+      )
+      succeeded += result.succeeded
+      failures.push(...(result.failures ?? []))
+      done += chunk.length
+      onProgress?.(Math.min(done, total), total)
+    } finally {
+      authorized.request.finish()
+    }
+  }
+  return { succeeded, failures, completed: true }
+}
+
 export async function getMihomoSettings(
   signal?: AbortSignal
 ): Promise<MihomoSettings> {

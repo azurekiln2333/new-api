@@ -10381,5 +10381,7 @@
   "Sync group {{name}}": "Sync group {{name}}",
   "Failure reason": "Failure reason",
   "Test all": "Test all",
-  "Engine settings": "Engine settings"
+  "Engine settings": "Engine settings",
+  "Testing {{done}} of {{total}}": "Testing {{done}} of {{total}}",
+  "Updating {{done}} of {{total}}": "Updating {{done}} of {{total}}"
 }

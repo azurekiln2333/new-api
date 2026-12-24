@@ -12,9 +12,10 @@ import { Textarea } from '@/components/ui/textarea'
 import { markServerErrorHandled } from '@/lib/handle-server-error'
 
 import {
+  BATCH_ENABLE_LIMIT,
   batchSetProxyNodesEnabled,
+  getAllProxyNodes,
   getMihomoSettings,
-  getProxyNodes,
   importClash,
   previewClash,
 } from '../api'
@@ -41,6 +42,10 @@ export function ClashImportDialog(props: {
   const [groupSelection, setGroupSelection] = useState<Set<string>>(new Set())
   const [enableAll, setEnableAll] = useState(true)
   const [submitting, setSubmitting] = useState(false)
+  const [enableProgress, setEnableProgress] = useState<{
+    done: number
+    total: number
+  } | null>(null)
   const [error, setError] = useState('')
   const fileVersion = useRef(0)
   const previewVersion = useRef(0)
@@ -159,32 +164,51 @@ export function ClashImportDialog(props: {
           } finally {
             settingsRequest.finish()
           }
-          const nodes = await getProxyNodes(
-            imported.subscription_id,
-            1,
-            undefined,
-            {
-              sort: 'name',
-              order: 'asc',
+          if (engineEnabled && session.isCurrent()) {
+            const nodesRequest = session.beginRequest()
+            let nodes: { id: number; supported: boolean }[] = []
+            try {
+              const all = await getAllProxyNodes(
+                imported.subscription_id,
+                nodesRequest.signal,
+                { sort: 'name', order: 'asc' }
+              )
+              nodes = all.items
+            } finally {
+              nodesRequest.finish()
             }
-          )
-          const ids = engineEnabled
-            ? nodes.items
-                .filter((node) => node.supported)
-                .map((node) => node.id)
-            : []
-          if (ids.length > 0) {
-            const batch = await session.authorize('node_enable_batch', ids)
-            if (batch && session.isCurrent()) {
-              try {
-                await batchSetProxyNodesEnabled(
-                  ids,
-                  true,
-                  batch.proof,
-                  batch.request.signal
+            const ids = nodes
+              .filter((node) => node.supported)
+              .map((node) => node.id)
+            if (ids.length > 0 && session.isCurrent()) {
+              setEnableProgress({ done: 0, total: ids.length })
+              for (
+                let start = 0;
+                start < ids.length && session.isCurrent();
+                start += BATCH_ENABLE_LIMIT
+              ) {
+                const chunk = ids.slice(start, start + BATCH_ENABLE_LIMIT)
+                const batch = await session.authorize(
+                  'node_enable_batch',
+                  chunk
                 )
-              } finally {
-                batch.request.finish()
+                if (!batch) break
+                try {
+                  await batchSetProxyNodesEnabled(
+                    chunk,
+                    true,
+                    batch.proof,
+                    batch.request.signal
+                  )
+                } finally {
+                  batch.request.finish()
+                }
+                if (session.isCurrent()) {
+                  setEnableProgress({
+                    done: Math.min(start + chunk.length, ids.length),
+                    total: ids.length,
+                  })
+                }
               }
             }
           }
@@ -414,6 +438,14 @@ export function ClashImportDialog(props: {
             'Nodes are imported first; enabling starts once the engine is enabled.'
           )}
         </p>
+        {enableProgress && submitting && (
+          <p role='status' aria-live='polite' className='text-muted-foreground text-sm'>
+            {t('Updating {{done}} of {{total}}', {
+              done: enableProgress.done,
+              total: enableProgress.total,
+            })}
+          </p>
+        )}
         {error && (
           <p role='alert' className='text-destructive text-sm'>
             {error}

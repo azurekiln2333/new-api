@@ -69,7 +69,7 @@ function renderSubscriptions() {
       </ProxySessionProvider>
     </QueryClientProvider>
   )
-  return { user: userEvent.setup(), ...view }
+  return { user, client, ...view }
 }
 
 const subscription = {
