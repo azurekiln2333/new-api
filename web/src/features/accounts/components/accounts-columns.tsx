@@ -3,7 +3,7 @@ import {
   Eye,
   EyeOff,
   FlaskConical,
-  KeyRound,
+  Pencil,
   Layers,
   Pin,
   PinOff,
@@ -239,7 +239,7 @@ export function useAccountsColumns(props: {
     {
       id: 'account',
       header: t('Account'),
-      size: 260,
+      size: 250,
       meta: { mobileTitle: true },
       accessorFn: (row) =>
         accountRowTitles(
@@ -317,7 +317,7 @@ export function useAccountsColumns(props: {
       id: 'source',
       accessorKey: 'sourceKey',
       header: t('Source'),
-      size: 150,
+      size: 110,
       cell: ({ row }) => (
         <TruncatedCell className='text-muted-foreground text-xs'>
           {row.original.sourceLabel}
@@ -327,7 +327,7 @@ export function useAccountsColumns(props: {
     {
       accessorKey: 'status',
       header: t('Status'),
-      size: 150,
+      size: 120,
       meta: { mobileBadge: true },
       cell: ({ row }) => {
         const original = row.original
@@ -398,7 +398,7 @@ export function useAccountsColumns(props: {
     {
       id: 'usage',
       header: t('Plan usage'),
-      size: 250,
+      size: 200,
       accessorFn: (row) =>
         summarizeAccountUsage(
           row.kind === 'native'
@@ -449,10 +449,9 @@ export function useAccountsColumns(props: {
     {
       id: 'group_tags',
       header: t('Group & tags'),
-      size: 180,
+      size: 140,
       accessorFn: (row) =>
         [row.group_name ?? '', ...(row.tags ?? [])].filter(Boolean).join(' '),
-      meta: { mobileHidden: true },
       cell: ({ row }) => {
         const groupName = row.original.group_name?.trim()
         const tags = row.original.tags ?? []
@@ -462,13 +461,18 @@ export function useAccountsColumns(props: {
         return (
           <div className='flex min-w-0 flex-wrap items-center gap-1'>
             {groupName && (
-              <Badge variant='secondary' className='max-w-32 truncate'>
-                {groupName}
+              <Badge variant='secondary' className='max-w-32' title={groupName}>
+                <span className='truncate'>{groupName}</span>
               </Badge>
             )}
             {tags.map((tag) => (
-              <Badge key={tag} variant='outline' className='max-w-24 truncate'>
-                {tag}
+              <Badge
+                key={tag}
+                variant='outline'
+                className='max-w-24'
+                title={tag}
+              >
+                <span className='truncate'>{tag}</span>
               </Badge>
             ))}
           </div>
@@ -478,12 +482,11 @@ export function useAccountsColumns(props: {
     {
       id: 'scheduling',
       header: t('Scheduling'),
-      size: 160,
+      size: 120,
       accessorFn: (row) =>
         row.kind === 'native'
           ? `${row.account.priority}/${row.account.weight ?? 0}/${row.account.concurrency}`
           : '',
-      meta: { mobileHidden: true },
       cell: ({ row }) => {
         if (row.original.kind !== 'native') {
           return <span className='text-muted-foreground text-xs'>—</span>
@@ -492,21 +495,27 @@ export function useAccountsColumns(props: {
         return (
           <dl className='text-muted-foreground flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 text-[11px] tabular-nums'>
             <div className='flex items-center gap-0.5'>
-              <dt>{t('P')}</dt>
+              <dt title={t('Priority')}>{t('P')}</dt>
               <dd className='text-foreground/80'>
                 {formatNumber(account.priority, locale)}
               </dd>
             </div>
             <div className='flex items-center gap-0.5'>
-              <dt>{t('W')}</dt>
+              <dt title={t('Weight')}>{t('W')}</dt>
               <dd className='text-foreground/80'>
                 {formatNumber(account.weight ?? 0, locale)}
               </dd>
             </div>
             <div className='flex items-center gap-0.5'>
-              <dt>{t('C')}</dt>
+              <dt title={t('Concurrency')}>{t('C')}</dt>
               <dd className='text-foreground/80'>
                 {formatNumber(account.concurrency, locale)}
+              </dd>
+            </div>
+            <div className='flex items-center gap-0.5'>
+              <dt title={t('Rate multiplier')}>×</dt>
+              <dd className='text-foreground/80'>
+                {formatNumber(account.rate_multiplier, locale)}
               </dd>
             </div>
           </dl>
@@ -516,12 +525,11 @@ export function useAccountsColumns(props: {
     {
       id: 'expires_at',
       header: t('Expires'),
-      size: 140,
+      size: 100,
       accessorFn: (row) =>
         row.kind === 'native'
           ? (row.account.expires_at ?? '')
           : cpaExpiry(row.credential),
-      meta: { mobileHidden: true },
       cell: ({ row }) => {
         if (row.original.kind === 'native') {
           return (
@@ -555,7 +563,7 @@ export function useAccountsColumns(props: {
         if (original.kind === 'native') {
           primaryAction = renderRowAction({
             label: t('Edit'),
-            icon: <KeyRound className='size-4' aria-hidden='true' />,
+            icon: <Pencil className='size-4' aria-hidden='true' />,
             onSelect: () => props.onEdit(original.account),
           })
           if (original.cnb && props.onManageCnb) {

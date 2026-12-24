@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'vitest'
 
-import type { AccountUsageBatchItem } from '../../types'
 import { cpaErrorMessageKey } from '../../components/cpa-source-utils'
-import { cpaRefreshFailure } from '../cpa-usage-errors'
+import type { AccountUsageBatchItem } from '../../types'
 import { cpaSourceStopCode } from '../cpa-usage'
+import { cpaRefreshFailure } from '../cpa-usage-errors'
 
 describe('CPA refresh failure classification', () => {
   test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN'])(
@@ -26,9 +26,18 @@ describe('CPA refresh failure classification', () => {
   )
 
   test.each([
-    ['CPA_CREDENTIAL_AUTH_FAILED', 'CPA rejected the credential. Update the credential and try again.'],
-    ['credential_auth', 'CPA rejected the credential. Update the credential and try again.'],
-    ['auth', 'CPA rejected the credential. Update the credential and try again.'],
+    [
+      'CPA_CREDENTIAL_AUTH_FAILED',
+      'CPA rejected the credential. Update the credential and try again.',
+    ],
+    [
+      'credential_auth',
+      'CPA rejected the credential. Update the credential and try again.',
+    ],
+    [
+      'auth',
+      'CPA rejected the credential. Update the credential and try again.',
+    ],
     ['CPA_RATE_LIMITED', 'Too many requests'],
     ['rate_limit', 'Too many requests'],
     ['CPA_INVALID_RESPONSE', 'Invalid response'],

@@ -144,7 +144,13 @@ function unifiedResponse(
     total?: number
     errors?: { source_id?: number; source_name?: string; code?: string }[]
     groups?: string[]
-    stats?: { all: number; normal: number; abnormal: number; disabled: number; hidden: number }
+    stats?: {
+      all: number
+      normal: number
+      abnormal: number
+      disabled: number
+      hidden: number
+    }
     usage?: Record<string, CpaUsageSnapshot>
   } = {}
 ) {
@@ -201,9 +207,27 @@ function unifiedResponse(
         groups: options.groups ?? [],
         stats: options.stats ?? {
           all: items.filter((row) => !row.hidden).length,
-          normal: items.filter((row) => !row.hidden && (row.kind === 'local' ? row.account.status : row.credential.status) === 'active').length,
-          abnormal: items.filter((row) => !row.hidden && (row.kind === 'local' ? row.account.status : row.credential.status) === 'error').length,
-          disabled: items.filter((row) => !row.hidden && (row.kind === 'local' ? row.account.status : row.credential.status) === 'disabled').length,
+          normal: items.filter(
+            (row) =>
+              !row.hidden &&
+              (row.kind === 'local'
+                ? row.account.status
+                : row.credential.status) === 'active'
+          ).length,
+          abnormal: items.filter(
+            (row) =>
+              !row.hidden &&
+              (row.kind === 'local'
+                ? row.account.status
+                : row.credential.status) === 'error'
+          ).length,
+          disabled: items.filter(
+            (row) =>
+              !row.hidden &&
+              (row.kind === 'local'
+                ? row.account.status
+                : row.credential.status) === 'disabled'
+          ).length,
           hidden: items.filter((row) => row.hidden).length,
         },
         errors: options.errors ?? [],
@@ -218,7 +242,13 @@ interface UnifiedResponseOptions {
   groups?: string[]
   pageSize?: number
   page?: number
-  stats?: { all: number; normal: number; abnormal: number; disabled: number; hidden: number }
+  stats?: {
+    all: number
+    normal: number
+    abnormal: number
+    disabled: number
+    hidden: number
+  }
   /** Stored usage snapshots keyed by auth_index, like the server persists. */
   usage?: Record<string, CpaUsageSnapshot>
 }
@@ -238,11 +268,31 @@ function unifiedMock(
   const start = ((options?.page ?? 1) - 1) * (options?.pageSize ?? 20)
   const pageItems = all.slice(start, start + (options?.pageSize ?? 20))
   const implicitStats = {
-    all: locals.filter((account) => !(account as Account & { hidden?: boolean }).hidden).length + credentials.length,
-    normal: locals.filter((account) => account.status === 'active').length + credentials.filter((credential) => !credential.disabled && !credential.unavailable && credential.status === 'active').length,
-    abnormal: locals.filter((account) => account.status === 'error').length + credentials.filter((credential) => !credential.disabled && (credential.unavailable || credential.status !== 'active')).length,
-    disabled: locals.filter((account) => account.status === 'disabled').length + credentials.filter((credential) => credential.disabled).length,
-    hidden: locals.filter((account) => (account as Account & { hidden?: boolean }).hidden).length,
+    all:
+      locals.filter(
+        (account) => !(account as Account & { hidden?: boolean }).hidden
+      ).length + credentials.length,
+    normal:
+      locals.filter((account) => account.status === 'active').length +
+      credentials.filter(
+        (credential) =>
+          !credential.disabled &&
+          !credential.unavailable &&
+          credential.status === 'active'
+      ).length,
+    abnormal:
+      locals.filter((account) => account.status === 'error').length +
+      credentials.filter(
+        (credential) =>
+          !credential.disabled &&
+          (credential.unavailable || credential.status !== 'active')
+      ).length,
+    disabled:
+      locals.filter((account) => account.status === 'disabled').length +
+      credentials.filter((credential) => credential.disabled).length,
+    hidden: locals.filter(
+      (account) => (account as Account & { hidden?: boolean }).hidden
+    ).length,
   }
   return unifiedResponse(pageItems, {
     total: options?.total ?? all.length,
@@ -635,7 +685,12 @@ test('a direct mixed page waits for the unified count before rendering the reque
   expect(screen.getByRole('button', { name: 'Go to next page' })).toBeDisabled()
 })
 
-test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN', 'CPA_RATE_LIMITED', 'CPA_INVALID_RESPONSE'])(
+test.each([
+  'CPA_AUTH_FAILED',
+  'CPA_OUTCOME_UNKNOWN',
+  'CPA_RATE_LIMITED',
+  'CPA_INVALID_RESPONSE',
+])(
   'CPA %s only stops the whole source for source-level failures',
   async (code) => {
     vi.spyOn(api, 'post').mockResolvedValue({
@@ -649,8 +704,12 @@ test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN', 'CPA_RATE_LIMITED', 'CPA_IN
               auth_index: credOne.auth_index,
               success: false,
               code,
-              error_class: code === 'CPA_RATE_LIMITED' ? 'rate_limit' : 'response',
-              message: code === 'CPA_RATE_LIMITED' ? 'Too many requests' : 'Invalid response',
+              error_class:
+                code === 'CPA_RATE_LIMITED' ? 'rate_limit' : 'response',
+              message:
+                code === 'CPA_RATE_LIMITED'
+                  ? 'Too many requests'
+                  : 'Invalid response',
             },
           ],
         },
@@ -688,14 +747,20 @@ test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN', 'CPA_RATE_LIMITED', 'CPA_IN
         expect(screen.getByText('CPA credential refresh failed')).toBeVisible()
       )
       expect(refreshOne).toBeEnabled()
-      expect(screen.getByText('CPA credential refresh failed').closest('[role="alert"]')).toHaveTextContent(
+      expect(
+        screen
+          .getByText('CPA credential refresh failed')
+          .closest('[role="alert"]')
+      ).toHaveTextContent(
         code === 'CPA_RATE_LIMITED'
           ? 'Synthetic CPA Claude: Too many requests'
           : 'Synthetic CPA Claude: Invalid response'
       )
       expect(screen.queryByText('CPA source connection issue')).toBeNull()
       expect(
-        within(screen.getByRole('row', { name: 'Synthetic CPA Codex' })).getByRole('button', {
+        within(
+          screen.getByRole('row', { name: 'Synthetic CPA Codex' })
+        ).getByRole('button', {
           name: 'Refresh usage for Synthetic CPA Codex',
         })
       ).toBeEnabled()
@@ -2710,12 +2775,22 @@ test('server credential counts stay stable across pages with local and CPA rows'
   await mountAccounts('/accounts?page=2&pageSize=20')
   const chips = await screen.findByRole('group', { name: 'Account statistics' })
   await waitFor(() =>
-    expect(within(chips).getByRole('button', { name: /^All/ })).toHaveTextContent('41')
+    expect(
+      within(chips).getByRole('button', { name: /^All/ })
+    ).toHaveTextContent('41')
   )
-  expect(within(chips).getByRole('button', { name: /^Normal/ })).toHaveTextContent('36')
-  expect(within(chips).getByRole('button', { name: /^Abnormal/ })).toHaveTextContent('2')
-  expect(within(chips).getByRole('button', { name: /^Disabled/ })).toHaveTextContent('2')
-  expect(within(chips).getByRole('button', { name: /^Hidden/ })).toHaveTextContent('1')
+  expect(
+    within(chips).getByRole('button', { name: /^Normal/ })
+  ).toHaveTextContent('36')
+  expect(
+    within(chips).getByRole('button', { name: /^Abnormal/ })
+  ).toHaveTextContent('2')
+  expect(
+    within(chips).getByRole('button', { name: /^Disabled/ })
+  ).toHaveTextContent('2')
+  expect(
+    within(chips).getByRole('button', { name: /^Hidden/ })
+  ).toHaveTextContent('1')
 })
 
 test('a stored CPA usage error code renders its translated message instead of the raw code', async () => {

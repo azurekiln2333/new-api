@@ -1705,6 +1705,34 @@ test('CNB rows keep the Manage item in the row More menu', async () => {
   expect(screen.queryByRole('menuitem', { name: 'Test' })).toBeNull()
 })
 
+test('the bulk menu keeps every batch action', async () => {
+  const row = await renderAccounts(false)
+  const user = userEvent.setup()
+  await user.click(within(row).getByRole('checkbox'))
+  const bulk = screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+  for (const name of ['Batch edit', 'Refresh usage']) {
+    expect(within(bulk).getByRole('button', { name })).toBeVisible()
+  }
+  await user.click(within(bulk).getByRole('button', { name: 'More' }))
+  for (const name of [
+    'Pin',
+    'Unpin',
+    'Hide',
+    'Restore',
+    'Change group',
+    'Edit tags',
+    'Clear errors',
+    'Update credentials',
+    'Enable',
+    'Disable',
+    'Delete selected accounts',
+  ]) {
+    expect(screen.getByRole('menuitem', { name })).toBeVisible()
+  }
+  await user.click(screen.getByRole('menuitem', { name: 'Edit tags' }))
+  expect(await screen.findByRole('dialog', { name: 'Edit tags' })).toBeVisible()
+})
+
 test('mobile rows keep every icon action inside the card without horizontal overflow', async () => {
   const row = await renderAccounts(true)
   const names = [

@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Layers,
   ListChecks,
   MoreHorizontal,
   Pin,
@@ -13,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Tags,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -1762,7 +1764,7 @@ function AccountsTableContent() {
                 </Alert>
               )}
               <div
-                className='min-h-0 flex-1'
+                className='flex min-h-0 flex-1 flex-col gap-2'
                 onClick={details.onClick}
                 onKeyDown={details.onKeyDown}
               >
@@ -1968,7 +1970,7 @@ function AccountsTableContent() {
                   bulkActions={
                     <DataTableBulkActions
                       table={table}
-                      entityName={t('Accounts')}
+                      entityName={t('Account')}
                       placement='inline'
                     >
                       <Button
@@ -2078,6 +2080,36 @@ function AccountsTableContent() {
                           >
                             <Eye className='size-4' aria-hidden='true' />
                             {t('Restore')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={
+                              metadataUpdate.isPending ||
+                              selectedRows.length === 0
+                            }
+                            onClick={() =>
+                              setMetadataDialog({
+                                mode: 'group',
+                                targets: selectedRows,
+                              })
+                            }
+                          >
+                            <Layers className='size-4' aria-hidden='true' />
+                            {t('Change group')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={
+                              metadataUpdate.isPending ||
+                              selectedRows.length === 0
+                            }
+                            onClick={() =>
+                              setMetadataDialog({
+                                mode: 'tags',
+                                targets: selectedRows,
+                              })
+                            }
+                          >
+                            <Tags className='size-4' aria-hidden='true' />
+                            {t('Edit tags')}
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
