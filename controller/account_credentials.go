@@ -138,7 +138,7 @@ func ImportAccountCredentials(c *gin.Context) {
 }
 
 func ExportAccountCredentials(c *gin.Context) {
-	if !accountSession(c) || !accountProof(c, "export-credentials", []int{}) {
+	if !accountSession(c) || !accountProof(c, "export-credentials") {
 		return
 	}
 	source, query, ok := accountCredentialSource(c)

@@ -1,10 +1,11 @@
 // Proxy management HTTP surface: root-only list/detail, CRUD, batch, import and
 // export, subscription inventory, probe/quality, and mihomo settings/sync.
 //
-// Every mutating route is bound to one single-use `proxy.manage` proof whose
-// context names the action and the exact row IDs, so a proof issued for one
-// action or row cannot authorize another. Read routes need no proof but stay
-// restricted to a live root browser session: access tokens never reach them.
+// Proxy management no longer asks for a step-up proof for routine mutations:
+// the live root browser session alone authorizes create, update, delete, batch,
+// import, subscription import, node toggle, engine settings, engine deploy and
+// egress group delete. Only export (which discloses clear proxy credentials)
+// still consumes a single-use `proxy.manage` proof.
 //
 // ProxyView carries no password envelope, subscription URL, node config or
 // mihomo secret. Every displayed string is scrubbed against the row's own
@@ -101,9 +102,9 @@ func requireProxyBrowserSession(c *gin.Context) (service.AuthIdentity, bool) {
 	return identity, true
 }
 
-// requireProxyProof consumes the single-use proof for one action and row set.
-// The proof commits before the business change, so a failed action never
-// restores it.
+// requireProxyProof consumes the single-use proof for an action that discloses
+// clear credentials. The proof commits before the business change, so a failed
+// action never restores it.
 func requireProxyProof(c *gin.Context, action string, ids []int) (service.AuthIdentity, bool) {
 	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
@@ -418,7 +419,7 @@ func CreateManagedProxy(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "create", []int{})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -447,7 +448,7 @@ func UpdateManagedProxy(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "update", []int{id})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -476,7 +477,7 @@ func DeleteManagedProxy(c *gin.Context) {
 	if !ok {
 		return
 	}
-	identity, ok := requireProxyProof(c, "delete", []int{id})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -499,7 +500,7 @@ func DeleteManagedProxies(c *gin.Context) {
 		return
 	}
 	ids := slices.Compact(slices.Sorted(slices.Values(request.IDs)))
-	identity, ok := requireProxyProof(c, "batch_delete", ids)
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -813,7 +814,7 @@ func UpdateManagedMihomoSettings(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	if _, ok := requireProxyProof(c, "mihomo_settings", []int{}); !ok {
+	if _, ok := requireProxyBrowserSession(c); !ok {
 		return
 	}
 	settings, err := model.UpdateProxyMihomoSettings(c.Request.Context(), input)
@@ -845,7 +846,7 @@ func SetManagedProxyNodeEnabled(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	if _, ok := requireProxyProof(c, "node_enable", []int{id}); !ok {
+	if _, ok := requireProxyBrowserSession(c); !ok {
 		return
 	}
 	node, err := model.SetProxyNodeEnabled(c.Request.Context(), id, *request.Enabled)
@@ -922,7 +923,7 @@ func BatchCreateManagedProxies(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "batch_create", []int{})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -999,7 +1000,7 @@ func ImportManagedProxies(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "import", []int{})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -1065,7 +1066,7 @@ func ImportManagedClash(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusRequestEntityTooLarge, "Invalid proxy data")
 		return
 	}
-	if _, ok := requireProxyProof(c, "subscription_import", []int{}); !ok {
+	if _, ok := requireProxyBrowserSession(c); !ok {
 		return
 	}
 	result, err := service.ImportClashSubscription(c.Request.Context(), service.ClashSubscriptionImport{

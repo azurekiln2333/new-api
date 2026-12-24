@@ -72,15 +72,17 @@ func accountBody(c *gin.Context, target any) bool {
 	return true
 }
 
-func accountMutationAudit(c *gin.Context, action string, ids []int) bool {
-	// Persist authorization intent before a credential-bearing mutation. The
-	// root middleware still records the final result; a crash between the
-	// business commit and that result cannot erase who authorized the action.
+// accountMutationAudit persists authorization intent before every account
+// mutation. The live root browser session alone authorizes the action; the
+// durable event records who authorized it and stops the write if it cannot be
+// recorded. Credential values, request bodies, names, upstream bodies and raw
+// errors are never audit parameters.
+func accountMutationAudit(c *gin.Context, action string) bool {
 	err := model.RecordAuditLogDurable(c, model.AuditLog{
 		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
 		Category: model.AuditCategorySecurity, Action: "account.authorization", AuthMethod: "session", Status: http.StatusOK, Success: true,
 		Content: "Upstream account management authorized", Other: model.AuditOther{Op: &model.AuditOperation{
-			Action: "account.authorization", Params: map[string]any{"action": action, "ids": ids, "count": len(ids)},
+			Action: "account.authorization", Params: map[string]any{"action": action},
 		}},
 	})
 	if err != nil || c.Request.Context().Err() != nil {
@@ -90,8 +92,11 @@ func accountMutationAudit(c *gin.Context, action string, ids []int) bool {
 	return true
 }
 
-func accountProof(c *gin.Context, action string, ids []int) bool {
-	context, err := common.Marshal(service.AccountManageContext{Action: action, IDs: ids})
+// accountProof keeps the single-use proof for the actions that display or
+// download clear credentials. Every other account mutation relies on the live
+// root session and the durable audit recorded by accountMutationAudit.
+func accountProof(c *gin.Context, action string) bool {
+	context, err := common.Marshal(service.AccountManageContext{Action: action})
 	if err != nil {
 		accountError(c, model.ErrAccountInvalid)
 		return false
@@ -99,16 +104,13 @@ func accountProof(c *gin.Context, action string, ids []int) bool {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) == nil {
 		return false
 	}
-	if action == "export" || action == "export-credentials" {
-		// Export records its disclosure audit after building the attachment but
-		// before sending any clear credentials.
-		return true
-	}
-	return accountMutationAudit(c, action, ids)
+	// Export records its disclosure audit after building the attachment but
+	// before sending any clear credentials.
+	return true
 }
 
-// Persist only action/actor/target counts. Credential values, request bodies,
-// names, upstream bodies and raw errors are never audit parameters.
+// accountAudit records the result of a read-only or disclosure action. The
+// root middleware fallback may retry it.
 func accountAudit(c *gin.Context, action string, count int) bool {
 	err := model.RecordAuditLogDurable(c, model.AuditLog{
 		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
@@ -194,7 +196,7 @@ func CreateAccount(c *gin.Context) {
 		return
 	}
 	var input model.AccountInput
-	if !accountBody(c, &input) || !accountMutationAudit(c, "create", []int{}) {
+	if !accountBody(c, &input) || !accountMutationAudit(c, "create") {
 		return
 	}
 	account, err := model.CreateAccount(c.Request.Context(), input)
@@ -214,7 +216,7 @@ func UpdateAccount(c *gin.Context) {
 		return
 	}
 	var input model.AccountInput
-	if !accountBody(c, &input) || !accountMutationAudit(c, "update", []int{id}) {
+	if !accountBody(c, &input) || !accountMutationAudit(c, "update") {
 		return
 	}
 	account, err := model.UpdateAccount(c.Request.Context(), id, input)
@@ -230,7 +232,7 @@ func DeleteAccount(c *gin.Context) {
 		return
 	}
 	id, ok := accountID(c)
-	if !ok || !accountProof(c, "delete", []int{id}) {
+	if !ok || !accountMutationAudit(c, "delete") {
 		return
 	}
 	count, err := model.DeleteAccounts(c.Request.Context(), []int{id})
@@ -272,7 +274,7 @@ func accountBatch(c *gin.Context) (*accountBatchRequest, bool) {
 
 func BatchDeleteAccounts(c *gin.Context) {
 	input, ok := accountBatch(c)
-	if !ok || !accountProof(c, "delete", input.IDs) {
+	if !ok || !accountMutationAudit(c, "delete") {
 		return
 	}
 	count, err := model.DeleteAccounts(c.Request.Context(), input.IDs)
@@ -305,7 +307,7 @@ func BatchUpdateAccountCredentials(c *gin.Context) {
 		accountError(c, model.ErrAccountInvalid)
 		return
 	}
-	if !accountMutationAudit(c, "update-credentials", input.IDs) {
+	if !accountMutationAudit(c, "update-credentials") {
 		return
 	}
 	results := make([]gin.H, 0, len(input.IDs))
@@ -384,7 +386,7 @@ func ImportAccounts(c *gin.Context) {
 		accountError(c, model.ErrAccountInvalid)
 		return
 	}
-	if !accountMutationAudit(c, "import", []int{}) {
+	if !accountMutationAudit(c, "import") {
 		return
 	}
 	identity, ok := middleware.GetSessionAuthIdentity(c)
@@ -434,7 +436,7 @@ func ExportAccounts(c *gin.Context) {
 		}
 		ids = append(ids, id)
 	}
-	if !accountProof(c, "export", ids) {
+	if !accountProof(c, "export") {
 		return
 	}
 	payload, err := service.ExportAccountData(c.Request.Context(), ids)

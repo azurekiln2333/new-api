@@ -112,7 +112,7 @@ func SetProxyClusterMihomo(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "mihomo_deploy", []int{})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}

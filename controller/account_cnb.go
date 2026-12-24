@@ -180,7 +180,7 @@ func UpdateCNBOrganization(c *gin.Context) {
 		accountError(c, model.ErrAccountInvalid)
 		return
 	}
-	if !accountMutationAudit(c, "cnb-enabled", []int{account.Id}) {
+	if !accountMutationAudit(c, "cnb-enabled") {
 		return
 	}
 	status := "disabled"
