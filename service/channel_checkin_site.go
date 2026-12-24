@@ -482,8 +482,11 @@ func parseSub2APICheckinStatus(body []byte, variant string) (ChannelCheckinSiteS
 func (adapter *channelCheckinSiteAdapter) checkNewAPIStatus(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinSession) (ChannelCheckinSiteStatus, string, error) {
 	response, err := adapter.get(ctx, target, credentials, "/api/user/checkin")
 	if err != nil {
-		if errors.Is(err, ErrChannelCheckinCredential) {
-			return ChannelCheckinSiteStatus{RequiresHuman: true, Result: "requires_human"}, "/api/user/checkin", nil
+		// A rejected or unusable credential is never a human challenge: it
+		// asks for a new login while only an explicit site challenge stops
+		// renewal for a person.
+		if errors.Is(err, ErrChannelCheckinCredential) || errors.Is(err, ErrChannelCheckinCredentialExpired) {
+			return ChannelCheckinSiteStatus{}, "", ErrChannelCheckinCredentialExpired
 		}
 		return ChannelCheckinSiteStatus{}, "", err
 	}

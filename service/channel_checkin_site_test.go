@@ -772,13 +772,13 @@ func TestChannelCheckinSiteAdapterKeepsStoredTokenAfterPersistConflict(t *testin
 		saveSession: func(_ context.Context, _ ChannelCheckinTarget, _ channelCheckinSession) error {
 			conflict++
 			// Another node rotated the account first; the store already holds
-			// the pair that won, and the compare-and-swap reports it.
+			// the pair that won, so the compare-and-swap reports a conflict.
 			return model.ErrAccountConflict
 		},
 		nowFunc: func() time.Time { return site.now },
 	}
-	// The store re-read after the conflict returns the pair the other node
-	// wrote, which is the one every later request must carry.
+	// On conflict the adapter reloads the stored pair through the same source
+	// instead of using the stale copy that lost the compare-and-swap.
 	adapter.loadSession = func(_ context.Context, _ ChannelCheckinTarget) (channelCheckinSession, error) {
 		if conflict == 0 {
 			return channelCheckinSession{AccessToken: "synthetic-expired", RefreshToken: "synthetic-refresh-1", ExpiresAt: site.now.Add(-time.Minute).Unix()}, nil

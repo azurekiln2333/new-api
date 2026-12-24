@@ -253,10 +253,10 @@ func channelCheckinWriteSession(ctx context.Context, target ChannelCheckinTarget
 		delete(values, "expires_at")
 	}
 	// Compare-and-swap: a concurrent writer that already rotated the same
-	// account wins; the caller's token is still valid because renewal is
-	// serialized, and the upstream token issued to us stays usable.
-	if _, err := model.CompareAndSwapAccountCredentials(ctx, account, values); err != nil && !errors.Is(err, model.ErrAccountConflict) {
-		return ErrChannelCheckinCredential
+	// account wins; the conflict is reported so the caller reloads the pair
+	// that won from the store.
+	if _, err := model.CompareAndSwapAccountCredentials(ctx, account, values); err != nil {
+		return err
 	}
 	return nil
 }
@@ -296,14 +296,20 @@ func (session channelCheckinSession) usable(now time.Time) bool {
 	if session.ExpiresAt <= 0 {
 		return true
 	}
-	return now.Add(channelCheckinAhead(session.ExpiresAt, session.IssuedAt)).Unix() < session.ExpiresAt
+	return now.Unix() < session.ExpiresAt
 }
 
 // requiresRenewal reports whether the stored session must be renewed before
 // use: no access token, or an expiry that is reached or within the renewal
-// window.
+// window. usable reports only whether the token can still be sent.
 func (session channelCheckinSession) requiresRenewal(now time.Time) bool {
-	return !session.usable(now)
+	if session.AccessToken == "" {
+		return true
+	}
+	if session.ExpiresAt <= 0 {
+		return false
+	}
+	return now.Add(channelCheckinAhead(session.ExpiresAt, session.IssuedAt)).Unix() >= session.ExpiresAt
 }
 
 // resolveSession returns a usable login session for the target, renewing it
@@ -346,6 +352,9 @@ func (adapter *channelCheckinSiteAdapter) renewSession(ctx context.Context, targ
 			return adapter.persistSession(ctx, target, refreshed, source)
 		}
 		lastErr = err
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return channelCheckinSession{}, err
+		}
 		if !errors.Is(err, errChannelCheckinRenewAuth) {
 			if keepValid {
 				return session, nil
@@ -359,6 +368,9 @@ func (adapter *channelCheckinSiteAdapter) renewSession(ctx context.Context, targ
 			return adapter.persistSession(ctx, target, loggedIn, source)
 		}
 		lastErr = err
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return channelCheckinSession{}, err
+		}
 	}
 	if keepValid {
 		return session, nil
@@ -398,6 +410,15 @@ func (adapter *channelCheckinSiteAdapter) persistSession(ctx context.Context, ta
 	if session.Renewed {
 		if err := source.Save(ctx, target, session); err != nil {
 			session.wipe()
+			if errors.Is(err, model.ErrAccountConflict) {
+				// Another writer rotated the account first: the store holds the
+				// pair that won. Use it; the caller's stale copy is discarded.
+				stored, loadErr := source.Load(ctx, target)
+				if loadErr != nil || stored.AccessToken == "" {
+					return channelCheckinSession{}, ErrChannelCheckinCredential
+				}
+				return stored, nil
+			}
 			return channelCheckinSession{}, ErrChannelCheckinCredential
 		}
 	}
