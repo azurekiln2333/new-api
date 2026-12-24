@@ -158,29 +158,11 @@ for (const mobile of [false, true]) {
       // browser context and breaks the fixture cleanup in `finally`.
       bound.catch(() => undefined)
       await checkin.getByRole('button', { name: 'Bind account and continue', exact: true }).click()
-      // Binding is a sensitive change: the panel asks for step-up proof for the
-      // exact account before it sends the status request.
-      const verification = page.getByRole('dialog', {
-        name: 'Verify to bind the site account',
-        exact: true,
-      })
-      await expect(verification).toBeVisible()
-      // A modal marks the rest of the page `aria-hidden`, and every ARIA role
-      // locator then resolves to nothing, including this panel's own `region`.
-      // Assert the binder through plain DOM anchors so the check stays valid.
-      await expect(
-        page
-          .locator('section[aria-label="Channel check-in"]')
-          .locator('[data-slot="select-trigger"]')
-      ).toHaveCount(1)
-      await verification
-        .locator('input[type="password"]')
-        .fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-      await verification.getByRole('button', { name: 'Verify', exact: true }).click()
+      // Binding is a sensitive change, but the console no longer asks for a
+      // step-up proof: the status request carries the chosen account directly
+      // and the server still enforces ChannelSensitiveWrite plus a live root
+      // session and writes its audit entry.
       await bound
-      // The proof returns before the binding POST settles: wait for the modal
-      // to be gone so the role locators resolve against the page again.
-      await expect(verification).toHaveCount(0)
       // Once the binding POST returns a summary the binder is replaced by the
       // summary panel; the action buttons stay locked while queued.
       await expect(trigger).toHaveCount(0)
