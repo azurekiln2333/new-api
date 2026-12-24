@@ -23,7 +23,9 @@
     "Invalid check-in export file": "簽到匯出檔案無效",
     "Invalid gateway-checkin export file": "簽到工具匯出檔案無效",
     "Leave a secret empty to keep its saved value.": "密鑰留空則沿用已儲存的值。",
+    "My keys": "我的密鑰",
     "New API site": "New API 站點",
+    "Owner": "歸屬",
     "Site address": "站點位址",
     "Site does not support check-in": "網站不支援簽到",
     "Sub2API site": "Sub2API 站點",
@@ -10343,7 +10345,5 @@
     "Zhipu V4": "智譜 V4",
     "Zoom": "縮放"
   },
-  "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化",
-  "Owner": "歸屬",
-  "My keys": "我的密鑰"
+  "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化"
 }

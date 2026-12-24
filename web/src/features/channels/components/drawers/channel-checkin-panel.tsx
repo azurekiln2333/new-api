@@ -36,10 +36,6 @@ import {
 import { AccountsImportDialog } from '@/features/accounts/components/accounts-import-dialog'
 import { AccountsMutateDrawer } from '@/features/accounts/components/accounts-mutate-drawer'
 import { accountsMatchingSite } from '@/features/accounts/lib/site-url'
-import {
-  SecureVerificationDialog,
-  useSecureVerification,
-} from '@/features/auth/secure-verification'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
@@ -48,9 +44,7 @@ import {
 } from '@/lib/admin-permissions'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
-import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
-import { AuthOperationError } from '@/lib/secure-verification'
 import {
   getServerErrorMessage,
   getServerErrorStatus,
@@ -76,8 +70,7 @@ type CheckinAction = 'status' | 'submit'
 export type BindableAccount = {
   id: number
   name: string
-  site_url?: string
-  credentials_masked?: Record<string, unknown>
+  site_account?: { site_url?: string }
 }
 
 export const ACCOUNT_PAGE_SIZE = 100
@@ -227,8 +220,7 @@ function ChannelCheckinAccountList(props: {
         rows.push({
           id: account.id,
           name: account.name,
-          site_url: account.site_url,
-          credentials_masked: account.credentials_masked,
+          site_account: account.site_account,
         })
       }
       return { rows, total: response.total }
@@ -239,7 +231,13 @@ function ChannelCheckinAccountList(props: {
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
-  if (accountsQuery.isSuccess && props.onListed) {
+  // A search or a partial page cannot prove that a site match is unique.
+  if (
+    accountsQuery.isSuccess &&
+    props.onListed &&
+    !keyword &&
+    accountsQuery.data.total <= ACCOUNT_PAGE_SIZE
+  ) {
     props.onListed(accountsQuery.data.rows)
   }
   if (accountsQuery.isPending) {
@@ -467,9 +465,6 @@ function ChannelCheckinContent(props: {
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const verification = useSecureVerification()
-  const cancelVerification = verification.cancel
-  const requestVerification = verification.requestVerification
   const alive = useRef(true)
   const operation = useRef<AbortController | null>(null)
   const autoBindRef = useRef(false)
@@ -497,9 +492,8 @@ function ChannelCheckinContent(props: {
       alive.current = false
       operation.current?.abort()
       operation.current = null
-      cancelVerification()
     }
-  }, [cancelVerification])
+  }, [])
 
   const summaryQuery = useQuery({
     queryKey,
@@ -530,12 +524,10 @@ function ChannelCheckinContent(props: {
       action: CheckinAction
       controller: AbortController
       accountId?: number
-      proof?: string
     }) =>
       requestChannelCheckin(props.channelId, input.action, {
         signal: input.controller.signal,
         accountId: input.accountId,
-        proof: input.proof,
       }),
     retry: false,
     meta: { errorToast: false },
@@ -646,7 +638,7 @@ function ChannelCheckinContent(props: {
     autoBindRef.current = true
     window.setTimeout(() => {
       if (!alive.current || !canBindRef.current) return
-      void bindAccount(matches[0].id)
+      bindAccount(matches[0].id)
     }, 0)
   }
 
@@ -677,11 +669,7 @@ function ChannelCheckinContent(props: {
     summaryQuery.isError,
   ])
 
-  function start(
-    action: CheckinAction,
-    accountId?: number,
-    proof?: string
-  ): void {
+  function start(action: CheckinAction, accountId?: number): void {
     if (
       !props.canOperate ||
       operation.current ||
@@ -694,37 +682,13 @@ function ChannelCheckinContent(props: {
     const controller = new AbortController()
     operation.current = controller
     setOperating(true)
-    request.mutate({ action, controller, accountId, proof })
+    request.mutate({ action, controller, accountId })
   }
 
-  // Binding an account to a channel is a sensitive channel change: the
-  // server requires a fresh step-up proof for the exact account. Ask for it
-  // before the status request, and only send the request once it is issued.
-  // Selecting an account or auto-binding a unique site match binds directly:
-  // the console no longer asks for a second verification dialog.
-  async function bindAccount(accountId: number): Promise<void> {
-    if (
-      !props.canOperate ||
-      operation.current ||
-      request.isPending ||
-      pending
-    ) {
-      return
-    }
-    try {
-      const proof = await requestVerification({
-        scope: 'admin.account.manage',
-        context: { action: 'update', ids: [accountId] },
-        title: t('Verify to bind the site account'),
-        description: t(
-          'Use Passkey or 2FA to confirm your identity before binding this account to the channel.'
-        ),
-      })
-      if (!proof || !alive.current || operation.current) return
-      start('status', accountId, proof.proof_token)
-    } catch (error) {
-      handleServerError(AuthOperationError.from(error))
-    }
+  // The server checks the root session and audits the binding; the console asks
+  // for no second verification.
+  function bindAccount(accountId: number): void {
+    start('status', accountId)
   }
 
   let body = null
@@ -773,12 +737,10 @@ function ChannelCheckinContent(props: {
             selected={selectedAccount}
             onSelect={setSelectedAccount}
             onListed={handleAccountList}
-            disabled={
-              request.isPending || pending || operating || verification.isActive
-            }
+            disabled={request.isPending || pending || operating}
             onBind={(accountId) => {
               setSelectedAccount('')
-              void bindAccount(accountId)
+              bindAccount(accountId)
             }}
             bindLabel={
               request.isPending && request.variables?.action === 'status'
@@ -856,7 +818,6 @@ function ChannelCheckinContent(props: {
           {errorMessage}
         </p>
       ) : null}
-      <SecureVerificationDialog {...verification.dialogProps} />
       {createSiteAccount && props.canBind ? (
         <AccountsMutateDrawer
           key={`checkin-site-create-${props.siteType}-${props.siteUrl ?? ''}`}
@@ -866,7 +827,13 @@ function ChannelCheckinContent(props: {
         />
       ) : null}
       {importFromTool && props.canBind ? (
-        <AccountsImportDialog onClose={() => setImportFromTool(false)} />
+        <AccountsImportDialog
+          onClose={() => {
+            setImportFromTool(false)
+            // The import may have bound this channel on the server.
+            void client.invalidateQueries({ queryKey: ['channel-checkin'] })
+          }}
+        />
       ) : null}
     </section>
   )

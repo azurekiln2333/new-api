@@ -9,23 +9,24 @@ import {
   siteAccountSchema,
   siteAccountTypeOf,
 } from '../site-account'
-import {
-  accountsMatchingSite,
-  accountSiteUrl,
-  canonicalCheckinSiteUrl,
-} from '../site-url'
+import { accountsMatchingSite, canonicalCheckinSiteUrl } from '../site-url'
 
 const t = ((key: string) => key) as never
 
 describe('check-in site account helpers', () => {
   it('matches accounts by canonical site address only', () => {
     const rows = [
-      { id: 1, site_url: 'https://Site.example.com/' },
-      { id: 2, credentials_masked: { site_url: 'https://other.example.com' } },
+      { id: 1, site_account: { site_url: 'https://Site.example.com/' } },
+      { id: 2, site_account: { site_url: 'https://other.example.com' } },
       { id: 3 },
     ]
     const matched = accountsMatchingSite(rows, 'https://site.example.com')
     expect(matched.map((row) => row.id)).toEqual([1])
+    expect(
+      accountsMatchingSite(rows, 'https://site.example.com/v1').map(
+        (row) => row.id
+      )
+    ).toEqual([1])
     expect(accountsMatchingSite(rows, '')).toEqual([])
   })
 
@@ -33,9 +34,7 @@ describe('check-in site account helpers', () => {
     expect(canonicalCheckinSiteUrl('https://a.example.com/base/?x=1#top')).toBe(
       'https://a.example.com/base'
     )
-    expect(
-      accountSiteUrl({ credentials_masked: { base_url: ' https://b ' } })
-    ).toBe('https://b')
+    expect(canonicalCheckinSiteUrl(' https://b/api/v1/ ')).toBe('https://b')
   })
 
   it('builds a password payload for sub2api and a token payload for newapi', () => {

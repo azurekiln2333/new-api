@@ -23,7 +23,9 @@
     "Invalid check-in export file": "チェックインのエクスポートファイルが無効です",
     "Invalid gateway-checkin export file": "チェックインツールのエクスポートファイルが無効です",
     "Leave a secret empty to keep its saved value.": "シークレットを空欄にすると保存済みの値を保持します。",
+    "My keys": "自分のキー",
     "New API site": "New API サイト",
+    "Owner": "所有者",
     "Site address": "サイトアドレス",
     "Site does not support check-in": "サイトがチェックインに対応していません",
     "Sub2API site": "Sub2API サイト",
@@ -10343,7 +10345,5 @@
     "Zhipu V4": "Zhipu V 4",
     "Zoom": "ズーム"
   },
-  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません",
-  "Owner": "所有者",
-  "My keys": "自分のキー"
+  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
 }

@@ -23,7 +23,9 @@
     "Invalid check-in export file": "Недопустимый файл экспорта чек-ина",
     "Invalid gateway-checkin export file": "Файл экспорта инструмента check-in недействителен",
     "Leave a secret empty to keep its saved value.": "Оставьте секрет пустым, чтобы сохранить прежнее значение.",
+    "My keys": "Мои ключи",
     "New API site": "Сайт New API",
+    "Owner": "Владелец",
     "Site address": "Адрес сайта",
     "Site does not support check-in": "Сайт не поддерживает отметку",
     "Sub2API site": "Сайт Sub2API",
@@ -10343,7 +10345,5 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита",
-  "Owner": "Владелец",
-  "My keys": "Мои ключи"
+  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита"
 }

@@ -23,7 +23,9 @@
     "Invalid check-in export file": "Invalid check-in export file",
     "Invalid gateway-checkin export file": "Invalid gateway-checkin export file",
     "Leave a secret empty to keep its saved value.": "Leave a secret empty to keep its saved value.",
+    "My keys": "My keys",
     "New API site": "New API site",
+    "Owner": "Owner",
     "Site address": "Site address",
     "Site does not support check-in": "Site does not support check-in",
     "Sub2API site": "Sub2API site",
@@ -10343,7 +10345,5 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
-  "Owner": "Owner",
-  "My keys": "My keys"
+  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
 }
