@@ -771,11 +771,7 @@ func GetManagedProxyNodes(c *gin.Context) {
 			view["group_ids"] = membership.ids
 			view["group_names"] = membership.names
 		}
-		status, applied, total := runtime.forNode(node)
-		view["engine_status"] = status
-		view["engine_applied"] = applied
-		view["engine_total"] = total
-		view["engine_reason"] = runtime.reason
+		runtime.forNode(node).apply(view)
 		if latency, ok := latencyByNode[node.Id]; ok {
 			view["last_latency_ms"] = latency
 		}
@@ -803,8 +799,7 @@ func writeManagedProxyNodeGroups(c *gin.Context, subscriptionID int) {
 		}
 		view := managedProxyNodeView(&rows[i])
 		view["members"] = members
-		view["engine_status"], view["engine_applied"], view["engine_total"] = runtime.forNode(&rows[i])
-		view["engine_reason"] = runtime.reason
+		runtime.forNode(&rows[i]).apply(view)
 		if latency, ok := latencyByNode[rows[i].Id]; ok {
 			view["last_latency_ms"] = latency
 		}
@@ -912,16 +907,12 @@ func nodeGroupMembership(ctx context.Context, rows []model.ProxyNode) (map[int]n
 	return result, nil
 }
 
-// nodeRuntimeState summarizes how many cluster instances report a ready local
-// mihomo kernel. Node enable writes sync_status=synced optimistically, so the
-// list must derive status from real instance heartbeats instead.
+// nodeRuntimeState holds the local mihomo report of every online instance.
+// Node enable writes sync_status=synced optimistically, so the list must derive
+// status from real instance heartbeats instead.
 type nodeRuntimeState struct {
-	enabled  bool
-	ready    int
-	total    int
-	failed   bool
-	reason   string
-	statuses []string
+	enabled   bool
+	instances []service.SystemInstanceMihomoInfo
 }
 
 func collectNodeRuntimeState(ctx context.Context) nodeRuntimeState {
@@ -940,19 +931,20 @@ func collectNodeRuntimeState(ctx context.Context) nodeRuntimeState {
 	}
 	now := common.GetTimestamp()
 	localNodeName := common.GetNodeIdentity().Name
-	localStatus := service.CurrentLocalMihomoStatus()
 	for _, instance := range instances {
 		if instance == nil || strings.TrimSpace(instance.NodeName) == "" {
 			continue
 		}
-		online := instance.LastSeenAt > 0 && now >= instance.LastSeenAt && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
-		status := service.LocalMihomoStatusUnavailable
-		localOnline := instance.NodeName == localNodeName
-		if localOnline && online {
-			// The local kernel status is this process's own readiness proof; the
-			// heartbeat still has to be fresh so a stopped reporter fails.
-			status = localStatus.Status
-		} else if online {
+		// An instance without a fresh heartbeat serves no traffic, so it neither
+		// proves a node nor fails it for the instances that are up.
+		if instance.LastSeenAt <= 0 || now < instance.LastSeenAt || now-instance.LastSeenAt > model.SystemInstanceStaleAfterSeconds {
+			continue
+		}
+		report := service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusUnavailable}
+		if instance.NodeName == localNodeName {
+			// The local kernel status is this process's own readiness proof.
+			report = service.CurrentLocalMihomoStatus()
+		} else {
 			// The heartbeat stores a JSON object; older rows are a JSON-encoded
 			// string holding that object. Unwrap the string form before decoding
 			// so a legacy instance still reports its mihomo status.
@@ -965,59 +957,78 @@ func collectNodeRuntimeState(ctx context.Context) nodeRuntimeState {
 			}
 			var info service.SystemInstanceInfo
 			if payload != "" && common.UnmarshalJsonStr(payload, &info) == nil && info.Mihomo != nil {
-				status = info.Mihomo.Status
+				report = *info.Mihomo
 			}
 		}
-		if !slices.Contains([]string{
-			service.LocalMihomoStatusDisabled,
-			service.LocalMihomoStatusPending,
-			service.LocalMihomoStatusReady,
-			service.LocalMihomoStatusFailed,
-			service.LocalMihomoStatusUnavailable,
-		}, status) {
-			status = service.LocalMihomoStatusUnavailable
-		}
-		state.statuses = append(state.statuses, status)
-		state.total++
-		if status == service.LocalMihomoStatusReady {
-			state.ready++
-			continue
-		}
-		state.failed = true
-		if localOnline {
-			continue
-		}
-		if status == service.LocalMihomoStatusFailed {
-			state.reason = "engine failed"
-		} else if status == service.LocalMihomoStatusUnavailable {
-			state.reason = "engine unavailable"
-		}
+		state.instances = append(state.instances, report.Projected())
 	}
 	return state
 }
 
-// forNode returns the node's display status (disabled, pending, ready, failed,
-// unavailable), how many instances apply it, and the instance total.
-func (state nodeRuntimeState) forNode(node *model.ProxyNode) (string, int, int) {
+// nodeRuntimeView is one node's display status (disabled, pending, ready,
+// failed, unavailable), the bounded reason code behind a failure, and how many
+// of the online instances apply the node.
+type nodeRuntimeView struct {
+	status  string
+	reason  string
+	applied int
+	total   int
+}
+
+func (state nodeRuntimeState) forNode(node *model.ProxyNode) nodeRuntimeView {
+	view := nodeRuntimeView{status: "disabled", total: len(state.instances)}
 	if node == nil || !node.Enabled {
-		return "disabled", 0, state.total
+		return view
 	}
 	if !node.Supported {
-		return "failed", 0, state.total
+		view.status = "failed"
+		return view
 	}
 	if !state.enabled {
-		return "unavailable", 0, state.total
+		view.status = "unavailable"
+		return view
 	}
-	if state.total == 0 {
-		return "pending", 0, 0
+	failed := node.SyncError != ""
+	for _, instance := range state.instances {
+		switch instance.Status {
+		case service.LocalMihomoStatusReady:
+			skipped := slices.IndexFunc(instance.Skipped, func(reason service.LocalMihomoReason) bool {
+				if reason.Node == "" {
+					return node.ListenerPort != nil && reason.Port == *node.ListenerPort
+				}
+				return reason.Node == service.LocalMihomoNodeLabel(&node.Id)
+			})
+			if skipped < 0 {
+				view.applied++
+				continue
+			}
+			failed = true
+			view.reason = instance.Skipped[skipped].Code
+		case service.LocalMihomoStatusPending:
+		default:
+			failed = true
+			if instance.Reason != nil && view.reason == "" {
+				view.reason = instance.Reason.Code
+			}
+		}
 	}
-	if state.ready == state.total && state.ready > 0 {
-		return "ready", state.ready, state.total
+	switch {
+	case view.total > 0 && view.applied == view.total:
+		view.status = "ready"
+	case failed:
+		view.status = "failed"
+	default:
+		view.status = "pending"
 	}
-	if node.SyncError != "" || state.failed {
-		return "failed", state.ready, state.total
-	}
-	return "pending", state.ready, state.total
+	return view
+}
+
+// apply writes the status fields every node and group row shares.
+func (view nodeRuntimeView) apply(row gin.H) {
+	row["engine_status"] = view.status
+	row["engine_applied"] = view.applied
+	row["engine_total"] = view.total
+	row["engine_reason"] = view.reason
 }
 
 func proxyConfigSecrets(configuration []byte) []string {

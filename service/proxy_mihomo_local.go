@@ -134,7 +134,7 @@ func SyncLocalMihomo(ctx context.Context, secret string) (int, error) {
 				skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonListenerFailed, "", proxies[i].Port))
 				continue
 			}
-			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonListenerFailed, localMihomoNodeLabel(proxies[i].NodeId), proxies[i].Port))
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonListenerFailed, LocalMihomoNodeLabel(proxies[i].NodeId), proxies[i].Port))
 			continue
 		}
 		if proxies[i].NodeId == nil {
@@ -143,7 +143,7 @@ func SyncLocalMihomo(ctx context.Context, secret string) (int, error) {
 		}
 		username, password, credentialErr := model.LocalListenerCredentials(*proxies[i].NodeId, localSecret)
 		if credentialErr != nil {
-			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonDatabaseError, localMihomoNodeLabel(proxies[i].NodeId), proxies[i].Port))
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonDatabaseError, LocalMihomoNodeLabel(proxies[i].NodeId), proxies[i].Port))
 			continue
 		}
 		ready = append(ready, model.LocalListenerReady{NodeID: *proxies[i].NodeId, Port: proxies[i].Port,
@@ -171,7 +171,8 @@ func localMihomoSyncFailure(code, node string, port int) *SyncLocalMihomoFailure
 	return &SyncLocalMihomoFailure{Code: code, Node: node, Port: port}
 }
 
-func localMihomoNodeLabel(nodeID *int) string {
+// LocalMihomoNodeLabel identifies a node in a published reason by its id.
+func LocalMihomoNodeLabel(nodeID *int) string {
 	if nodeID == nil {
 		return ""
 	}
@@ -214,12 +215,12 @@ func buildLocalMihomoPlan(ctx context.Context, snapshot *model.ProxyMihomoSnapsh
 		proxy := proxyByName[node.Id]
 		if proxy == nil || !node.Supported || node.ListenerPort == nil || *node.ListenerPort < model.ProxyMihomoLocalPortBase || *node.ListenerPort > 65535 ||
 			proxy.Host != snapshot.Settings.ListenHost || proxy.Port != *node.ListenerPort || proxy.Protocol != "socks5" || proxy.Username == "" {
-			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, LocalMihomoNodeLabel(&node.Id), 0))
 			continue
 		}
 		username, password, credentialErr := model.LocalListenerCredentials(node.Id, localSecret)
 		if credentialErr != nil {
-			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
+			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, LocalMihomoNodeLabel(&node.Id), 0))
 			continue
 		}
 		target, err := builder.exit(node)
@@ -228,7 +229,7 @@ func buildLocalMihomoPlan(ctx context.Context, snapshot *model.ProxyMihomoSnapsh
 			if errors.Is(err, errClashExitUnavailable) {
 				code = LocalMihomoReasonChainUnavailable
 			}
-			skipped = append(skipped, localMihomoSyncFailure(code, localMihomoNodeLabel(&node.Id), 0))
+			skipped = append(skipped, localMihomoSyncFailure(code, LocalMihomoNodeLabel(&node.Id), 0))
 			continue
 		}
 		config.Listeners = append(config.Listeners, mihomoListener{Name: "local-listener-" + strconv.Itoa(node.Id), Type: "socks",

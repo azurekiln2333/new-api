@@ -121,44 +121,58 @@ func TestManagedProxyNodeRuntimeRequiresClusterEngineAndInstanceHeartbeat(t *tes
 	state := collectNodeRuntimeState(t.Context())
 	assert.False(t, state.enabled, "a controller URL without the local switch is not a running engine")
 	node := &model.ProxyNode{Id: 1, Enabled: true, Supported: true}
-	status, applied, total := state.forNode(node)
-	assert.Equal(t, "unavailable", status)
-	assert.Zero(t, applied)
-	assert.Zero(t, total)
+	assert.Equal(t, nodeRuntimeView{status: "unavailable"}, state.forNode(node))
 
 	resp := adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":true}`, "", identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	state = collectNodeRuntimeState(t.Context())
 	assert.True(t, state.enabled)
-	status, _, _ = state.forNode(node)
-	assert.Equal(t, "pending", status, "enabled engine without heartbeats is pending, not ready")
+	assert.Equal(t, "pending", state.forNode(node).status, "enabled engine without heartbeats is pending, not ready")
 
 	now := common.GetTimestamp()
 	readyInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusReady}})
 	require.NoError(t, err)
 	require.NoError(t, model.UpsertSystemInstance("cluster-node-remote", string(readyInfo), now-10, now))
 	state = collectNodeRuntimeState(t.Context())
-	status, applied, total = state.forNode(node)
-	assert.Equal(t, "ready", status, "the heartbeat alone drives readiness once the switch is on")
-	assert.Equal(t, 1, applied)
-	assert.Equal(t, 1, total)
+	assert.Equal(t, nodeRuntimeView{status: "ready", applied: 1, total: 1}, state.forNode(node), "the heartbeat alone drives readiness once the switch is on")
+
+	// A lost machine serves no traffic, so it must not fail the nodes of the
+	// instances that are up.
+	require.NoError(t, model.UpsertSystemInstance("cluster-node-lost", string(readyInfo), now-1000, now-1000))
+	assert.Equal(t, nodeRuntimeView{status: "ready", applied: 1, total: 1}, collectNodeRuntimeState(t.Context()).forNode(node))
+
+	// A starting instance keeps the node waiting; a failed one names its reason.
+	for _, tc := range []struct {
+		report service.SystemInstanceMihomoInfo
+		want   nodeRuntimeView
+	}{
+		{service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusPending}, nodeRuntimeView{status: "pending", applied: 1, total: 2}},
+		{service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusFailed, Reason: &service.LocalMihomoReason{Code: service.LocalMihomoReasonPortInUse}},
+			nodeRuntimeView{status: "failed", reason: service.LocalMihomoReasonPortInUse, applied: 1, total: 2}},
+		{service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusReady, Skipped: []service.LocalMihomoReason{{Code: service.LocalMihomoReasonNodeInvalid, Node: "node:1"}}},
+			nodeRuntimeView{status: "failed", reason: service.LocalMihomoReasonNodeInvalid, applied: 1, total: 2}},
+		{service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusReady, Skipped: []service.LocalMihomoReason{{Code: service.LocalMihomoReasonNodeInvalid, Node: "node:2"}}},
+			nodeRuntimeView{status: "ready", applied: 2, total: 2}},
+	} {
+		info, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &tc.report})
+		require.NoError(t, err)
+		require.NoError(t, model.UpsertSystemInstance("cluster-node-peer", string(info), now-10, now))
+		assert.Equal(t, tc.want, collectNodeRuntimeState(t.Context()).forNode(node))
+	}
+	require.NoError(t, model.DB.Where("node_name = ?", "cluster-node-peer").Delete(&model.SystemInstance{}).Error)
 
 	// Another online instance reporting that its kernel never started must not
 	// be counted as ready, even when one peer is ready.
 	disabledInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusDisabled}})
 	require.NoError(t, err)
-	require.NoError(t, model.UpsertSystemInstance("runtime-node-a", string(disabledInfo), now-10, now))
+	require.NoError(t, model.UpsertSystemInstance("cluster-node-idle", string(disabledInfo), now-10, now))
 	state = collectNodeRuntimeState(t.Context())
-	status, applied, total = state.forNode(node)
-	assert.Equal(t, "failed", status)
-	assert.Equal(t, 1, applied)
-	assert.Equal(t, 2, total)
+	assert.Equal(t, nodeRuntimeView{status: "failed", applied: 1, total: 2}, state.forNode(node))
 
-	// A stale heartbeat fails the runtime even if the last reported status was ready.
+	// A stale heartbeat proves nothing even if the last reported status was ready.
 	require.NoError(t, model.UpsertSystemInstance("cluster-node-remote", string(readyInfo), now-10, now-100))
 	state = collectNodeRuntimeState(t.Context())
-	status, _, _ = state.forNode(node)
-	assert.Equal(t, "failed", status, "a stale peer heartbeat fails the runtime")
+	assert.Equal(t, nodeRuntimeView{status: "failed", total: 1}, state.forNode(node), "a stale peer heartbeat is not readiness")
 }
 
 // TestProxyClusterViewReportsProgressAndReasons proves the cluster view carries
