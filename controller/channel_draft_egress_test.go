@@ -170,7 +170,106 @@ func TestFetchModelsSavedChannelLookupFailureReturnsError(t *testing.T) {
 	assert.Empty(t, data)
 }
 
-// TestFetchModelsChangedEgressPolicyRequiresSave proves that editing a saved
+// TestFetchModelsDraftMultiKeyBindingsRequireSave proves a new multi-key
+// draft that selects a bound node is refused before any dial, while an
+// unbound multi-key draft keeps its existing behavior.
+func TestFetchModelsDraftMultiKeyBindingsRequireSave(t *testing.T) {
+	setupChannelCreateTest(t)
+	service.InitHttpClient()
+	ref := dto.EgressNodeModeInclude
+
+	status, message, data := callFetchModelsPayload(t, fetchModelsRequest{
+		Type:           constant.ChannelTypeOpenAI,
+		Key:            "sk-a\nsk-b",
+		MultiKey:       true,
+		BaseURL:        common.GetPointer("http://127.0.0.1:1"),
+		EgressNodeMode: ref,
+		EgressNodeRefs: []string{"member:999"},
+	})
+	assert.Equal(t, http.StatusOK, status)
+	assert.Contains(t, message, service.ChannelEgressDraftSaveFirstMessage)
+	assert.Empty(t, data)
+
+	proxy := startRecordingProxy(t)
+	status, message, data = callFetchModelsPayload(t, fetchModelsRequest{
+		Type:           constant.ChannelTypeOpenAI,
+		Key:            "sk-a\nsk-b",
+		MultiKey:       true,
+		BaseURL:        common.GetPointer("http://127.0.0.1:1"),
+		Proxy:          common.GetPointer(proxy.URL),
+		EgressNodeMode: dto.EgressNodeModeDirect,
+	})
+	assert.Equal(t, http.StatusOK, status)
+	assert.Empty(t, message)
+	assert.GreaterOrEqual(t, proxy.requests.Load(), int32(1))
+}
+
+// TestFetchModelsDraftAdvancedCustomBindingRequiresSave proves an Advanced
+// Custom draft with a bound node policy is refused before any dial.
+func TestFetchModelsDraftAdvancedCustomBindingRequiresSave(t *testing.T) {
+	setupChannelCreateTest(t)
+	service.InitHttpClient()
+	config := dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+		IncomingPath: dto.AdvancedCustomModelListPath,
+		UpstreamPath: "/preview/models",
+		Converter:    "none",
+	}}}
+	configBytes, err := common.Marshal(config)
+	require.NoError(t, err)
+	rawConfig := string(configBytes)
+	baseURL := "http://127.0.0.1:1"
+
+	status, message, data := callFetchModelsPayload(t, fetchModelsRequest{
+		Type:           constant.ChannelTypeAdvancedCustom,
+		Key:            "sk-draft",
+		BaseURL:        &baseURL,
+		AdvancedCustom: &rawConfig,
+		EgressNodeMode: dto.EgressNodeModeInclude,
+		EgressNodeRefs: []string{"member:999"},
+	})
+	assert.Equal(t, http.StatusOK, status)
+	assert.Contains(t, message, service.ChannelEgressDraftSaveFirstMessage)
+	assert.Empty(t, data)
+}
+
+// TestFetchModelsDraftCodexBindingRequiresSave proves a Codex draft with a
+// bound node policy is refused before the GitHub version lookup or upstream
+// dial runs.
+func TestFetchModelsDraftCodexBindingRequiresSave(t *testing.T) {
+	setupChannelCreateTest(t)
+	service.InitHttpClient()
+
+	status, message, data := callFetchModelsPayload(t, fetchModelsRequest{
+		Type:           constant.ChannelTypeCodex,
+		Key:            `{"access_token":"access-token","account_id":"account-one"}`,
+		BaseURL:        common.GetPointer("https://chatgpt.com"),
+		EgressNodeMode: dto.EgressNodeModeInclude,
+		EgressNodeRefs: []string{"member:999"},
+	})
+	assert.Equal(t, http.StatusOK, status)
+	assert.Contains(t, message, service.ChannelEgressDraftSaveFirstMessage)
+	assert.Empty(t, data)
+}
+
+// TestFetchModelsDraftTaskPluginBindingRequiresSave proves a task plugin draft
+// with a bound node policy is refused before any upstream request.
+func TestFetchModelsDraftTaskPluginBindingRequiresSave(t *testing.T) {
+	setupChannelCreateTest(t)
+	service.InitHttpClient()
+
+	status, message, data := callFetchModelsPayload(t, fetchModelsRequest{
+		Type:           constant.ChannelTypeTaskPlugin,
+		Key:            "first-line",
+		TaskPluginKey:  "missing-plugin",
+		BaseURL:        common.GetPointer("http://127.0.0.1:1"),
+		EgressNodeMode: dto.EgressNodeModeInclude,
+		EgressNodeRefs: []string{"member:999"},
+	})
+	assert.Equal(t, http.StatusOK, status)
+	assert.Contains(t, message, service.ChannelEgressDraftSaveFirstMessage)
+	assert.Empty(t, data)
+}
+
 // channel and changing its egress node in the form is refused until saved,
 // while an unchanged form still uses the saved bound node. Omitting the node
 // fields entirely keeps the form unbound, matching the default form state.
@@ -218,6 +317,22 @@ func TestFetchModelsChangedEgressPolicyRequiresSave(t *testing.T) {
 		ChannelID: fixture.Channel.Id,
 		Type:      constant.ChannelTypeOpenAI,
 		BaseURL:   common.GetPointer("https://api.openai.com"),
+	})
+	assert.Equal(t, http.StatusOK, status)
+	assert.Contains(t, message, service.ChannelEgressDraftSaveFirstMessage)
+	assert.Empty(t, data)
+	assert.Zero(t, fixture.UpstreamHits.Load())
+	assert.Zero(t, fixture.LocalDirect.Load())
+
+	// An explicit direct form on a saved bound channel is refused too: it must
+	// never dial this instance directly while the saved binding stays.
+	fixture.UpstreamHits.Store(0)
+	fixture.LocalDirect.Store(0)
+	status, message, data = callFetchModelsPayload(t, fetchModelsRequest{
+		ChannelID:      fixture.Channel.Id,
+		Type:           constant.ChannelTypeOpenAI,
+		BaseURL:        common.GetPointer("https://api.openai.com"),
+		EgressNodeMode: dto.EgressNodeModeDirect,
 	})
 	assert.Equal(t, http.StatusOK, status)
 	assert.Contains(t, message, service.ChannelEgressDraftSaveFirstMessage)
