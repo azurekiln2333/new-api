@@ -531,6 +531,102 @@ func TestChannelCheckinSiteAdapterStopsAtHumanChallengeDuringRenewal(t *testing.
 	assert.Empty(t, site.recorded(), "a failed renewal never writes credentials")
 }
 
+func TestChannelCheckinSiteAdapterStopsAtHumanChallengeWhileTokenStillValid(t *testing.T) {
+	site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
+	adapter := &channelCheckinSiteAdapter{
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) {
+			return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+				switch request.Method + " " + request.URL.Path {
+				case "POST /api/v1/auth/refresh":
+					return channelCheckinResponse(http.StatusUnauthorized, `{"code":401}`), nil
+				case "POST /api/v1/auth/login":
+					return channelCheckinResponse(http.StatusForbidden, `{"code":403,"message":"Turnstile verification required"}`), nil
+				default:
+					return channelCheckinResponse(http.StatusNotFound, `{}`), nil
+				}
+			}))
+		},
+		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:    func(string) error { return nil },
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			// The access token is still inside the renewal window, so the old
+			// token could keep working; a human challenge must still stop here.
+			return channelCheckinSession{AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh-1", ExpiresAt: site.now.Add(30 * time.Second).Unix(),
+				Username: "synthetic@example.invalid", Password: "synthetic-password"}, nil
+		},
+		saveSession: channelCheckinSiteSyntheticSession(t, site).Save,
+		nowFunc:     func() time.Time { return site.now },
+	}
+	target := ChannelCheckinTarget{ChannelID: 4, SiteType: "sub2api", AccountID: 6, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+
+	status, err := adapter.CheckStatus(t.Context(), target)
+	require.ErrorIs(t, err, ErrChannelCheckinRequiresHuman)
+	assert.True(t, status.RequiresHuman)
+	assert.Equal(t, "requires_human", status.Result)
+	assert.Empty(t, site.recorded(), "a human challenge never writes credentials")
+}
+
+func TestChannelCheckinSiteAdapterKeepsValidTokenOnTemporaryRenewalFailure(t *testing.T) {
+	site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
+	adapter := &channelCheckinSiteAdapter{
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) {
+			return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+				if request.Method+" "+request.URL.Path == "POST /api/v1/auth/refresh" {
+					return channelCheckinResponse(http.StatusServiceUnavailable, `{"code":503}`), nil
+				}
+				return channelCheckinResponse(http.StatusNotFound, `{}`), nil
+			}))
+		},
+		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:    func(string) error { return nil },
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-access", RefreshToken: "synthetic-refresh-1", ExpiresAt: site.now.Add(30 * time.Second).Unix(),
+				Username: "synthetic@example.invalid", Password: "synthetic-password"}, nil
+		},
+		saveSession: channelCheckinSiteSyntheticSession(t, site).Save,
+		nowFunc:     func() time.Time { return site.now },
+	}
+	target := ChannelCheckinTarget{ChannelID: 4, SiteType: "sub2api", AccountID: 6, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+
+	_, err := adapter.CheckStatus(t.Context(), target)
+	require.NoError(t, err, "a temporary renewal failure keeps the still-valid token")
+}
+
+func TestChannelCheckinSiteAdapterNewAPIUnauthorizedIsNotHuman(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized, body: `{"success":false,"message":"unauthorized"}`, want: ErrChannelCheckinCredentialExpired},
+		{name: "unavailable", status: http.StatusServiceUnavailable, body: `{"success":false,"message":"unavailable"}`, want: ErrChannelCheckinSiteRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
+			adapter := &channelCheckinSiteAdapter{
+				clientFactory: func(ChannelCheckinTarget) (*http.Client, error) {
+					return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+						return channelCheckinResponse(tc.status, tc.body), nil
+					}))
+				},
+				validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
+				validateURL:    func(string) error { return nil },
+				loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+					return channelCheckinSession{AccessToken: "synthetic-access", UserID: "42", ExpiresAt: site.now.Add(time.Hour).Unix()}, nil
+				},
+				saveSession: channelCheckinSiteSyntheticSession(t, site).Save,
+				nowFunc:     func() time.Time { return site.now },
+			}
+			target := ChannelCheckinTarget{ChannelID: 8, SiteType: "newapi", AccountID: 27, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+
+			status, err := adapter.CheckStatus(t.Context(), target)
+			require.ErrorIs(t, err, tc.want)
+			assert.False(t, status.RequiresHuman, "only an explicit human challenge is requires_human")
+		})
+	}
+}
+
 func TestChannelCheckinSiteAdapterSerializesRenewalPerAccount(t *testing.T) {
 	site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
 	var mu sync.Mutex
@@ -649,4 +745,49 @@ func TestChannelCheckinSessionFromCredentialsUsesGatewayFieldNames(t *testing.T)
 	assert.Equal(t, "synthetic-password", session.Password)
 	assert.Equal(t, "JBSWY3DPEHPK3PXP", session.TOTP)
 	assert.Equal(t, int64(1800003600), session.ExpiresAt)
+}
+
+func TestChannelCheckinSiteAdapterKeepsStoredTokenAfterPersistConflict(t *testing.T) {
+	site := &channelCheckinSiteSynthetic{base: "https://site.example.invalid", now: time.Unix(1_800_000_000, 0)}
+	conflict := 0
+	adapter := &channelCheckinSiteAdapter{
+		clientFactory: func(ChannelCheckinTarget) (*http.Client, error) {
+			return clientWithTransport(channelCheckinRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+				switch request.Method + " " + request.URL.Path {
+				case "POST /api/v1/auth/refresh":
+					return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"access_token":"synthetic-access-2","refresh_token":"synthetic-refresh-2","expires_in":3600}}`), nil
+				case "GET /api/checkin/status":
+					assert.Equal(t, "Bearer synthetic-access-stored", request.Header.Get("Authorization"), "the stored token wins after a conflict")
+					return channelCheckinResponse(http.StatusOK, `{"code":0,"data":{"enabled":true,"checked_in":false,"can_checkin":true}}`), nil
+				default:
+					return channelCheckinResponse(http.StatusNotFound, `{}`), nil
+				}
+			}))
+		},
+		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
+		validateURL:    func(string) error { return nil },
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-expired", RefreshToken: "synthetic-refresh-1", ExpiresAt: site.now.Add(-time.Minute).Unix()}, nil
+		},
+		saveSession: func(_ context.Context, _ ChannelCheckinTarget, _ channelCheckinSession) error {
+			conflict++
+			// Another node rotated the account first; the store already holds
+			// the pair that won, and the compare-and-swap reports it.
+			return model.ErrAccountConflict
+		},
+		nowFunc: func() time.Time { return site.now },
+	}
+	// The store re-read after the conflict returns the pair the other node
+	// wrote, which is the one every later request must carry.
+	adapter.loadSession = func(_ context.Context, _ ChannelCheckinTarget) (channelCheckinSession, error) {
+		if conflict == 0 {
+			return channelCheckinSession{AccessToken: "synthetic-expired", RefreshToken: "synthetic-refresh-1", ExpiresAt: site.now.Add(-time.Minute).Unix()}, nil
+		}
+		return channelCheckinSession{AccessToken: "synthetic-access-stored", RefreshToken: "synthetic-refresh-stored", ExpiresAt: site.now.Add(time.Hour).Unix()}, nil
+	}
+	target := ChannelCheckinTarget{ChannelID: 4, SiteType: "sub2api", AccountID: 6, BindingID: "synthetic-binding", SiteURL: "https://site.example.invalid"}
+
+	_, err := adapter.CheckStatus(t.Context(), target)
+	require.NoError(t, err)
+	assert.Equal(t, 1, conflict, "the writer attempted the store once, then used the stored pair")
 }
