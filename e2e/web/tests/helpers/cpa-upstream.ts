@@ -167,8 +167,9 @@ export async function startFakeCpaUpstream(
     },
     apiCalls,
     close: () =>
-      new Promise<void>((done, reject) =>
+      new Promise<void>((done, reject) => {
         server.close((error) => (error ? reject(error) : done()))
-      ),
+        server.closeAllConnections()
+      }),
   }
 }

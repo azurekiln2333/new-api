@@ -141,8 +141,8 @@ for (const width of [1440, 390]) {
           // The identity sits on the card's first row, ahead of the action row.
           const titleBox = (await row.getByText(name, { exact: true }).boundingBox())!
           expect(titleBox.y + titleBox.height).toBeLessThanOrEqual(boxes[0].y)
-          // Status and usage are visible in the card.
-          await expect(row.getByRole('progressbar').first()).toBeVisible()
+          // A new account has no usage yet, and the card says so.
+          await expect(row.getByText('Usage has not been fetched', { exact: true })).toBeVisible()
           expect(await row.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
         }
         await editButton.click()
@@ -169,7 +169,7 @@ for (const width of [1440, 390]) {
         await expect(details.getByText('synthetic-e2e-account-access')).toHaveCount(0)
         await expect(details.getByText('Schedulable', { exact: true }).locator('..')).toContainText('Disabled')
         await expect(details.getByText('Metadata', { exact: true }).locator('..')).toContainText('9007199254740993')
-        await expect(details.getByText('ID', { exact: true })).toContainText(`ID: ${created!.id}`)
+        await expect(details.getByText(`ID: ${created!.id}`, { exact: true })).toBeVisible()
         await page.keyboard.press('Escape')
         await expect(details).toHaveCount(0)
         await row.getByRole('button', { name: `Refresh usage for ${name}`, exact: true }).click()
@@ -518,7 +518,7 @@ for (const width of [1440, 390]) {
           expect(cardBox.x).toBeGreaterThanOrEqual(0)
           expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width)
           expect(await pinnedRow.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
-          const bar = pinnedRow.locator('[role=progressbar]').first()
+          const bar = pinnedRow.getByText('Usage has not been fetched', { exact: true })
           await expect(bar).toBeVisible()
           const barBox = (await bar.boundingBox())!
           expect(barBox.width).toBeGreaterThan(0)

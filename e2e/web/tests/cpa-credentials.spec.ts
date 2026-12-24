@@ -482,7 +482,7 @@ test('mixed account pages fill the last local page before continuing with CPA ro
   await page.goto('/accounts?pageSize=20')
   const next = page.getByRole('button', { name: 'Go to next page', exact: true })
   const rows = page.getByRole('row', { name: /^(Details #\d+: Local|CPA) row / })
-  await expect(page.getByRole('group', { name: 'Account statistics', exact: true }).getByText('41', { exact: true })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Account statistics', exact: true }).getByRole('button', { name: 'All 41', exact: true })).toBeVisible()
   await expect(page.getByText('Statistics cover all matching credentials', { exact: true })).toBeVisible()
   await expect(rows).toHaveCount(20)
   await expect(rows.last()).toHaveAccessibleName('Details #20: Local row 20')
