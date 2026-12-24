@@ -28,6 +28,23 @@ export function openSiteAccountCreate(detail: SiteAccountCreateDetail): void {
   )
 }
 
+/** Window event that opens the accounts page's edit form for one account. */
+export const SITE_ACCOUNT_EDIT_EVENT = 'checkin-site-account:edit'
+
+export type SiteAccountEditDetail = {
+  platform: SiteAccountPlatform
+  siteUrl?: string
+  accountId?: number
+}
+export function openSiteAccountEdit(detail: SiteAccountEditDetail): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(
+    new CustomEvent<SiteAccountEditDetail>(SITE_ACCOUNT_EDIT_EVENT, {
+      detail,
+    })
+  )
+}
+
 export function openCheckinImport(): void {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new Event(CHECKIN_IMPORT_EVENT))
@@ -213,4 +230,33 @@ export function siteAccountPayload(values: SiteAccountForm) {
     status: values.status,
     credentials,
   }
+}
+
+/** Defaults of a check-in schedule the user has not customized yet. */
+export const CHECKIN_SCHEDULE_DEFAULTS = {
+  dailyTime: '08:00',
+  timeZone: 'UTC',
+  jitterMinutes: 0,
+  paused: false,
+}
+
+/** IANA zone names the browser accepts, with a runtime fallback to UTC. */
+export function checkinTimeZones(current?: string): string[] {
+  const zones: string[] = ['UTC']
+  const supported =
+    typeof Intl.supportedValuesOf === 'function'
+      ? Intl.supportedValuesOf('timeZone')
+      : []
+  for (const zone of supported) {
+    if (!zones.includes(zone)) zones.push(zone)
+  }
+  for (const fallback of [
+    current,
+    typeof Intl.DateTimeFormat().resolvedOptions === 'function'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone
+      : undefined,
+  ]) {
+    if (fallback && !zones.includes(fallback)) zones.push(fallback)
+  }
+  return zones
 }

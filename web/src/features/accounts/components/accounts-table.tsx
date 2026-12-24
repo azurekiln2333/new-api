@@ -67,6 +67,15 @@ import type { CpaCredential, CpaSource } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
 import { identityKey, metadataIdentity } from '../lib/account-metadata'
+import {
+  CHECKIN_IMPORT_EVENT,
+  SITE_ACCOUNT_CREATE_EVENT,
+  SITE_ACCOUNT_EDIT_EVENT,
+  openSiteAccountCreate,
+  type SiteAccountCreateDetail,
+  type SiteAccountEditDetail,
+  type SiteAccountPlatform,
+} from '../lib/site-account'
 import type {
   Account,
   AccountCredentialIdentity,
@@ -90,12 +99,6 @@ import { AccountsMetadataDialog } from './accounts-metadata-dialog'
 import { AccountsMutateDrawer } from './accounts-mutate-drawer'
 import { cpaErrorMessageKey } from './cpa-source-utils'
 import { CpaSourcesDialog } from './cpa-sources-dialog'
-import {
-  CHECKIN_IMPORT_EVENT,
-  SITE_ACCOUNT_CREATE_EVENT,
-  type SiteAccountCreateDetail,
-  type SiteAccountPlatform,
-} from '../lib/site-account'
 
 const route = getRouteApi('/_authenticated/accounts/')
 const emptyCpaSources: CpaSource[] = []
@@ -142,6 +145,12 @@ function AccountsTableContent() {
     platform: SiteAccountPlatform
     siteUrl?: string
   } | null>(null)
+  const [siteEdit, setSiteEdit] = useState<{
+    platform: SiteAccountPlatform
+    siteUrl?: string
+    accountId?: number
+    account?: Account
+  } | null>(null)
   const [cnbDetails, setCnbDetails] = useState<Account | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [cpaDialog, setCpaDialog] = useState<{
@@ -177,6 +186,7 @@ function AccountsTableContent() {
   // `role=group` contract used by the mobile flows.
   const isMobileViewport = useMediaQuery('(max-width: 640px)')
   const refreshRequest = useRef<ReturnType<typeof scope.begin> | null>(null)
+  const siteEditAlive = useRef(true)
 
   // The channel check-in panel asks for a site account or an import without
   // leaving its own page; these page-level hooks carry the request over.
@@ -195,6 +205,40 @@ function AccountsTableContent() {
     return () => {
       window.removeEventListener(SITE_ACCOUNT_CREATE_EVENT, handleSiteCreate)
       window.removeEventListener(CHECKIN_IMPORT_EVENT, handleImport)
+    }
+  }, [])
+
+  // The check-in panel's "edit site account" link names one account and the
+  // address it was bound to (or the site address when the id is unknown).
+  useEffect(() => {
+    const handleSiteEdit = async (event: Event) => {
+      const detail = (event as CustomEvent<SiteAccountEditDetail>).detail
+      if (!detail?.platform) return
+      const siteUrl = detail.siteUrl?.trim() || undefined
+      const accountId = detail.accountId
+      if (!accountId || accountId <= 0) {
+        openSiteAccountCreate({
+          platform: detail.platform,
+          siteUrl: detail.siteUrl,
+        })
+        return
+      }
+      setSiteEdit({ platform: detail.platform, siteUrl, accountId })
+      try {
+        const account = await getAccount(accountId)
+        if (!siteEditAlive.current) return
+        setSiteEdit({ platform: detail.platform, siteUrl, accountId, account })
+      } catch (error) {
+        if (!siteEditAlive.current) return
+        handleServerError(error)
+        setSiteEdit(null)
+      }
+    }
+    siteEditAlive.current = true
+    window.addEventListener(SITE_ACCOUNT_EDIT_EVENT, handleSiteEdit)
+    return () => {
+      siteEditAlive.current = false
+      window.removeEventListener(SITE_ACCOUNT_EDIT_EVENT, handleSiteEdit)
     }
   }, [])
 
@@ -1350,6 +1394,15 @@ function AccountsTableContent() {
           initialPlatform={siteCreate.platform}
           initialSiteUrl={siteCreate.siteUrl}
           onClose={() => setSiteCreate(null)}
+        />
+      )}
+      {siteEdit && (
+        <AccountsMutateDrawer
+          key={`site-edit-${siteEdit.accountId ?? siteEdit.siteUrl ?? ''}-${siteEdit.account?.id ?? ''}`}
+          initialPlatform={siteEdit.platform}
+          initialSiteUrl={siteEdit.siteUrl}
+          account={siteEdit.account}
+          onClose={() => setSiteEdit(null)}
         />
       )}
       {details.detail && (
