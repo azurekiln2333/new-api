@@ -20,7 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { flexRender, type Table as TanstackTable } from '@tanstack/react-table'
 import { Database } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -39,6 +39,13 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { hasPermission } from '@/lib/admin-permissions'
@@ -90,7 +97,7 @@ function isForeignApiKeyRow(apiKey: ApiKey, userId: number | undefined) {
 const OWNER_FILTER_OPTIONS = [
   { label: 'My keys', value: 'own' },
   { label: 'All users', value: 'all' },
-]
+] as const
 
 function ApiKeysMobileSkeleton() {
   return (
@@ -370,38 +377,49 @@ export function ApiKeysTable() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showAllUsers])
 
-  const tableWithOwnerFilter = useMemo(() => {
-    if (!canViewAllKeys) return table
-    if (table.getColumn('_owner')) return table
-    const ownerColumn = {
-      id: '_owner',
-      getFilterValue: () => (showAllUsers ? ['all'] : undefined),
-      setFilterValue: (value: unknown) => {
-        const values = Array.isArray(value) ? value : []
-        const nextAll = values.includes('all')
-        if (nextAll === showAllUsers) return
-        table.resetRowSelection()
-        navigate({
-          search: (prev) => ({
-            ...(prev as Record<string, unknown>),
-            page: undefined,
-            owner: nextAll ? 'all' : undefined,
-          }),
-        })
-      },
-      getFacetedUniqueValues: () => new Map<string, number>(),
-    }
-    return new Proxy(table, {
-      get: (target, property) => {
-        if (property === 'getColumn') {
-          return (columnId: string) =>
-            columnId === '_owner' ? ownerColumn : target.getColumn(columnId)
-        }
-        const value = Reflect.get(target, property)
-        return typeof value === 'function' ? value.bind(target) : value
-      },
+  const setOwnerScope = (nextAll: boolean) => {
+    table.resetRowSelection()
+    navigate({
+      search: (prev) => ({
+        ...(prev as Record<string, unknown>),
+        page: undefined,
+        owner: nextAll ? 'all' : undefined,
+      }),
     })
-  }, [table, canViewAllKeys, showAllUsers, navigate])
+  }
+
+  const ownerScopeSelect = canViewAllKeys ? (
+    <Select
+      value={showAllUsers ? 'all' : 'own'}
+      onValueChange={(value) => {
+        const nextAll = value === 'all'
+        if (nextAll === showAllUsers) return
+        setOwnerScope(nextAll)
+      }}
+    >
+      <SelectTrigger
+        size='sm'
+        aria-label={t('Owner')}
+        className='w-full sm:w-40'
+      >
+        <SelectValue>
+          {(value: string) =>
+            t(
+              OWNER_FILTER_OPTIONS.find((option) => option.value === value)
+                ?.label ?? 'My keys'
+            )
+          }
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {OWNER_FILTER_OPTIONS.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {t(option.label)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  ) : undefined
 
   useEffect(() => {
     // Selecting-all must never include another user's rows.
@@ -440,7 +458,7 @@ export function ApiKeysTable() {
 
   return (
     <DataTablePage
-      table={tableWithOwnerFilter}
+      table={table}
       columns={columns}
       isLoading={isLoading}
       isFetching={isFetching}
@@ -454,13 +472,16 @@ export function ApiKeysTable() {
         searchPlaceholder: t('Filter by name...'),
         searchDebounceMs: 500,
         additionalSearch: (
-          <Input
-            placeholder={t('Filter by API key...')}
-            aria-label={t('Filter by API key...')}
-            value={tokenFilterInput}
-            onChange={(e) => setTokenFilterInput(e.target.value)}
-            className='w-full sm:w-50 lg:w-60'
-          />
+          <>
+            <Input
+              placeholder={t('Filter by API key...')}
+              aria-label={t('Filter by API key...')}
+              value={tokenFilterInput}
+              onChange={(e) => setTokenFilterInput(e.target.value)}
+              className='w-full sm:w-50 lg:w-60'
+            />
+            {ownerScopeSelect}
+          </>
         ),
         filters: [
           {
@@ -469,17 +490,11 @@ export function ApiKeysTable() {
             options: API_KEY_STATUS_OPTIONS,
             singleSelect: true,
           },
-          ...(canViewAllKeys
-            ? [
-                {
-                  columnId: '_owner',
-                  title: t('Owner'),
-                  options: OWNER_FILTER_OPTIONS,
-                  singleSelect: true,
-                },
-              ]
-            : []),
         ],
+        hasAdditionalFilters: canViewAllKeys && showAllUsers,
+        onReset: () => {
+          if (showAllUsers) setOwnerScope(false)
+        },
       }}
       mobile={
         <ApiKeysMobileList table={table} isLoading={isLoading} now={now} />
