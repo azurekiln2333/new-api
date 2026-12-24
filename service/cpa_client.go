@@ -1000,6 +1000,10 @@ type cpaDispatchPolicy struct {
 	beforeSend func() error
 	maxBytes   int64
 	requireOK  bool
+	// notFound is the item error a 404 stands for on an endpoint that already
+	// accepted this management key. The answer is definite, so the source stays
+	// usable. Without it a 404 leaves the request outcome unknown.
+	notFound error
 }
 
 // executeHTTP sends one admitted management request through the isolated,
@@ -1010,6 +1014,7 @@ func (client *CPAClient) executeHTTP(callContext context.Context, baseURL, manag
 	if len(policies) > 0 {
 		policy.beforeSend = policies[0].beforeSend
 		policy.requireOK = policies[0].requireOK
+		policy.notFound = policies[0].notFound
 		if policies[0].maxBytes > 0 && policies[0].maxBytes < policy.maxBytes {
 			policy.maxBytes = policies[0].maxBytes
 		}
@@ -1091,6 +1096,9 @@ func (client *CPAClient) executeHTTP(callContext context.Context, baseURL, manag
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
 		return outcome, ErrCPARateLimited
+	}
+	if response.StatusCode == http.StatusNotFound && policy.notFound != nil {
+		return model.CPARequestAuthenticated, policy.notFound
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 || (endpoint == "/api-call" || policy.requireOK) && response.StatusCode != http.StatusOK {
 		return outcome, ErrCPAResponse

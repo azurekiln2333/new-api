@@ -81,6 +81,11 @@ func newCPAUsageFixture(t *testing.T, files string, responses map[string]cpaSnap
 				_, _ = writer.Write([]byte(`{"error":"invalid request body"}`))
 				return
 			}
+			if input.AuthIndex == "gone-row" {
+				writer.WriteHeader(http.StatusNotFound)
+				_, _ = writer.Write([]byte(`{"error":"credential not found"}`))
+				return
+			}
 			writer.WriteHeader(http.StatusOK)
 			_, _ = writer.Write([]byte(`{"status":"ok"}`))
 		default:
@@ -378,6 +383,7 @@ func TestCPABatchUpdateAccountsAndCpaToggle(t *testing.T) {
 func TestCPACredentialStatusToggle(t *testing.T) {
 	files := `{"files":[
 		{"auth_index":"kimi-row","name":"kimi.json","provider":"kimi","status":"active"},
+		{"auth_index":"gone-row","name":"gone.json","provider":"kimi","status":"active"},
 		{"auth_index":"disabled-row","name":"disabled.json","provider":"kimi","status":"disabled","disabled":true}
 	]}`
 	fixture, _ := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{})
@@ -420,9 +426,21 @@ func TestCPACredentialStatusToggle(t *testing.T) {
 	})
 	assert.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, response.Code, response.Body.String())
 
+	// CPA answering 404 for one credential is that credential's failure. It must
+	// not stop the source, or every other credential disappears with it.
+	response = fixture.request(t, http.MethodPatch, "/api/cpa/sources/"+fmt.Sprint(sourceID)+"/credentials/status", fixture.browser, "", map[string]any{
+		"items": []map[string]any{{"auth_index": "gone-row", "disabled": true}, {"auth_index": "kimi-row", "disabled": true}},
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &toggled))
+	require.Len(t, toggled.Data.Items, 2)
+	assert.False(t, toggled.Data.Items[0].Success)
+	assert.Equal(t, "Content not found.", toggled.Data.Items[0].Message)
+	assert.True(t, toggled.Data.Items[1].Success, "the source must stay usable after one missing credential")
+
 	var audits []model.AuditEventOutbox
-	require.NoError(t, fixture.database.Where("action = ?", "cpa.credentials.status").Find(&audits).Error)
-	require.Len(t, audits, 1)
+	require.NoError(t, fixture.database.Where("action = ?", "cpa.credentials.status").Order("id").Find(&audits).Error)
+	require.Len(t, audits, 2)
 	var params struct {
 		SourceID int `json:"source_id"`
 		Items    []struct {

@@ -56,5 +56,5 @@ func (client *CPAClient) PatchCPACredentialStatus(ctx context.Context, sourceID 
 			return true, ErrCPAResponse
 		}
 		return true, nil
-	})
+	}, cpaDispatchPolicy{notFound: ErrCPACredentialNotFound})
 }
