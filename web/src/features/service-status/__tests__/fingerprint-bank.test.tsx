@@ -199,6 +199,34 @@ it('does not toast a succeeded task that finished before this page mounted', asy
     screen.queryByText('Fingerprint reference bank updated')
   ).not.toBeInTheDocument()
 })
+it('shows the timeout text itself when the check times out', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    getFingerprintBankStatus.mockResolvedValue(builtinStatus)
+    checkFingerprintBankUpdate.mockImplementation(
+      () => new Promise<FingerprintBankCheck>(() => undefined)
+    )
+    renderPanel()
+    const updateButton = await screen.findByRole('button', {
+      name: 'Update fingerprint bank',
+    })
+    await waitFor(() => expect(updateButton).toBeEnabled())
+    await userEvent.click(updateButton)
+    act(() => {
+      vi.advanceTimersByTime(15_000)
+    })
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Checking for updates timed out after 15 seconds'
+      )
+    )
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+
 function renderSnapshotSection() {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
