@@ -45,9 +45,9 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { handleServerError } from '@/lib/handle-server-error'
 
-import type { SiteAccountPlatform } from '../lib/site-account'
 import { saveAccount } from '../api'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
+import { useSiteAccountForm } from '../hooks/use-site-account-form'
 import {
   accountFormDefaults,
   accountFormMissingRequiredCredential,
@@ -55,12 +55,15 @@ import {
   accountFormSchema,
   type AccountForm,
 } from '../lib/account-form'
+import {
+  isSiteAccountPlatform,
+  type SiteAccountPlatform,
+} from '../lib/site-account'
 import type { Account } from '../types'
 import { CREATABLE_PLATFORMS } from './account-platform'
 import {
   SiteAccountFormFields,
   SiteAccountFormFooter,
-  useSiteAccountForm,
 } from './site-account-form'
 
 // Random tokens are drawn from the platform Web Crypto source so a generated
@@ -87,8 +90,11 @@ export function AccountsMutateDrawer(props: {
   const scope = useAccountRequestScope()
   const [step, setStep] = useState(props.account ? 2 : 0)
   const [advanced, setAdvanced] = useState(false)
+  const seedSiteAccount = props.account?.platform
   const [siteAccount, setSiteAccount] = useState<SiteAccountPlatform | null>(
-    props.account ? null : (props.initialPlatform ?? null)
+    isSiteAccountPlatform(seedSiteAccount)
+      ? seedSiteAccount
+      : (props.initialPlatform ?? null)
   )
   const siteProps = {
     platform: props.initialPlatform ?? 'sub2api',
@@ -133,7 +139,11 @@ export function AccountsMutateDrawer(props: {
     priority: t('Priority'),
     rate_multiplier: t('Rate multiplier'),
   }
-  const shownSteps = [t('Platform'), t('Connection method'), t('Account details')]
+  const shownSteps = [
+    t('Platform'),
+    t('Connection method'),
+    t('Account details'),
+  ]
   const sitePlatformOptions = [
     { value: 'sub2api', label: t('Sub2API site') },
     { value: 'newapi', label: t('New API site') },
@@ -231,8 +241,11 @@ export function AccountsMutateDrawer(props: {
     form.setValue('clear_credentials', [])
     form.clearErrors('credentials')
   }
-  const siteEditing = Boolean(props.account && siteAccount)
+  const siteEditing = siteAccount !== null
   const siteActive = siteAccount !== null
+  // The site account form carries its own three steps; the drawer header
+  // follows it while the site form is the one on screen.
+  const shownStep = siteActive ? siteForm.step : step
   async function nextStep(): Promise<void> {
     if (step === 0) {
       if (await form.trigger('platform')) setStep(1)
@@ -281,9 +294,9 @@ export function AccountsMutateDrawer(props: {
               {shownSteps.map((label, index) => (
                 <li
                   key={label}
-                  aria-current={step === index ? 'step' : undefined}
+                  aria-current={shownStep === index ? 'step' : undefined}
                   className={
-                    step === index
+                    shownStep === index
                       ? 'text-primary font-semibold'
                       : 'text-muted-foreground'
                   }
@@ -305,285 +318,141 @@ export function AccountsMutateDrawer(props: {
           </div>
         ) : (
           <Form {...form}>
-          <form
-            id='account-form'
-            className={sideDrawerFormClassName()}
-            onSubmit={(event) => {
-              if (!props.account && step < 2) {
-                event.preventDefault()
-                void nextStep()
-                return
-              }
-              void form.handleSubmit(
-                () => mutation.mutate(),
-                (errors) => {
-                  if (
-                    errors.extra_json ||
-                    errors.concurrency ||
-                    errors.priority ||
-                    errors.rate_multiplier
-                  ) {
-                    setAdvanced(true)
-                  }
+            <form
+              id='account-form'
+              className={sideDrawerFormClassName()}
+              onSubmit={(event) => {
+                if (!props.account && step < 2) {
+                  event.preventDefault()
+                  void nextStep()
+                  return
                 }
-              )(event)
-            }}
-          >
-            <fieldset disabled={mutation.isPending} className='contents'>
-              {(props.account || step === 0) && (
-                <SideDrawerSection>
-                  <FormField
-                    control={form.control}
-                    name='platform'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Platform')}</FormLabel>
-                        <FormControl>
-                          <Combobox
-                            aria-label={t('Platform')}
-                            options={[
-                              ...CREATABLE_PLATFORMS.map((item) => ({
-                                value: item.value,
-                                label: item.label,
-                              })),
-                              ...sitePlatformOptions,
-                              ...(props.account &&
-                              !['anthropic', 'openai', 'cnb'].includes(
-                                props.account.platform
-                              )
-                                ? [
-                                    {
-                                      value: props.account.platform,
-                                      label: props.account.platform,
-                                    },
-                                  ]
-                                : []),
-                            ]}
-                            value={field.value}
-                            onValueChange={(value) => {
-                              if (value && value !== field.value) {
-                                field.onChange(value)
-                                const site =
-                                  value === 'sub2api' || value === 'newapi'
-                                setSiteAccount(site ? value : null)
-                                let nextType = 'oauth'
-                                if (site) nextType = 'password'
-                                else if (value === 'cnb') nextType = 'apikey'
-                                changeConnection(nextType)
-                              }
-                            }}
-                            disabled={!!props.account}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </SideDrawerSection>
-              )}
-              {(props.account || step === 1) && (
-                <SideDrawerSection>
-                  <FormField
-                    control={form.control}
-                    name='type'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Connection method')}</FormLabel>
-                        <FormControl>
-                          <Combobox
-                            aria-label={t('Connection method')}
-                            options={methods}
-                            value={field.value}
-                            onValueChange={(value: string | null) => {
-                              if (value && value !== field.value) {
-                                changeConnection(value)
-                              }
-                            }}
-                            disabled={!!props.account || cnb}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                        {cnb && (
-                          <p className='text-muted-foreground text-xs'>
-                            {t(
-                              'CNB organizations always connect with an API Key'
-                            )}
-                          </p>
-                        )}
-                      </FormItem>
-                    )}
-                  />
-                  {cnb ? (
-                    <CNBOrganizationFields
-                      form={form}
-                      t={t}
-                      editing={!!props.account}
-                      masked={props.account?.credentials_masked ?? {}}
-                      upstreamOptions={cnbUpstreamOptions}
-                    />
-                  ) : (
-                    <>
-                      {fields.map((name) => (
-                        <div key={name} className='space-y-2'>
-                          <FormField
-                            control={form.control}
-                            name={`credentials.${name}`}
-                            render={({ field }) => (
-                              <FormItem>
-                                <FormLabel>{labels[name]}</FormLabel>
-                                <FormControl>
-                                  <Input
-                                    {...field}
-                                    type='password'
-                                    autoComplete='new-password'
-                                    placeholder={
-                                      props.account?.credentials_masked[name]
-                                        ? t('Configured')
-                                        : ''
-                                    }
-                                  />
-                                </FormControl>
-                                <FormMessage />
-                              </FormItem>
-                            )}
-                          />
-                          {props.account?.credentials_masked[name] && (
-                            <label className='flex items-center gap-2 text-xs'>
-                              <Checkbox
-                                checked={form
-                                  .watch('clear_credentials')
-                                  .includes(name)}
-                                onCheckedChange={(checked) =>
-                                  form.setValue(
-                                    'clear_credentials',
-                                    checked
-                                      ? [
-                                          ...form.getValues(
-                                            'clear_credentials'
-                                          ),
-                                          name,
-                                        ]
-                                      : form
-                                          .getValues('clear_credentials')
-                                          .filter((key) => key !== name)
-                                  )
-                                }
-                              />
-                              {t('Clear saved {{field}}', {
-                                field: labels[name],
-                              })}
-                            </label>
-                          )}
-                        </div>
-                      ))}
-                    </>
-                  )}
-                </SideDrawerSection>
-              )}
-              {(props.account || step === 2) && (
-                <>
+                void form.handleSubmit(
+                  () => mutation.mutate(),
+                  (errors) => {
+                    if (
+                      errors.extra_json ||
+                      errors.concurrency ||
+                      errors.priority ||
+                      errors.rate_multiplier
+                    ) {
+                      setAdvanced(true)
+                    }
+                  }
+                )(event)
+              }}
+            >
+              <fieldset disabled={mutation.isPending} className='contents'>
+                {(props.account || step === 0) && (
                   <SideDrawerSection>
                     <FormField
                       control={form.control}
-                      name='name'
+                      name='platform'
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel>{t('Name')}</FormLabel>
+                          <FormLabel>{t('Platform')}</FormLabel>
                           <FormControl>
-                            <Input {...field} maxLength={100} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormItem>
-                      <Label htmlFor='account-proxy'>{t('Proxy')}</Label>
-                      <Combobox
-                        id='account-proxy'
-                        aria-label={t('Proxy')}
-                        disabled
-                        value={
-                          props.account?.proxy_id
-                            ? String(props.account.proxy_id)
-                            : 'none'
-                        }
-                        options={[
-                          { value: 'none', label: t('None') },
-                          ...(props.account?.proxy_id
-                            ? [
-                                {
-                                  value: String(props.account.proxy_id),
-                                  label: `#${props.account.proxy_id}`,
-                                },
-                              ]
-                            : []),
-                        ]}
-                      />
-                      <p className='text-muted-foreground text-xs'>
-                        {props.account?.proxy_pending
-                          ? t('Proxy import is pending')
-                          : t('Proxy selection is not available')}
-                      </p>
-                    </FormItem>
-                    <FormField
-                      control={form.control}
-                      name='notes'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Notes')}</FormLabel>
-                          <FormControl>
-                            <Textarea {...field} rows={3} />
+                            <Combobox
+                              aria-label={t('Platform')}
+                              options={[
+                                ...CREATABLE_PLATFORMS.map((item) => ({
+                                  value: item.value,
+                                  label: item.label,
+                                })),
+                                ...sitePlatformOptions,
+                                ...(props.account &&
+                                !['anthropic', 'openai', 'cnb'].includes(
+                                  props.account.platform
+                                )
+                                  ? [
+                                      {
+                                        value: props.account.platform,
+                                        label: props.account.platform,
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                              value={field.value}
+                              onValueChange={(value) => {
+                                if (value && value !== field.value) {
+                                  field.onChange(value)
+                                  const site =
+                                    value === 'sub2api' || value === 'newapi'
+                                  setSiteAccount(site ? value : null)
+                                  let nextType = 'oauth'
+                                  if (site) nextType = 'password'
+                                  else if (value === 'cnb') nextType = 'apikey'
+                                  changeConnection(nextType)
+                                }
+                              }}
+                              disabled={!!props.account}
+                            />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
                       )}
                     />
                   </SideDrawerSection>
-                  <Collapsible open={advanced} onOpenChange={setAdvanced}>
-                    <CollapsibleTrigger
-                      render={
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          className='w-full justify-between px-0'
-                        />
-                      }
-                    >
-                      {t('Advanced settings')}
-                      <ChevronDown
-                        aria-hidden='true'
-                        className={advanced ? 'size-4 rotate-180' : 'size-4'}
+                )}
+                {(props.account || step === 1) && (
+                  <SideDrawerSection>
+                    <FormField
+                      control={form.control}
+                      name='type'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t('Connection method')}</FormLabel>
+                          <FormControl>
+                            <Combobox
+                              aria-label={t('Connection method')}
+                              options={methods}
+                              value={field.value}
+                              onValueChange={(value: string | null) => {
+                                if (value && value !== field.value) {
+                                  changeConnection(value)
+                                }
+                              }}
+                              disabled={!!props.account || cnb}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                          {cnb && (
+                            <p className='text-muted-foreground text-xs'>
+                              {t(
+                                'CNB organizations always connect with an API Key'
+                              )}
+                            </p>
+                          )}
+                        </FormItem>
+                      )}
+                    />
+                    {cnb ? (
+                      <CNBOrganizationFields
+                        form={form}
+                        t={t}
+                        editing={!!props.account}
+                        masked={props.account?.credentials_masked ?? {}}
+                        upstreamOptions={cnbUpstreamOptions}
                       />
-                    </CollapsibleTrigger>
-                    <CollapsibleContent>
-                      <SideDrawerSection className='pt-3'>
-                        <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
-                          {(
-                            [
-                              'concurrency',
-                              'priority',
-                              'rate_multiplier',
-                            ] as const
-                          ).map((name) => (
+                    ) : (
+                      <>
+                        {fields.map((name) => (
+                          <div key={name} className='space-y-2'>
                             <FormField
-                              key={name}
                               control={form.control}
-                              name={name}
+                              name={`credentials.${name}`}
                               render={({ field }) => (
                                 <FormItem>
-                                  <FormLabel>{numericLabels[name]}</FormLabel>
+                                  <FormLabel>{labels[name]}</FormLabel>
                                   <FormControl>
                                     <Input
                                       {...field}
-                                      type='number'
-                                      min={0}
-                                      step={
-                                        name === 'rate_multiplier' ? 'any' : 1
-                                      }
-                                      onChange={(event) =>
-                                        field.onChange(
-                                          event.target.valueAsNumber
-                                        )
+                                      type='password'
+                                      autoComplete='new-password'
+                                      placeholder={
+                                        props.account?.credentials_masked[name]
+                                          ? t('Configured')
+                                          : ''
                                       }
                                     />
                                   </FormControl>
@@ -591,128 +460,275 @@ export function AccountsMutateDrawer(props: {
                                 </FormItem>
                               )}
                             />
-                          ))}
-                        </div>
-                        <FormField
-                          control={form.control}
-                          name='status'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Status')}</FormLabel>
-                              <FormControl>
-                                <Combobox
-                                  aria-label={t('Status')}
-                                  options={[
-                                    { value: 'active', label: t('Active') },
-                                    { value: 'disabled', label: t('Disabled') },
-                                    { value: 'error', label: t('Error') },
-                                  ]}
-                                  value={field.value}
-                                  onValueChange={(value) => {
-                                    if (value) field.onChange(value)
-                                  }}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={form.control}
-                          name='expires_at'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Expiration Time')}</FormLabel>
-                              <div
-                                role='group'
-                                aria-label={t('Expiration Time')}
-                              >
-                                <DateTimePicker
-                                  value={
-                                    field.value
-                                      ? new Date(field.value * 1000)
-                                      : undefined
-                                  }
-                                  onChange={(date) =>
-                                    field.onChange(
-                                      date
-                                        ? Math.floor(date.getTime() / 1000)
-                                        : 0
+                            {props.account?.credentials_masked[name] && (
+                              <label className='flex items-center gap-2 text-xs'>
+                                <Checkbox
+                                  checked={form
+                                    .watch('clear_credentials')
+                                    .includes(name)}
+                                  onCheckedChange={(checked) =>
+                                    form.setValue(
+                                      'clear_credentials',
+                                      checked
+                                        ? [
+                                            ...form.getValues(
+                                              'clear_credentials'
+                                            ),
+                                            name,
+                                          ]
+                                        : form
+                                            .getValues('clear_credentials')
+                                            .filter((key) => key !== name)
                                     )
                                   }
-                                  placeholder={t('Never expires')}
                                 />
-                              </div>
-                              <FormMessage />
-                            </FormItem>
-                          )}
+                                {t('Clear saved {{field}}', {
+                                  field: labels[name],
+                                })}
+                              </label>
+                            )}
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </SideDrawerSection>
+                )}
+                {(props.account || step === 2) && (
+                  <>
+                    <SideDrawerSection>
+                      <FormField
+                        control={form.control}
+                        name='name'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Name')}</FormLabel>
+                            <FormControl>
+                              <Input {...field} maxLength={100} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormItem>
+                        <Label htmlFor='account-proxy'>{t('Proxy')}</Label>
+                        <Combobox
+                          id='account-proxy'
+                          aria-label={t('Proxy')}
+                          disabled
+                          value={
+                            props.account?.proxy_id
+                              ? String(props.account.proxy_id)
+                              : 'none'
+                          }
+                          options={[
+                            { value: 'none', label: t('None') },
+                            ...(props.account?.proxy_id
+                              ? [
+                                  {
+                                    value: String(props.account.proxy_id),
+                                    label: `#${props.account.proxy_id}`,
+                                  },
+                                ]
+                              : []),
+                          ]}
                         />
-                        <FormField
-                          control={form.control}
-                          name='schedulable'
-                          render={({ field }) => (
-                            <FormItem className='flex items-center justify-between gap-3'>
-                              <FormLabel>{t('Schedulable')}</FormLabel>
-                              <FormControl>
-                                <Switch
-                                  checked={field.value}
-                                  onCheckedChange={field.onChange}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
+                        <p className='text-muted-foreground text-xs'>
+                          {props.account?.proxy_pending
+                            ? t('Proxy import is pending')
+                            : t('Proxy selection is not available')}
+                        </p>
+                      </FormItem>
+                      <FormField
+                        control={form.control}
+                        name='notes'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Notes')}</FormLabel>
+                            <FormControl>
+                              <Textarea {...field} rows={3} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </SideDrawerSection>
+                    <Collapsible open={advanced} onOpenChange={setAdvanced}>
+                      <CollapsibleTrigger
+                        render={
+                          <Button
+                            type='button'
+                            variant='ghost'
+                            className='w-full justify-between px-0'
+                          />
+                        }
+                      >
+                        {t('Advanced settings')}
+                        <ChevronDown
+                          aria-hidden='true'
+                          className={advanced ? 'size-4 rotate-180' : 'size-4'}
                         />
-                        <FormField
-                          control={form.control}
-                          name='extra_json'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Metadata')}</FormLabel>
-                              <FormControl>
-                                <Textarea
-                                  {...field}
-                                  rows={6}
-                                  autoComplete='off'
-                                  spellCheck={false}
-                                  className='font-mono text-xs'
-                                />
-                              </FormControl>
-                              <p className='text-muted-foreground text-xs'>
-                                {t(
-                                  'Metadata is saved only when edited. Replace the complete JSON object; masked values are not original secrets.'
+                      </CollapsibleTrigger>
+                      <CollapsibleContent>
+                        <SideDrawerSection className='pt-3'>
+                          <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
+                            {(
+                              [
+                                'concurrency',
+                                'priority',
+                                'rate_multiplier',
+                              ] as const
+                            ).map((name) => (
+                              <FormField
+                                key={name}
+                                control={form.control}
+                                name={name}
+                                render={({ field }) => (
+                                  <FormItem>
+                                    <FormLabel>{numericLabels[name]}</FormLabel>
+                                    <FormControl>
+                                      <Input
+                                        {...field}
+                                        type='number'
+                                        min={0}
+                                        step={
+                                          name === 'rate_multiplier' ? 'any' : 1
+                                        }
+                                        onChange={(event) =>
+                                          field.onChange(
+                                            event.target.valueAsNumber
+                                          )
+                                        }
+                                      />
+                                    </FormControl>
+                                    <FormMessage />
+                                  </FormItem>
                                 )}
-                              </p>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={form.control}
-                          name='auto_pause_on_expired'
-                          render={({ field }) => (
-                            <FormItem className='flex items-center justify-between gap-3'>
-                              <FormLabel>
-                                {t('Pause on account expiry')}
-                              </FormLabel>
-                              <FormControl>
-                                <Switch
-                                  checked={field.value}
-                                  onCheckedChange={field.onChange}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </SideDrawerSection>
-                    </CollapsibleContent>
-                  </Collapsible>
-                </>
-              )}
-            </fieldset>
-          </form>
-        </Form>
+                              />
+                            ))}
+                          </div>
+                          <FormField
+                            control={form.control}
+                            name='status'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Status')}</FormLabel>
+                                <FormControl>
+                                  <Combobox
+                                    aria-label={t('Status')}
+                                    options={[
+                                      { value: 'active', label: t('Active') },
+                                      {
+                                        value: 'disabled',
+                                        label: t('Disabled'),
+                                      },
+                                      { value: 'error', label: t('Error') },
+                                    ]}
+                                    value={field.value}
+                                    onValueChange={(value) => {
+                                      if (value) field.onChange(value)
+                                    }}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name='expires_at'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Expiration Time')}</FormLabel>
+                                <div
+                                  role='group'
+                                  aria-label={t('Expiration Time')}
+                                >
+                                  <DateTimePicker
+                                    value={
+                                      field.value
+                                        ? new Date(field.value * 1000)
+                                        : undefined
+                                    }
+                                    onChange={(date) =>
+                                      field.onChange(
+                                        date
+                                          ? Math.floor(date.getTime() / 1000)
+                                          : 0
+                                      )
+                                    }
+                                    placeholder={t('Never expires')}
+                                  />
+                                </div>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name='schedulable'
+                            render={({ field }) => (
+                              <FormItem className='flex items-center justify-between gap-3'>
+                                <FormLabel>{t('Schedulable')}</FormLabel>
+                                <FormControl>
+                                  <Switch
+                                    checked={field.value}
+                                    onCheckedChange={field.onChange}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name='extra_json'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Metadata')}</FormLabel>
+                                <FormControl>
+                                  <Textarea
+                                    {...field}
+                                    rows={6}
+                                    autoComplete='off'
+                                    spellCheck={false}
+                                    className='font-mono text-xs'
+                                  />
+                                </FormControl>
+                                <p className='text-muted-foreground text-xs'>
+                                  {t(
+                                    'Metadata is saved only when edited. Replace the complete JSON object; masked values are not original secrets.'
+                                  )}
+                                </p>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name='auto_pause_on_expired'
+                            render={({ field }) => (
+                              <FormItem className='flex items-center justify-between gap-3'>
+                                <FormLabel>
+                                  {t('Pause on account expiry')}
+                                </FormLabel>
+                                <FormControl>
+                                  <Switch
+                                    checked={field.value}
+                                    onCheckedChange={field.onChange}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        </SideDrawerSection>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  </>
+                )}
+              </fieldset>
+            </form>
+          </Form>
         )}
         <SheetFooter className={sideDrawerFooterClassName()}>
           {siteActive ? (

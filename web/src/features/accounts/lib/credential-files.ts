@@ -396,6 +396,43 @@ const SAFE_CREDENTIAL_ERRORS = new Set([
   'Invalid gateway-checkin export file',
 ])
 
+const GATEWAY_CHECKIN_ERROR_PREFIX = 'Invalid gateway-checkin export file: '
+
+/**
+ * The gateway-checkin validator returns `Invalid gateway-checkin export file:
+ * <reason>`; the reason names only an entry and field, so it is shown after
+ * the translated sentence instead of being dropped to a generic failure.
+ */
+export function splitGatewayCheckinError(message: string): {
+  key: string
+  reason: string
+} | null {
+  if (!message.startsWith(GATEWAY_CHECKIN_ERROR_PREFIX)) return null
+  let reason = ''
+  for (const character of message.slice(GATEWAY_CHECKIN_ERROR_PREFIX.length)) {
+    const code = character.charCodeAt(0)
+    // Replace control characters with a space so a crafted reason cannot
+    // break the single-line result shown under the translated sentence.
+    if (code < 32 || code === 127) {
+      reason += ' '
+      continue
+    }
+    reason += character
+  }
+  reason = reason.trim()
+  if (!reason || reason.length > 300) return null
+  return { key: 'Invalid gateway-checkin export file', reason }
+}
+
+export function formatGatewayCheckinError(
+  message: string,
+  t: Translate
+): string | null {
+  const parsed = splitGatewayCheckinError(message)
+  if (!parsed) return null
+  return `${t(parsed.key)}: ${parsed.reason}`
+}
+
 export async function getCredentialRequestErrorMessage(
   error: unknown,
   t: Translate
@@ -407,6 +444,8 @@ export async function getCredentialRequestErrorMessage(
     // to display text that authentication deliberately concealed.
     if (source[safeServerErrorMessage]) {
       if (typeof source.message !== 'string') return null
+      const checkin = formatGatewayCheckinError(source.message, t)
+      if (checkin) return checkin
       for (const key of SAFE_CREDENTIAL_ERRORS) {
         if (source.message === key || source.message === t(key)) return t(key)
       }
@@ -436,6 +475,10 @@ export async function getCredentialRequestErrorMessage(
     } else if ('message' in payload && typeof payload.message === 'string') {
       candidate = payload.message
     }
+    if (candidate) {
+      const checkin = formatGatewayCheckinError(candidate, t)
+      if (checkin) return checkin
+    }
     if (candidate && SAFE_CREDENTIAL_ERRORS.has(candidate)) return t(candidate)
   }
   return null
@@ -446,6 +489,10 @@ export function getCredentialImportItemMessage(
   t: Translate,
   fallback = 'Invalid credential file'
 ): string {
+  if (message) {
+    const checkin = formatGatewayCheckinError(message, t)
+    if (checkin) return checkin
+  }
   return t(message && SAFE_CREDENTIAL_ERRORS.has(message) ? message : fallback)
 }
 

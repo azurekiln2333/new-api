@@ -10336,5 +10336,8 @@
   "Invalid check-in export file": "Fichier d'export de check-in invalide",
   "Check-in export has no accounts": "L'export de check-in ne contient aucun compte",
   "Updated {{updated}} existing": "{{updated}} comptes existants mis à jour",
+  "Account {{index}}: {{message}}": "Compte {{index}} : {{message}}",
+  "Account {{index}} ({{account}}): {{message}}": "Compte {{index}} ({{account}}) : {{message}}",
+  "Invalid gateway-checkin export file": "Fichier d'export de l'outil de check-in invalide",
   "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit"
 }

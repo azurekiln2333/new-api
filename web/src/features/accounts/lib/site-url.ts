@@ -43,6 +43,8 @@ export function accountsMatchingSite<
   if (!canonical) return []
   return records.filter((record) => {
     const recordSite = accountSiteUrl(record)
-    return recordSite ? canonicalCheckinSiteUrl(recordSite) === canonical : false
+    return recordSite
+      ? canonicalCheckinSiteUrl(recordSite) === canonical
+      : false
   })
 }

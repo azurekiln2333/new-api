@@ -10336,5 +10336,8 @@
   "Invalid check-in export file": "Tệp xuất điểm danh không hợp lệ",
   "Check-in export has no accounts": "Tệp xuất điểm danh không có tài khoản",
   "Updated {{updated}} existing": "Đã cập nhật {{updated}} tài khoản hiện có",
+  "Account {{index}}: {{message}}": "Tài khoản {{index}}: {{message}}",
+  "Account {{index}} ({{account}}): {{message}}": "Tài khoản {{index}} ({{account}}): {{message}}",
+  "Invalid gateway-checkin export file": "Tệp xuất của công cụ check-in không hợp lệ",
   "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán"
 }

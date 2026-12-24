@@ -10336,5 +10336,8 @@
   "Invalid check-in export file": "簽到匯出檔案無效",
   "Check-in export has no accounts": "簽到匯出檔案裡沒有帳號",
   "Updated {{updated}} existing": "更新了 {{updated}} 個既有帳號",
+  "Account {{index}}: {{message}}": "第 {{index}} 個帳號：{{message}}",
+  "Account {{index}} ({{account}}): {{message}}": "第 {{index}} 個帳號（{{account}}）：{{message}}",
+  "Invalid gateway-checkin export file": "簽到工具匯出檔案無效",
   "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化"
 }

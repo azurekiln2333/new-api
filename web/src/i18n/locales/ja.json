@@ -10336,5 +10336,8 @@
   "Invalid check-in export file": "チェックインのエクスポートファイルが無効です",
   "Check-in export has no accounts": "チェックインのエクスポートにアカウントがありません",
   "Updated {{updated}} existing": "既存アカウント {{updated}} 件を更新しました",
+  "Account {{index}}: {{message}}": "アカウント {{index}}：{{message}}",
+  "Account {{index}} ({{account}}): {{message}}": "アカウント {{index}}（{{account}}）：{{message}}",
+  "Invalid gateway-checkin export file": "チェックインツールのエクスポートファイルが無効です",
   "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
 }

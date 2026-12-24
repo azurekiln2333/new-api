@@ -33,6 +33,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { AccountsImportDialog } from '@/features/accounts/components/accounts-import-dialog'
+import { AccountsMutateDrawer } from '@/features/accounts/components/accounts-mutate-drawer'
+import { accountsMatchingSite } from '@/features/accounts/lib/site-url'
 import {
   SecureVerificationDialog,
   useSecureVerification,
@@ -48,8 +51,6 @@ import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { AuthOperationError } from '@/lib/secure-verification'
-import { openCheckinImport, openSiteAccountCreate } from '@/features/accounts/lib/site-account'
-import { accountsMatchingSite } from '@/features/accounts/lib/site-url'
 import {
   getServerErrorMessage,
   getServerErrorStatus,
@@ -449,6 +450,10 @@ function CheckinSummary(props: { summary: ChannelCheckinSummary }) {
   )
 }
 
+// The check-in panel lives in the channel details drawer, which can open
+// while the accounts page is not mounted. The two setup actions therefore
+// open their dialogs inside the panel itself instead of broadcasting events
+// that only the accounts page listens for.
 function ChannelCheckinContent(props: {
   channelId: number
   siteType: CheckinSiteType
@@ -476,6 +481,8 @@ function ChannelCheckinContent(props: {
   // render, and the binder must not accept a second account mid-flight.
   const [operating, setOperating] = useState(false)
   const [selectedAccount, setSelectedAccount] = useState('')
+  const [createSiteAccount, setCreateSiteAccount] = useState(false)
+  const [importFromTool, setImportFromTool] = useState(false)
   const { channelId, scope } = props
   const queryKey = useMemo(
     () => [...channelsQueryKeys.detail(channelId), 'checkin', scope] as const,
@@ -743,12 +750,7 @@ function ChannelCheckinContent(props: {
               type='button'
               variant='outline'
               size='sm'
-              onClick={() =>
-                openSiteAccountCreate({
-                  platform: props.siteType,
-                  siteUrl: props.siteUrl,
-                })
-              }
+              onClick={() => setCreateSiteAccount(true)}
             >
               {t('Add site account')}
             </Button>
@@ -756,7 +758,7 @@ function ChannelCheckinContent(props: {
               type='button'
               variant='outline'
               size='sm'
-              onClick={() => openCheckinImport()}
+              onClick={() => setImportFromTool(true)}
             >
               {t('Import from check-in tool')}
             </Button>
@@ -852,6 +854,17 @@ function ChannelCheckinContent(props: {
         </p>
       ) : null}
       <SecureVerificationDialog {...verification.dialogProps} />
+      {createSiteAccount && props.canBind ? (
+        <AccountsMutateDrawer
+          key={`checkin-site-create-${props.siteType}-${props.siteUrl ?? ''}`}
+          initialPlatform={props.siteType}
+          initialSiteUrl={props.siteUrl}
+          onClose={() => setCreateSiteAccount(false)}
+        />
+      ) : null}
+      {importFromTool && props.canBind ? (
+        <AccountsImportDialog onClose={() => setImportFromTool(false)} />
+      ) : null}
     </section>
   )
 }

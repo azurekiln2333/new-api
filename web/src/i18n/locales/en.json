@@ -10336,5 +10336,8 @@
   "Invalid check-in export file": "Invalid check-in export file",
   "Check-in export has no accounts": "Check-in export has no accounts",
   "Updated {{updated}} existing": "Updated {{updated}} existing",
+  "Account {{index}}: {{message}}": "Account {{index}}: {{message}}",
+  "Account {{index}} ({{account}}): {{message}}": "Account {{index}} ({{account}}): {{message}}",
+  "Invalid gateway-checkin export file": "Invalid gateway-checkin export file",
   "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
 }

@@ -67,6 +67,12 @@ import type { CpaCredential, CpaSource } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
 import { identityKey, metadataIdentity } from '../lib/account-metadata'
+import type { SiteAccountPlatform } from '../lib/site-account'
+import {
+  CHECKIN_IMPORT_EVENT,
+  SITE_ACCOUNT_CREATE_EVENT,
+  type SiteAccountCreateDetail,
+} from '../lib/site-account-events'
 import type {
   Account,
   AccountCredentialIdentity,
@@ -90,12 +96,6 @@ import { AccountsMetadataDialog } from './accounts-metadata-dialog'
 import { AccountsMutateDrawer } from './accounts-mutate-drawer'
 import { cpaErrorMessageKey } from './cpa-source-utils'
 import { CpaSourcesDialog } from './cpa-sources-dialog'
-import {
-  CHECKIN_IMPORT_EVENT,
-  SITE_ACCOUNT_CREATE_EVENT,
-  type SiteAccountCreateDetail,
-  type SiteAccountPlatform,
-} from '../lib/site-account'
 
 const route = getRouteApi('/_authenticated/accounts/')
 const emptyCpaSources: CpaSource[] = []

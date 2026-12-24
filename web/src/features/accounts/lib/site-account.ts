@@ -8,29 +8,16 @@ import { z } from 'zod'
  */
 export type SiteAccountPlatform = 'sub2api' | 'newapi'
 
-/** Window event that opens the accounts page's add-account drawer. */
-export const SITE_ACCOUNT_CREATE_EVENT = 'checkin-site-account:create'
+export const SITE_ACCOUNT_PLATFORMS: readonly SiteAccountPlatform[] = [
+  'sub2api',
+  'newapi',
+]
 
-/** Window event that opens the accounts page's import dialog. */
-export const CHECKIN_IMPORT_EVENT = 'checkin-import:open'
-
-export type SiteAccountCreateDetail = {
-  platform: SiteAccountPlatform
-  siteUrl?: string
-}
-
-export function openSiteAccountCreate(detail: SiteAccountCreateDetail): void {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(
-    new CustomEvent<SiteAccountCreateDetail>(SITE_ACCOUNT_CREATE_EVENT, {
-      detail,
-    })
-  )
-}
-
-export function openCheckinImport(): void {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(new Event(CHECKIN_IMPORT_EVENT))
+/** Whether an account platform is edited with the check-in site form. */
+export function isSiteAccountPlatform(
+  platform: string | undefined
+): platform is SiteAccountPlatform {
+  return platform === 'sub2api' || platform === 'newapi'
 }
 
 export const siteAccountTypes = ['password', 'token'] as const
@@ -92,16 +79,37 @@ export function siteAccountMissingCredential(
 ): string | undefined {
   if (!credentials.site_url?.trim()) return 'site_url'
   if (type === 'token') {
-    return credentials.access_token?.trim() ? undefined : 'access_token'
+    if (!credentials.access_token?.trim()) return 'access_token'
+    if (platform === 'newapi' && !credentials.user_id?.trim()) return 'user_id'
+    return undefined
   }
-  if (credentials.password?.trim()) return undefined
+  const hasPassword = Boolean(credentials.password?.trim())
+  if (hasPassword) {
+    if (platform === 'newapi') return undefined
+    // Sub2API signs in with username or email; either one plus the password.
+    const identity = credentials.username?.trim() || credentials.email?.trim()
+    return identity ? undefined : 'username'
+  }
   if (platform === 'newapi' && credentials.access_token?.trim()) {
+    if (!credentials.user_id?.trim()) return 'user_id'
     return undefined
   }
   return 'password'
 }
 
 /** The connection method an existing account record was saved with. */
+/** A masked credential field that is not a redacted secret. */
+export function maskedText(
+  masked: Record<string, unknown> | undefined,
+  key: string
+): string {
+  const value = masked?.[key]
+  if (typeof value !== 'string' || !value.trim()) return ''
+  // The server returns a redaction placeholder for secrets; never echo it.
+  if (value.includes('*')) return ''
+  return value.trim()
+}
+
 export function siteAccountTypeOf(account?: {
   type?: string
   credentials_masked?: Record<string, unknown>
@@ -135,6 +143,9 @@ export function siteAccountSchema(t: TFunction) {
     .superRefine((value, ctx) => {
       const missing = siteAccountMissingCredential(value.platform, value.type, {
         site_url: value.site_url,
+        username: value.username,
+        email: value.email,
+        user_id: value.user_id,
         password: value.password,
         access_token: value.access_token,
       })
@@ -158,6 +169,7 @@ export function siteAccountDefaults(
     platform?: string
     type?: string
     status?: string
+    site_url?: string
     credentials_masked?: Record<string, unknown>
   },
   siteUrl = ''
@@ -166,13 +178,17 @@ export function siteAccountDefaults(
   if (account?.platform === 'newapi' || account?.platform === 'sub2api') {
     resolvedPlatform = account.platform
   }
+  const savedSite = account
+    ? maskedText(account.credentials_masked, 'site_url') ||
+      (account.site_url ?? '')
+    : ''
   return {
     name: account?.name ?? '',
     notes: account?.notes ?? '',
     platform: resolvedPlatform,
     type: siteAccountTypeOf(account) as SiteAccountForm['type'],
     status: (account?.status as SiteAccountForm['status']) ?? 'active',
-    site_url: siteUrl,
+    site_url: savedSite.trim() || siteUrl,
     username: '',
     email: '',
     user_id: '',
@@ -192,19 +208,9 @@ export function siteAccountPayload(values: SiteAccountForm) {
   // The server validates site_url, auth_mode and the mode's credentials and
   // never stores a login password in token mode; the account type names the
   // auth mode it accepts (upstream for password, apikey for token).
-  let type = 'apikey'
-  if (values.type === 'token') {
-    type = 'apikey'
-  } else if (
-    values.platform === 'newapi' &&
-    !credentials.password &&
-    credentials.access_token
-  ) {
-    type = 'apikey'
-  } else {
-    type = 'upstream'
-  }
-  credentials.auth_mode = type === 'apikey' ? 'token' : 'password'
+  const hasPassword = values.type === 'password' && Boolean(values.password)
+  const type = hasPassword ? 'upstream' : 'apikey'
+  credentials.auth_mode = hasPassword ? 'password' : 'token'
   return {
     name: values.name,
     notes: values.notes,

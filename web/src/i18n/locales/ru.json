@@ -10336,5 +10336,8 @@
   "Invalid check-in export file": "Недопустимый файл экспорта чек-ина",
   "Check-in export has no accounts": "В экспорте чек-ина нет аккаунтов",
   "Updated {{updated}} existing": "Обновлено существующих аккаунтов: {{updated}}",
+  "Account {{index}}: {{message}}": "Аккаунт {{index}}: {{message}}",
+  "Account {{index}} ({{account}}): {{message}}": "Аккаунт {{index}} ({{account}}): {{message}}",
+  "Invalid gateway-checkin export file": "Файл экспорта инструмента check-in недействителен",
   "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита"
 }
