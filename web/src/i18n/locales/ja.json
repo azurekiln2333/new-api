@@ -1,11 +1,4 @@
 {
-  "AI review failed": "AI 審査失敗",
-  "AI review: allowed": "AI 審査：許可",
-  "AI review: violation": "AI 審査：違反",
-  "All audit outcomes": "すべての監査結果",
-  "Prohibited words blocked": "禁止語をブロック",
-  "Prohibited words suspected": "禁止語の疑い",
-  "Security audit outcome": "セキュリティ監査結果",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -5505,6 +5498,7 @@
     "Must be at least 8 characters": "8文字以上である必要があります",
     "Must be greater than 0": "0 より大きい値にしてください",
     "Must be greater than or equal to 0": "0 以上にしてください",
+    "My keys": "自分のキー",
     "My Subscriptions": "マイサブスクリプション",
     "my-status": "my-status",
     "MySQL detected": "MySQLが検出されました",
@@ -6324,6 +6318,7 @@
     "Overview": "概要",
     "Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.": "{{model}} の全グループの Key 順序、優先度、重みを上書きします。各グループは独自のアクセス権限を保持し、このグループにない Key は元のグローバル設定を維持します。",
     "Overwritten": "上書き済み",
+    "Owner": "所有者",
     "P95 latency": "P95 レイテンシ",
     "Page": "ページ",
     "Page {{current}} of {{total}}": "{{total}} ページ中 {{current}} ページ目",
@@ -10325,8 +10320,5 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
     "Zoom": "ズーム"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません",
-  "Owner": "所有者",
-  "My keys": "自分のキー"
+  }
 }

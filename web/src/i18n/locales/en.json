@@ -1,11 +1,4 @@
 {
-  "AI review failed": "AI review failed",
-  "AI review: allowed": "AI review: allowed",
-  "AI review: violation": "AI review: violation",
-  "All audit outcomes": "All audit outcomes",
-  "Prohibited words blocked": "Prohibited words blocked",
-  "Prohibited words suspected": "Prohibited words suspected",
-  "Security audit outcome": "Security audit outcome",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -5505,6 +5498,7 @@
     "Must be at least 8 characters": "Must be at least 8 characters",
     "Must be greater than 0": "Must be greater than 0",
     "Must be greater than or equal to 0": "Must be greater than or equal to 0",
+    "My keys": "My keys",
     "My Subscriptions": "My Subscriptions",
     "my-status": "my-status",
     "MySQL detected": "MySQL detected",
@@ -6324,6 +6318,7 @@
     "Overview": "Overview",
     "Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.": "Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.",
     "Overwritten": "Overwritten",
+    "Owner": "Owner",
     "P95 latency": "P95 latency",
     "Page": "Page",
     "Page {{current}} of {{total}}": "Page {{current}} of {{total}}",
@@ -10325,8 +10320,5 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
-  "Owner": "Owner",
-  "My keys": "My keys"
+  }
 }

@@ -1,11 +1,4 @@
 {
-  "AI review failed": "ИИ-проверка не удалась",
-  "AI review: allowed": "ИИ-проверка: разрешено",
-  "AI review: violation": "ИИ-проверка: нарушение",
-  "All audit outcomes": "Все результаты аудита",
-  "Prohibited words blocked": "Запрещённые слова заблокированы",
-  "Prohibited words suspected": "Подозрение на запрещённые слова",
-  "Security audit outcome": "Результат аудита безопасности",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -5505,6 +5498,7 @@
     "Must be at least 8 characters": "Должно быть не менее 8 символов",
     "Must be greater than 0": "Значение должно быть больше 0",
     "Must be greater than or equal to 0": "Значение должно быть не меньше 0",
+    "My keys": "Мои ключи",
     "My Subscriptions": "Мои подписки",
     "my-status": "мой-статус",
     "MySQL detected": "Обнаружен MySQL",
@@ -6324,6 +6318,7 @@
     "Overview": "Обзор",
     "Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.": "Перезаписывает порядок, приоритет и вес Keys для всех групп модели {{model}}. Каждая группа сохраняет собственные права доступа; Keys, отсутствующие в этой группе, сохраняют исходные глобальные настройки.",
     "Overwritten": "Перезаписано",
+    "Owner": "Владелец",
     "P95 latency": "Задержка P95",
     "Page": "Страница",
     "Page {{current}} of {{total}}": "Страница {{current}} из {{total}}",
@@ -10325,8 +10320,5 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита",
-  "Owner": "Владелец",
-  "My keys": "Мои ключи"
+  }
 }

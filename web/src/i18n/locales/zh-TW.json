@@ -1,11 +1,4 @@
 {
-  "AI review failed": "AI 審核失敗",
-  "AI review: allowed": "AI 審核：放行",
-  "AI review: violation": "AI 審核：違規",
-  "All audit outcomes": "全部審計結果",
-  "Prohibited words blocked": "違禁詞已攔截",
-  "Prohibited words suspected": "違禁詞疑似",
-  "Security audit outcome": "安全審計結果",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -5505,6 +5498,7 @@
     "Must be at least 8 characters": "必須至少 8 個字元",
     "Must be greater than 0": "必須大於 0",
     "Must be greater than or equal to 0": "必須大於或等於 0",
+    "My keys": "我的密鑰",
     "My Subscriptions": "我的訂閱",
     "my-status": "我的狀態",
     "MySQL detected": "偵測到 MySQL",
@@ -6324,6 +6318,7 @@
     "Overview": "概覽",
     "Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.": "將覆寫 {{model}} 所有群組的 Key 順序、優先級和權重。各群組仍依自己的存取權限篩選；目前群組沒有的 Key 保留原全域設定。",
     "Overwritten": "已覆蓋",
+    "Owner": "歸屬",
     "P95 latency": "P95 延遲",
     "Page": "頁面",
     "Page {{current}} of {{total}}": "第 {{current}} 頁，共 {{total}} 頁",
@@ -10325,8 +10320,5 @@
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
     "Zoom": "縮放"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化",
-  "Owner": "歸屬",
-  "My keys": "我的密鑰"
+  }
 }

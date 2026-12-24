@@ -1,11 +1,4 @@
 {
-  "AI review failed": "Kiểm duyệt AI thất bại",
-  "AI review: allowed": "Kiểm duyệt AI: cho phép",
-  "AI review: violation": "Kiểm duyệt AI: vi phạm",
-  "All audit outcomes": "Tất cả kết quả kiểm toán",
-  "Prohibited words blocked": "Từ cấm đã bị chặn",
-  "Prohibited words suspected": "Nghi ngờ từ cấm",
-  "Security audit outcome": "Kết quả kiểm toán bảo mật",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -5505,6 +5498,7 @@
     "Must be at least 8 characters": "Phải có ít nhất 8 ký tự",
     "Must be greater than 0": "Phải lớn hơn 0",
     "Must be greater than or equal to 0": "Phải lớn hơn hoặc bằng 0",
+    "My keys": "Khóa của tôi",
     "My Subscriptions": "Gói đăng ký của tôi",
     "my-status": "trạng thái của tôi",
     "MySQL detected": "Đã phát hiện MySQL",
@@ -6324,6 +6318,7 @@
     "Overview": "Tổng quan",
     "Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.": "Ghi đè thứ tự, độ ưu tiên và trọng số của Key cho mọi nhóm của {{model}}. Mỗi nhóm vẫn giữ quyền truy cập riêng; các Key không có trong nhóm này giữ nguyên thiết lập toàn cục ban đầu.",
     "Overwritten": "Đã ghi đè",
+    "Owner": "Chủ sở hữu",
     "P95 latency": "Độ trễ P95",
     "Page": "Trang",
     "Page {{current}} of {{total}}": "Trang {{current}} / {{total}}",
@@ -10325,8 +10320,5 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán",
-  "Owner": "Chủ sở hữu",
-  "My keys": "Khóa của tôi"
+  }
 }

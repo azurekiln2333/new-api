@@ -16,6 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { describe, expect, test, vi } from 'vitest'
 
 import i18n, { i18nReady } from './config'
@@ -111,5 +114,15 @@ test('a stalled locale cannot keep the application on its boot screen', async ()
     } else {
       localStorage.setItem('i18nextLng', previous)
     }
+  }
+})
+
+test('locale files keep every key inside the translation section', () => {
+  // The loader reads only that section, so a key beside it shows in English.
+  const directory = join(import.meta.dirname, 'locales')
+  for (const file of readdirSync(directory)) {
+    if (!file.endsWith('.json')) continue
+    const locale = JSON.parse(readFileSync(join(directory, file), 'utf8'))
+    expect(Object.keys(locale), file).toEqual(['translation'])
   }
 })
