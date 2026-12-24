@@ -130,7 +130,7 @@ function AccountsTableContent() {
   const client = useQueryClient()
   const scope = useAccountRequestScope()
   const isRoot = scope.queryKey[2] === 100
-  const { authorize, verificationActive } = useAccounts()
+  const { verificationActive } = useAccounts()
   const [editor, setEditor] = useState<Account | 'create' | null>(null)
   const [cnbDetails, setCnbDetails] = useState<Account | null>(null)
   const [importOpen, setImportOpen] = useState(false)
@@ -601,9 +601,7 @@ function AccountsTableContent() {
       const owner = scope.begin()
       try {
         const ids = targets.map((account) => account.id)
-        const proof = await authorize('delete', ids)
-        if (!proof || !owner.isCurrent()) return
-        await deleteAccounts(ids, proof, owner.signal)
+        await deleteAccounts(ids, owner.signal)
         if (!owner.isCurrent()) return
         setDeleteTargets(null)
         table.resetRowSelection()

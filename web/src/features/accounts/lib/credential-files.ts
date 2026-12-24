@@ -285,13 +285,6 @@ export function describeCredentialSource(source: string, t: Translate): string {
   }
 }
 
-export function credentialImportOperation(): VerificationOperation {
-  return {
-    scope: 'admin.account.manage',
-    context: { action: 'import-credentials', ids: [] },
-  }
-}
-
 export function credentialExportOperation(): VerificationOperation {
   // Frozen v3: provider-file proofs bind the session and action only. The
   // selected IDs are validated separately in the attachment query.

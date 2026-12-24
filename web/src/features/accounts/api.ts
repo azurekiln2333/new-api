@@ -84,20 +84,10 @@ export async function saveAccount(
 
 export async function deleteAccounts(
   ids: number[],
-  proof: string,
   signal?: AbortSignal
 ) {
   return authResult<number>(
-    api.post(
-      '/api/account/batch/delete',
-      { ids },
-      {
-        ...authRequestOptions,
-        signal,
-        headers: { 'X-Security-Proof': proof },
-        singleUseAuthorization: true,
-      }
-    )
+    api.post('/api/account/batch/delete', { ids }, { signal })
   )
 }
 
