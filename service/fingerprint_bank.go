@@ -245,6 +245,8 @@ func fingerprintBankCheck(ctx context.Context, fetcher *fingerprintBankFetcher) 
 	if fingerprintBankDirectoryOverride() {
 		return nil, ErrFingerprintBankDirectoryOverride
 	}
+	ctx, cancel := context.WithTimeout(ctx, fingerprintBankCheckTimeout)
+	defer cancel()
 	current := FingerprintBankStatusSnapshot()
 	check := &FingerprintBankCheck{FingerprintBankStatus: current}
 	if fetcher == nil {
@@ -255,6 +257,9 @@ func fingerprintBankCheck(ctx context.Context, fetcher *fingerprintBankFetcher) 
 		bundleBytes, err := fetcher.get(ctx, source, "bundle.json", fingerprintBankMaxBundleBytes, fingerprintBankBundleTimeout)
 		if err != nil {
 			failures = append(failures, source+" ("+err.Error()+")")
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("the update check timed out after %s: %s", fingerprintBankCheckTimeout, strings.Join(failures, ", "))
+			}
 			continue
 		}
 		bundle, err := lmfp.ParseBundle(bundleBytes)
