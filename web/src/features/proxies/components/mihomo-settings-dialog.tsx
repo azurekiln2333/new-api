@@ -107,16 +107,15 @@ export function MihomoSettingsDialog(props: {
     setAction(next ? 'enable' : 'disable')
     setDeployError('')
     try {
-      const authorized = await session.authorize('mihomo_deploy', [])
-      if (!authorized) return
+      const request = session.beginRequest()
       try {
         if (!session.isCurrent()) return
-        await deployMihomo(next, authorized.proof, authorized.request.signal)
+        await deployMihomo(next, request.signal)
         if (!session.isCurrent()) return
         await refreshCluster()
         props.onChanged?.()
       } finally {
-        authorized.request.finish()
+        request.finish()
       }
     } catch (failure) {
       if (session.isCurrent()) {
@@ -145,11 +144,7 @@ export function MihomoSettingsDialog(props: {
       <MihomoExternalSettingsActions
         settings={settings.data}
         busy={busy}
-        syncEnabled={
-          external.changed &&
-          !external.secret &&
-          !!settings.data.controller_url
-        }
+        syncDisabled={external.changed || !!external.secret}
         onSave={() => void external.perform(false)}
         onSync={() => void external.perform(true)}
         onCancel={() => props.onOpenChange(false)}

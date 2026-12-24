@@ -78,9 +78,9 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	assert.True(t, cluster.Nodes[0].Online)
 	assert.Equal(t, "disabled", cluster.Nodes[0].Status)
 
-	// 3. PUT /api/proxy/cluster/mihomo enables and disables local mode with proof & audit.
-	enableProof := proxyEgressProof(t, identity, "mihomo_deploy", []int{})
-	resp = adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":true}`, enableProof, identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
+	// 3. PUT /api/proxy/cluster/mihomo enables, disables and retries local mode
+	// from the root browser session alone, without step-up proof, and audits.
+	resp = adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":true}`, "", identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	require.NoError(t, common.Unmarshal(decodeProxyEgressResponse(t, resp).Data, &cluster))
 	assert.True(t, cluster.LocalEnabled)
@@ -88,8 +88,7 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, enabled)
 
-	disableProof := proxyEgressProof(t, identity, "mihomo_deploy", []int{})
-	resp = adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":false}`, disableProof, identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
+	resp = adminUserRequest(http.MethodPut, "/api/proxy/cluster/mihomo", `{"enabled":false}`, "", identity, common.RoleRootUser, nil, SetProxyClusterMihomo)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	require.NoError(t, common.Unmarshal(decodeProxyEgressResponse(t, resp).Data, &cluster))
 	assert.False(t, cluster.LocalEnabled)
@@ -121,15 +120,17 @@ func TestProxyClusterViewReportsProgressAndReasons(t *testing.T) {
 	// bounded reason.
 	phaseInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: "pending", Phase: "applying"}})
 	require.NoError(t, err)
-	staleInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: "pending", Phase: "waiting"}})
+	staleInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: "pending", Phase: "waiting", DeployStartedAt: now - 61}})
 	require.NoError(t, err)
 	failedInfo, err := common.Marshal(service.SystemInstanceInfo{Mihomo: &service.SystemInstanceMihomoInfo{Status: "failed", Reason: &service.LocalMihomoReason{Code: service.LocalMihomoReasonProcessExited, Exit: "3"}}})
 	require.NoError(t, err)
 	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-a", StartedAt: now, LastSeenAt: now, Info: string(phaseInfo)}).Error)
 	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-b", StartedAt: now, LastSeenAt: now, Info: string(staleInfo)}).Error)
 	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-c", StartedAt: now, LastSeenAt: now, Info: string(failedInfo)}).Error)
-	// The stale report uses an old LastSeenAt, still within the online window.
-	require.NoError(t, model.DB.Model(&model.SystemInstance{}).Where("node_name = ?", "cluster-node-b").Update("last_seen_at", now-61).Error)
+
+	// A fresh heartbeat with a stale deploy start must still be unresponsive:
+	// the 60-second window is measured from the deployment phase, not LastSeenAt.
+	require.NoError(t, model.DB.Model(&model.SystemInstance{}).Where("node_name = ?", "cluster-node-b").Update("last_seen_at", now).Error)
 
 	ctx := t.Context()
 	view, err := buildProxyClusterView(ctx)
@@ -146,4 +147,53 @@ func TestProxyClusterViewReportsProgressAndReasons(t *testing.T) {
 	require.NotNil(t, statuses["cluster-node-c"].Reason)
 	assert.Equal(t, service.LocalMihomoReasonProcessExited, statuses["cluster-node-c"].Reason.Code)
 	assert.Equal(t, "3", statuses["cluster-node-c"].Reason.Exit)
+}
+
+func TestProxyClusterViewReportsMasterLocalAndSkippedNodes(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-controller-cluster-secret-32bytes!!")
+	prevNodeName := common.NodeName
+	common.NodeName = "cluster-node-local"
+	t.Cleanup(func() { common.NodeName = prevNodeName })
+	setupAdminUserTest(t)
+	prepareProxyEgressHandlerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}, &model.SystemInstance{}))
+	require.NoError(t, model.DB.Where("node_name IN ?", []string{"cluster-node-a", "zzz-master", "gamma-skipped", "cluster-node-local"}).Delete(&model.SystemInstance{}).Error)
+	now := common.GetTimestamp()
+	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{
+		ControllerURL: common.GetPointer(model.ProxyMihomoLocalController),
+		Secret:        common.GetPointer("synthetic-controller-secret"),
+		LocalSecret:   common.GetPointer("synthetic-local-listener-secret"),
+		LocalEnabled:  common.GetPointer(true),
+	})
+	require.NoError(t, err)
+
+	masterInfo, err := common.Marshal(service.SystemInstanceInfo{
+		Role:   service.SystemInstanceRoleInfo{IsMaster: true},
+		Mihomo: &service.SystemInstanceMihomoInfo{Status: "ready", Applied: 2},
+	})
+	require.NoError(t, err)
+	// The non-local instance row carries both the master flag and skipped list.
+	statusInfo, err := common.Marshal(service.SystemInstanceInfo{
+		Mihomo: &service.SystemInstanceMihomoInfo{Status: "ready", Applied: 1,
+			Skipped: []service.LocalMihomoReason{{Code: service.LocalMihomoReasonNodeInvalid, Node: "node:7", Port: 17891}}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-a", StartedAt: now, LastSeenAt: now, Info: string(masterInfo)}).Error)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "zzz-master", StartedAt: now, LastSeenAt: now, Info: string(masterInfo)}).Error)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "gamma-skipped", StartedAt: now, LastSeenAt: now, Info: string(statusInfo)}).Error)
+
+	view, err := buildProxyClusterView(t.Context())
+	require.NoError(t, err)
+	statuses := map[string]proxyClusterNodeView{}
+	for _, node := range view.Nodes {
+		statuses[node.Name] = node
+	}
+	assert.True(t, statuses["zzz-master"].IsMaster)
+	assert.False(t, statuses["cluster-node-local"].IsMaster)
+	assert.True(t, statuses["cluster-node-local"].IsLocal)
+	assert.False(t, statuses["zzz-master"].IsLocal)
+	require.Len(t, statuses["gamma-skipped"].Skipped, 1)
+	assert.Equal(t, service.LocalMihomoReasonNodeInvalid, statuses["gamma-skipped"].Skipped[0].Code)
+	assert.Equal(t, "node:7", statuses["gamma-skipped"].Skipped[0].Node)
+	assert.Equal(t, "zzz-master", view.Nodes[0].Name, "the master instance sorts first")
 }

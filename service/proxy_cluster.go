@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -23,8 +24,14 @@ const (
 
 	localMihomoReconcileInterval = 10 * time.Second
 
+	// ReconcileLocalMihomoTimeout covers kernel startup (20s) plus plan push
+	// (30s) and per-listener checks, so a slow but healthy host is never
+	// cancelled mid-deploy and mislabelled as listener_failed.
+	ReconcileLocalMihomoTimeout = 90 * time.Second
+
 	// LocalMihomoUnresponsiveAfterSeconds is how long an online instance may
-	// stay silent before the cluster marks it unresponsive.
+	// stay in a deployment phase without progress before the cluster marks it
+	// unresponsive.
 	LocalMihomoUnresponsiveAfterSeconds = 60
 )
 
@@ -62,6 +69,10 @@ type SystemInstanceMihomoInfo struct {
 	Phase   string             `json:"phase,omitempty"`
 	Applied int                `json:"applied"`
 	Reason  *LocalMihomoReason `json:"reason,omitempty"`
+	// DeployStartedAt is the unix second this deployment attempt began. Pending instances that have not reported progress within the
+	// unresponsive window are projected as unresponsive from this timestamp,
+	// not from the heartbeat's LastSeenAt.
+	DeployStartedAt int64 `json:"deploy_started_at,omitempty"`
 	// Skipped lists nodes this instance could not apply. Those nodes stay
 	// unavailable here while the remaining nodes become ready.
 	Skipped []LocalMihomoReason `json:"skipped,omitempty"`
@@ -79,6 +90,19 @@ func (info SystemInstanceMihomoInfo) Projected() SystemInstanceMihomoInfo {
 		info.Reason = nil
 	}
 	return info
+}
+
+type localMihomoRoleInfo struct {
+	IsMaster bool `json:"is_master"`
+}
+
+// LocalMihomoMasterFrom reports whether a raw instance heartbeat names this
+// instance as the master node.
+func LocalMihomoMasterFrom(raw string) bool {
+	var payload struct {
+		Role localMihomoRoleInfo `json:"role"`
+	}
+	return common.UnmarshalJsonStr(raw, &payload) == nil && payload.Role.IsMaster
 }
 
 func localMihomoFailure(code string, detail string) SystemInstanceMihomoInfo {
@@ -156,8 +180,19 @@ func setLocalMihomoStatus(next SystemInstanceMihomoInfo) bool {
 	return changed
 }
 
+// publishLocalMihomoPhase shows deployment progress. A ready instance stays
+// ready while the periodic reconcile re-checks it; only the result replaces it.
+func publishLocalMihomoPhase(phase string, startedAt int64) {
+	defaultLocalMihomoManager.mu.Lock()
+	defer defaultLocalMihomoManager.mu.Unlock()
+	if defaultLocalMihomoManager.status.Status == LocalMihomoStatusReady {
+		return
+	}
+	defaultLocalMihomoManager.status = SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: phase, DeployStartedAt: startedAt}
+}
+
 func localMihomoInfoEqual(a, b SystemInstanceMihomoInfo) bool {
-	if a.Status != b.Status || a.Phase != b.Phase || a.Applied != b.Applied {
+	if a.Status != b.Status || a.Phase != b.Phase || a.Applied != b.Applied || a.DeployStartedAt != b.DeployStartedAt {
 		return false
 	}
 	if (a.Reason == nil) != (b.Reason == nil) || (a.Reason != nil && *a.Reason != *b.Reason) {
@@ -196,7 +231,7 @@ func StartLocalMihomoManager(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			callCtx, cancel := context.WithTimeout(ctx, ReconcileLocalMihomoTimeout)
 			before := CurrentLocalMihomoStatus()
 			after := ReconcileLocalMihomoNow(callCtx)
 			cancel()
@@ -248,7 +283,8 @@ func ReconcileLocalMihomoNow(ctx context.Context) SystemInstanceMihomoInfo {
 	defaultLocalMihomoManager.reconcileMu.Lock()
 	defer defaultLocalMihomoManager.reconcileMu.Unlock()
 
-	setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "waiting"})
+	deployStartedAt := common.GetTimestamp()
+	publishLocalMihomoPhase("waiting", deployStartedAt)
 	enabled, err := model.LocalMihomoEnabled(ctx)
 	if err != nil {
 		next := localMihomoFailure(LocalMihomoReasonDatabaseError, "")
@@ -271,7 +307,7 @@ func ReconcileLocalMihomoNow(ctx context.Context) SystemInstanceMihomoInfo {
 	if lifecycleCtx == nil {
 		lifecycleCtx = ctx
 	}
-	setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "starting"})
+	publishLocalMihomoPhase("starting", deployStartedAt)
 	secret, _, err := process.Ensure(lifecycleCtx)
 	if err != nil {
 		model.ClearLocalMihomoReady()
@@ -279,7 +315,7 @@ func ReconcileLocalMihomoNow(ctx context.Context) SystemInstanceMihomoInfo {
 		setLocalMihomoStatus(next)
 		return next
 	}
-	setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "applying"})
+	publishLocalMihomoPhase("applying", deployStartedAt)
 	applied, err := SyncLocalMihomo(ctx, secret)
 	if err != nil {
 		status := LocalMihomoStatusFailed
@@ -340,7 +376,7 @@ func localMihomoSyncFailureInfo(err error) SystemInstanceMihomoInfo {
 // can close and each instance reports progress through its heartbeat.
 func ReconcileLocalMihomoAsync() {
 	go func() {
-		ctx, cancel := context.WithTimeout(defaultLifecycleContext(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(defaultLifecycleContext(), ReconcileLocalMihomoTimeout)
 		defer cancel()
 		ReconcileLocalMihomoNow(ctx)
 	}()

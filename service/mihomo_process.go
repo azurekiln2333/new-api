@@ -56,11 +56,7 @@ func (err *managedMihomoStartError) Error() string { return err.sentinel.Error()
 func (err *managedMihomoStartError) Unwrap() error { return err.sentinel }
 
 func newManagedMihomoStartError(code, detail string, cause error) error {
-	sentinel := cause
-	if code == LocalMihomoReasonConfigRejected {
-		sentinel = ErrManagedMihomoExited
-	}
-	return &managedMihomoStartError{sentinel: sentinel, code: code, detail: detail, exitCode: -1}
+	return &managedMihomoStartError{sentinel: cause, code: code, detail: detail, exitCode: -1}
 }
 
 // ManagedMihomoProcess owns exactly one kernel child process per node. Ensure is
@@ -73,6 +69,9 @@ type ManagedMihomoProcess struct {
 	WorkDir    string
 	Controller string
 	Startup    time.Duration
+	// externalController lets a test answer readiness from its own server, so
+	// the port is legitimately taken before the child starts.
+	externalController bool
 
 	mu       sync.Mutex
 	cmd      *exec.Cmd
@@ -266,7 +265,7 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 	if err := os.Chmod(configPath, 0o600); err != nil {
 		return newManagedMihomoStartError(LocalMihomoReasonWorkDirUnwritable, "", ErrManagedMihomoUnavailable)
 	}
-	if managedMihomoPortInUse(controller) {
+	if !process.externalController && managedMihomoPortInUse(controller) {
 		return newManagedMihomoStartError(LocalMihomoReasonPortInUse, "", ErrManagedMihomoUnavailable)
 	}
 
@@ -286,10 +285,14 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 		return newManagedMihomoStartError(LocalMihomoReasonBinaryMissing, "", ErrManagedMihomoUnavailable)
 	}
 	exited := make(chan struct{})
+	// Written before exited is closed and read only after it, so the startup
+	// loop can name the exit without taking process.mu, which it already holds.
+	var childErr error
 	process.cmd, process.secret, process.cancel, process.exited, process.lastExit = cmd, secret, cancel, exited, ""
 
 	go func() {
 		waitErr := cmd.Wait()
+		childErr = waitErr
 		// Publish the exit before touching the lifecycle lock. Callers holding
 		// process.mu wait on <-exited, so this goroutine must never queue for
 		// that same lock first or the wait deadlocks.
@@ -332,27 +335,31 @@ func (process *ManagedMihomoProcess) startLocked(ctx context.Context) error {
 		}
 		select {
 		case <-exited:
-			return process.startFailure(errExitFailure, stderr.String())
+			return managedMihomoExitFailure(childErr, stderr.String())
 		case <-time.After(min(200*time.Millisecond, max(time.Until(deadline), time.Millisecond))):
+		}
+		// A child can exit between two probes; without this check the loop
+		// would spin until the full startup deadline on a dead process.
+		select {
+		case <-exited:
+			return managedMihomoExitFailure(childErr, stderr.String())
+		default:
 		}
 	}
 }
 
-var errExitFailure = errors.New("child exited")
-
-// startFailure turns a child exit into a bounded reason. A non-zero exit
+// managedMihomoExitFailure turns a child exit into a bounded reason. A non-zero exit
 // normally means the generated configuration was rejected; a zero exit before
 // the controller answered is still reported as a process exit with code 0.
-func (process *ManagedMihomoProcess) startFailure(_ error, stderrText string) error {
+func managedMihomoExitFailure(waitErr error, stderrText string) error {
 	failure := &managedMihomoStartError{sentinel: ErrManagedMihomoExited, code: LocalMihomoReasonProcessExited, exitCode: -1}
-	process.mu.Lock()
-	class := process.lastExit
-	process.mu.Unlock()
-	if code, ok := managedMihomoExitCode(class); ok {
+	if code, ok := managedMihomoExitCode(managedMihomoExitClass(waitErr)); ok {
 		failure.exitCode = code
 	}
 	if stderrIndicatesInvalidConfig(stderrText) {
 		failure.code = LocalMihomoReasonConfigRejected
+	} else if stderrIndicatesPortInUse(stderrText) {
+		failure.code = LocalMihomoReasonPortInUse
 	}
 	return failure
 }
@@ -387,6 +394,15 @@ func stderrIndicatesInvalidConfig(stderrText string) bool {
 	lower := strings.ToLower(stderrText)
 	return strings.Contains(lower, "config") && (strings.Contains(lower, "error") ||
 		strings.Contains(lower, "invalid") || strings.Contains(lower, "yaml") || strings.Contains(lower, "unmarshal"))
+}
+
+// stderrIndicatesPortInUse catches the bind race between the pre-flight port
+// probe and the kernel's own bind, so a controller-port conflict still reports
+// port_in_use instead of an opaque process exit.
+func stderrIndicatesPortInUse(stderrText string) bool {
+	lower := strings.ToLower(stderrText)
+	return strings.Contains(lower, "address already in use") ||
+		(strings.Contains(lower, "bind") && strings.Contains(lower, "permission denied"))
 }
 
 // managedMihomoLogStderr writes a bounded, sanitized diagnostic to the server

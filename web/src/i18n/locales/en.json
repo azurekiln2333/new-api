@@ -10358,7 +10358,10 @@
     "Check the database connection, then retry.": "Check the database connection, then retry.",
     "Retry to deploy the engine again.": "Retry to deploy the engine again.",
     "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.",
-    "Engine status": "Engine status"
+    "Engine status": "Engine status",
+    "Master": "Master",
+    "Instance stopped reporting progress": "Instance stopped reporting progress",
+    "Retry the deployment to restart the engine on this instance.": "Retry the deployment to restart the engine on this instance."
   },
   "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
 }

@@ -131,7 +131,7 @@ func TestManagedMihomoProcessGeneratedConfigMatchesTheEngineSchema(t *testing.T)
 	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
 	controller, _ := stubMihomoController(t)
 	workDir := restrictedWorkDir(t)
-	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: workDir, Controller: stubControllerAddress(t, controller), Startup: 5 * time.Second}
+	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: workDir, Controller: stubControllerAddress(t, controller), externalController: true, Startup: 5 * time.Second}
 	t.Cleanup(process.Stop)
 
 	_, _, err := process.Ensure(context.Background())
@@ -164,7 +164,7 @@ func TestManagedMihomoProcessStartsOnceAnswersItsSecretAndStopsWithTheLifecycle(
 	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
 	controller, auth := stubMihomoController(t)
 	workDir := restrictedWorkDir(t)
-	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: workDir, Controller: stubControllerAddress(t, controller), Startup: 5 * time.Second}
+	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: workDir, Controller: stubControllerAddress(t, controller), externalController: true, Startup: 5 * time.Second}
 	lifecycle, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
@@ -209,7 +209,7 @@ func TestManagedMihomoProcessStartsOnceAnswersItsSecretAndStopsWithTheLifecycle(
 func TestManagedMihomoProcessCleansUpWhenTheParentContextEnds(t *testing.T) {
 	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
 	controller, _ := stubMihomoController(t)
-	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: stubControllerAddress(t, controller), Startup: 5 * time.Second}
+	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: stubControllerAddress(t, controller), externalController: true, Startup: 5 * time.Second}
 	lifecycle, cancel := context.WithCancel(context.Background())
 
 	_, _, err := process.Ensure(lifecycle)
@@ -232,6 +232,10 @@ func TestManagedMihomoProcessReportsAnExitedChild(t *testing.T) {
 
 	_, _, err := process.Ensure(context.Background())
 	assert.ErrorIs(t, err, ErrManagedMihomoExited)
+	info := managedMihomoFailureInfo(err)
+	require.NotNil(t, info.Reason)
+	assert.Equal(t, LocalMihomoReasonProcessExited, info.Reason.Code)
+	assert.Equal(t, "3", info.Reason.Exit)
 	assert.False(t, process.Running())
 }
 
@@ -248,7 +252,7 @@ func TestManagedMihomoProcessTimesOutAndKillsAnUnreadyChild(t *testing.T) {
 func TestManagedMihomoProcessConcurrentEnsureStartsOneChild(t *testing.T) {
 	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n")
 	controller, _ := stubMihomoController(t)
-	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: stubControllerAddress(t, controller), Startup: 5 * time.Second}
+	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: stubControllerAddress(t, controller), externalController: true, Startup: 5 * time.Second}
 	t.Cleanup(process.Stop)
 
 	var mu sync.Mutex

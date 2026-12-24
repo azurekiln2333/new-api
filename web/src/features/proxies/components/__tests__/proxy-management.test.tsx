@@ -679,9 +679,9 @@ test('subscription inventory remains available without a proxy engine', async ()
   await user.click(
     within(settings).getByRole('tab', { name: 'External engine' })
   )
-  expect(
-    await within(settings).findByLabelText('Listener host')
-  ).toHaveValue('mihomo')
+  expect(await within(settings).findByLabelText('Listener host')).toHaveValue(
+    'mihomo'
+  )
   expect(settings).not.toHaveTextContent(/mihomo|clash/i)
   await user.click(within(settings).getByRole('button', { name: 'Cancel' }))
   await waitFor(() =>
@@ -958,7 +958,7 @@ test('node enable failure uses the neutral engine-disabled message instead of a 
   expect(error).not.toHaveTextContent(/mihomo/i)
 })
 
-test('the engine dialog deploys the managed engine to the cluster with a deploy proof and shows every instance state', async () => {
+test('the engine dialog deploys the managed engine to the cluster from the browser session without a proof', async () => {
   const user = setup()
   await screen.findByText('Synthetic proxy')
   await user.click(
@@ -975,23 +975,21 @@ test('the engine dialog deploys the managed engine to the cluster with a deploy 
   await user.click(
     within(settings).getByRole('button', { name: 'Enable cluster engine' })
   )
-  await verifyProxyAction(user)
   await waitFor(() =>
     expect(api.put).toHaveBeenCalledWith(
       '/api/proxy/cluster/mihomo',
       { enabled: true },
-      expect.objectContaining({
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'synthetic-mihomo_deploy-proof' },
-      })
+      expect.objectContaining({ signal: expect.anything() })
     )
   )
-  expect(api.post).toHaveBeenCalledWith(
+  const putOptions = vi.mocked(api.put).mock.calls.at(-1)?.[2] as Record<
+    string,
+    unknown
+  >
+  expect(putOptions.headers).toBeUndefined()
+  expect(api.post).not.toHaveBeenCalledWith(
     '/api/verify',
-    expect.objectContaining({
-      scope: 'proxy.manage',
-      context: { action: 'mihomo_deploy', ids: [] },
-    }),
+    expect.anything(),
     expect.anything()
   )
 })

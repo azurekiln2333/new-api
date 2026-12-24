@@ -78,7 +78,8 @@ def classify(paths: list[str], backend_messages_changed: bool = False) -> dict:
             full_database_matrix = True
         elif filename == "Dockerfile":
             # The pinned upstream kernel tag lives here; changing it must rerun
-            # the real-engine check against the matching binary.
+            # the real-engine check against the matching binary. The Dockerfile
+            # is part of the contract, so a version bump invalidates reuse too.
             result["mihomo_real_engine"] = True
             result.update(backend=True)
         elif is_mihomo_real_engine_path(path):
@@ -288,6 +289,11 @@ def choose_reuse(scope: dict, proof: dict, tree: str, current_contract: str, del
         return set()
     reusable = set()
     for key in JOBS:
+        if key == "mihomo_real_engine":
+            # Real-kernel verification is never reused from another run: its
+            # proof is bound to the pinned binary plus the exact tree, and a
+            # new kernel tag in the Dockerfile has to re-run it.
+            continue
         if not scope[key] or key not in proof.get("jobs", {}):
             continue
         if not exact and delta[key]:

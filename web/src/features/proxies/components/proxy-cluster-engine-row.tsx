@@ -14,6 +14,7 @@ import {
   clusterReasonDetail,
   clusterReasonHint,
   clusterReasonKey,
+  clusterStatusRowReason,
 } from '../lib/mihomo-engine-status'
 
 /**
@@ -51,6 +52,7 @@ export function ProxyClusterEngineRow(props: {
       clusterEngineSummary(query.state.data, false).pending ? 2000 : false,
   })
   const summary = clusterEngineSummary(cluster.data, busy)
+  const rowReason = clusterStatusRowReason(cluster.data?.nodes ?? [])
   if (cluster.isPending) {
     return (
       <div className='text-muted-foreground flex items-center gap-2 text-xs'>
@@ -61,7 +63,10 @@ export function ProxyClusterEngineRow(props: {
   }
   if (cluster.isError) {
     return (
-      <div role='alert' className='text-destructive flex flex-wrap items-center gap-2 text-xs'>
+      <div
+        role='alert'
+        className='text-destructive flex flex-wrap items-center gap-2 text-xs'
+      >
         {t('Failed to load cluster')}
         <Button
           type='button'
@@ -85,19 +90,20 @@ export function ProxyClusterEngineRow(props: {
     setBusy(true)
     setError('')
     try {
-      const authorized = await session.authorize('mihomo_deploy', [])
-      if (!authorized) return
+      const request = session.beginRequest()
       try {
         if (!session.isCurrent()) return
-        await deployMihomo(true, authorized.proof, authorized.request.signal)
+        await deployMihomo(true, request.signal)
         if (session.isCurrent()) await cluster.refetch()
       } finally {
-        authorized.request.finish()
+        request.finish()
       }
     } catch (failure) {
       if (session.isCurrent()) {
         markServerErrorHandled(failure)
-        setError(getServerErrorMessage(failure, t('Failed to deploy the engine')))
+        setError(
+          getServerErrorMessage(failure, t('Failed to deploy the engine'))
+        )
       }
     } finally {
       if (session.isCurrent()) setBusy(false)
@@ -111,13 +117,25 @@ export function ProxyClusterEngineRow(props: {
         aria-label={t('Engine status')}
         className='flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs'
       >
-        <span>{t('Nodes need the cluster engine before they can be used.')}</span>
+        <span>
+          {t('Nodes need the cluster engine before they can be used.')}
+        </span>
         <div className='flex items-center gap-2'>
-          <Button type='button' size='sm' disabled={busy} onClick={() => void deploy()}>
+          <Button
+            type='button'
+            size='sm'
+            disabled={busy}
+            onClick={() => void deploy()}
+          >
             {busy && <Spinner className='size-3' aria-hidden='true' />}
             {t(busy ? 'Enabling…' : 'Enable')}
           </Button>
-          <Button type='button' size='sm' variant='ghost' onClick={props.onOpen}>
+          <Button
+            type='button'
+            size='sm'
+            variant='ghost'
+            onClick={props.onOpen}
+          >
             {t('Engine settings')}
           </Button>
         </div>
@@ -143,18 +161,18 @@ export function ProxyClusterEngineRow(props: {
             total: summary.total,
           })}
         </span>
-        {summary.failure && (
+        {rowReason && (
           <span role='alert' className='text-destructive'>
-            {t(clusterReasonKey(summary.failure))}
-            {clusterReasonDetail(summary.failure, t) &&
-              ` · ${clusterReasonDetail(summary.failure, t)}`}
+            {t(clusterReasonKey(rowReason))}
+            {clusterReasonDetail(rowReason, t) &&
+              ` · ${clusterReasonDetail(rowReason, t)}`}
             {' · '}
-            {clusterReasonHint(summary.failure, t)}
+            {clusterReasonHint(rowReason, t)}
           </span>
         )}
       </div>
       <div className='flex items-center gap-2'>
-        {summary.failure && (
+        {rowReason && (
           <Button
             type='button'
             size='sm'
@@ -165,7 +183,12 @@ export function ProxyClusterEngineRow(props: {
             {t('Retry')}
           </Button>
         )}
-        <Button type='button' size='sm' variant='outline' onClick={props.onOpen}>
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          onClick={props.onOpen}
+        >
           {t('Engine settings')}
         </Button>
       </div>

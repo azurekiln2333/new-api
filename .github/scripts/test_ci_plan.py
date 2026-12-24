@@ -151,14 +151,20 @@ class ProofTests(unittest.TestCase):
                 self.assertFalse(ci_plan.valid_proof(proof, self.run, self.jobs, self.repository))
 
     def test_exact_tree_reuse_requires_current_validation_contract(self):
-        self.assertEqual(ci_plan.choose_reuse(self.scope, self.proof, "tree", "contract", None), set(ci_plan.JOBS))
+        reusable = set(ci_plan.JOBS) - {"mihomo_real_engine"}
+        self.assertEqual(ci_plan.choose_reuse(self.scope, self.proof, "tree", "contract", None), reusable)
         self.assertEqual(ci_plan.choose_reuse(self.scope, self.proof, "tree", "changed-contract", None), set())
         self.assertEqual(ci_plan.choose_reuse(self.scope, self.proof, "different-tree", "contract", None), set())
 
     def test_changed_release_tree_reuses_only_unaffected_jobs(self):
         delta = ci_plan.classify(["web/src/home.tsx"])
         reused = ci_plan.choose_reuse(self.scope, self.proof, "different-tree", "contract", delta)
-        self.assertEqual(reused, {"backend", "db", "mihomo_real_engine"})
+        self.assertEqual(reused, {"backend", "db"})
+
+    def test_real_engine_verification_is_never_reused(self):
+        delta = ci_plan.classify(["web/src/home.tsx"])
+        self.assertNotIn("mihomo_real_engine", ci_plan.choose_reuse(self.scope, self.proof, "tree", "contract", None))
+        self.assertNotIn("mihomo_real_engine", ci_plan.choose_reuse(self.scope, self.proof, "different-tree", "contract", delta))
 
     def test_partial_database_run_cannot_prove_main_full_matrix(self):
         partial = {**self.proof, "jobs": {"db": {"packages": ["./controller"], "full": False}}}

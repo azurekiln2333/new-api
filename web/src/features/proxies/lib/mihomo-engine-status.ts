@@ -17,9 +17,7 @@ export function clusterEngineSummary(
   deploying: boolean
 ): ClusterEngineSummary {
   const nodes = cluster?.nodes ?? []
-  const failed = nodes.filter(
-    (node) => node.online && node.status === 'failed'
-  )
+  const failed = nodes.filter((node) => node.online && node.status === 'failed')
   const pending = nodes.some(
     (node) =>
       node.online &&
@@ -27,7 +25,8 @@ export function clusterEngineSummary(
   )
   const summary: ClusterEngineSummary = {
     enabled: cluster?.local_enabled ?? false,
-    ready: nodes.filter((node) => node.online && node.status === 'ready').length,
+    ready: nodes.filter((node) => node.online && node.status === 'ready')
+      .length,
     total: nodes.length,
     pending: pending || deploying,
     failed: failed.length,
@@ -37,7 +36,6 @@ export function clusterEngineSummary(
   if (reason) summary.failure = reason
   return summary
 }
-
 /** Local storage key remembering whether unreachable instances are shown. */
 export const CLUSTER_HIDDEN_STORAGE_KEY = 'proxies.cluster.showOffline'
 
@@ -51,7 +49,11 @@ export type ClusterNodeStatus =
 
 /** Instances that are offline or never reported cannot be deployed to. */
 export function isClusterNodeOffline(node: ClusterNode): boolean {
-  return !node.online || node.status === 'unavailable' || node.status === 'unresponsive'
+  return (
+    !node.online ||
+    node.status === 'unavailable' ||
+    node.status === 'unresponsive'
+  )
 }
 
 export function readClusterShowOffline(): boolean {
@@ -71,10 +73,7 @@ export function writeClusterShowOffline(value: boolean): void {
 }
 
 /** Status label shown in the per-instance table. */
-export function clusterStatusText(
-  node: ClusterNode,
-  t: TFunction
-): string {
+export function clusterStatusText(node: ClusterNode, t: TFunction): string {
   if (!node.online) return t('Offline')
   switch (node.status) {
     case 'ready':
@@ -146,6 +145,8 @@ export function clusterReasonKey(reason?: ClusterLocalMihomoReason): string {
       return 'Listener failed to bind'
     case 'database_error':
       return 'Database error'
+    case 'unresponsive':
+      return 'Instance stopped reporting progress'
     default:
       return 'Engine failed to start'
   }
@@ -176,7 +177,9 @@ export function clusterReasonHint(
     case 'binary_missing':
       return t('Restart the container so the bundled engine binary is present.')
     case 'workdir_unwritable':
-      return t('Grant the service account write access to the engine directory.')
+      return t(
+        'Grant the service account write access to the engine directory.'
+      )
     case 'port_in_use':
       return t('Stop the process using the controller port, then retry.')
     case 'config_rejected':
@@ -192,7 +195,30 @@ export function clusterReasonHint(
       return t('Free the listener port on this host, then retry.')
     case 'database_error':
       return t('Check the database connection, then retry.')
+    case 'unresponsive':
+      return t('Retry the deployment to restart the engine on this instance.')
     default:
       return t('Retry to deploy the engine again.')
   }
+}
+
+/**
+ * The reason the subscription-nodes status row should surface: a failed
+ * instance first, then an unresponsive one so the row offers a retry instead
+ * of spinning forever.
+ */
+export function clusterStatusRowReason(
+  nodes: ClusterNode[]
+): ClusterLocalMihomoReason | undefined {
+  const failed = nodes.find(
+    (node) => node.online && node.status === 'failed' && node.reason
+  )
+  if (failed?.reason) return failed.reason
+  const stalled = nodes.find(
+    (node) => node.online && node.status === 'unresponsive'
+  )
+  if (stalled) {
+    return stalled.reason ?? { code: 'unresponsive' }
+  }
+  return undefined
 }

@@ -20,7 +20,6 @@ export type ProxyAction =
   | 'node_enable'
   | 'mihomo_settings'
   | 'egress_group_delete'
-  | 'mihomo_deploy'
 
 export interface ProxyView {
   id: number
@@ -162,6 +161,8 @@ export interface ClusterNode {
   online: boolean
   /** Master instances sort first (same rule as the system instances panel). */
   is_master?: boolean
+  /** True for the instance that served this response. */
+  is_local?: boolean
   status:
     | 'disabled'
     | 'pending'
@@ -169,9 +170,12 @@ export interface ClusterNode {
     | 'failed'
     | 'unavailable'
     | 'unresponsive'
+
   phase?: string
   applied: number
   reason?: ClusterLocalMihomoReason
+  /** Nodes this instance could not apply; they stay unavailable here. */
+  skipped?: ClusterLocalMihomoReason[]
 }
 /** Overall row at the top of the subscription nodes tab. */
 export interface ClusterEngineSummary {

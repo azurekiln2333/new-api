@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -13,12 +20,13 @@ import {
 import {
   clusterEngineSummary,
   clusterReasonKey,
+  clusterStatusRowReason,
   readClusterShowOffline,
   writeClusterShowOffline,
 } from '../../lib/mihomo-engine-status'
-import { ProxyClusterEngineRow } from '../proxy-cluster-engine-row'
-import { MihomoSettingsDialog } from '../mihomo-settings-dialog'
 import type { ProxyCluster } from '../../types'
+import { MihomoSettingsDialog } from '../mihomo-settings-dialog'
+import { ProxyClusterEngineRow } from '../proxy-cluster-engine-row'
 
 const clients: QueryClient[] = []
 
@@ -67,6 +75,8 @@ function clusterFixture(): ProxyCluster {
         name: 'hk-1',
         domain: 'hk-1.example.invalid',
         online: true,
+        is_master: false,
+        is_local: false,
         status: 'ready',
         applied: 3,
       },
@@ -74,6 +84,8 @@ function clusterFixture(): ProxyCluster {
         name: 'us-1',
         domain: '',
         online: true,
+        is_master: false,
+        is_local: false,
         status: 'failed',
         applied: 0,
         reason: { code: 'binary_missing' },
@@ -82,6 +94,8 @@ function clusterFixture(): ProxyCluster {
         name: 'lost-1',
         domain: '',
         online: false,
+        is_master: false,
+        is_local: false,
         status: 'unavailable',
         applied: 0,
       },
@@ -199,9 +213,7 @@ test('cluster engine tab lists instances with reason and hides offline until tog
   expect(within(dialog).getByText('lost-1')).toBeVisible()
   expect(readClusterShowOffline()).toBe(true)
   // The failure reason also renders a retry action in the summary.
-  expect(
-    within(dialog).getByRole('button', { name: 'Retry' })
-  ).toBeVisible()
+  expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeVisible()
 })
 
 test('external engine tab renders its actions in the dialog footer only on that tab', async () => {
@@ -221,18 +233,145 @@ test('external engine tab renders its actions in the dialog footer only on that 
   await waitFor(() =>
     expect(within(dialog).getByLabelText('Controller URL')).toBeVisible()
   )
-  expect(
-    await within(dialog).findByLabelText('Controller URL')
-  ).toBeVisible()
+  expect(await within(dialog).findByLabelText('Controller URL')).toBeVisible()
   expect(
     within(dialog).getByRole('button', { name: 'Sync nodes' })
   ).toBeVisible()
   expect(
     within(dialog).getByRole('button', { name: 'Save settings' })
   ).toBeVisible()
+  expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeVisible()
+})
+
+test('sync nodes stays enabled with unchanged settings and locks only while the form has unsaved edits', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (String(url).includes('/api/proxy/mihomo')) {
+      return {
+        data: {
+          success: true,
+          data: { ...settings, controller_url: 'http://127.0.0.1:9090' },
+        },
+      }
+    }
+    return { data: { success: true, data: clusterFixture() } }
+  })
+  renderQuery(
+    <MihomoSettingsDialog open onOpenChange={() => {}} onSaved={() => {}} />
+  )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Proxy engine settings',
+  })
+  await user.click(within(dialog).getByRole('tab', { name: 'External engine' }))
+  const sync = await within(dialog).findByRole('button', {
+    name: 'Sync nodes',
+  })
+  expect(sync).toBeEnabled()
+  const port = within(dialog).getByLabelText('Listener port base')
+  await user.clear(port)
+  await user.type(port, '17891')
+  expect(sync).toBeDisabled()
+})
+
+test('the subscriptions list renders the master tag first and marks the local instance', async () => {
+  const nodes = [
+    {
+      name: 'alpha',
+      domain: '',
+      online: true,
+      is_master: false,
+      is_local: true,
+      status: 'ready' as const,
+      applied: 1,
+    },
+    {
+      name: 'zulu',
+      domain: '',
+      online: true,
+      is_master: true,
+      is_local: false,
+      status: 'ready' as const,
+      applied: 1,
+    },
+  ]
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (String(url).includes('/api/proxy/cluster')) {
+      return {
+        data: { success: true, data: { local_enabled: true, nodes } },
+      }
+    }
+    return { data: { success: true, data: settings } }
+  })
+  renderQuery(
+    <MihomoSettingsDialog open onOpenChange={() => {}} onSaved={() => {}} />
+  )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Proxy engine settings',
+  })
+  const rows = await within(dialog).findAllByRole('row')
+  expect(rows[1]).toHaveTextContent('zulu')
+  expect(rows[1]).toHaveTextContent('Master')
+  expect(rows[2]).toHaveTextContent('alpha')
+  expect(rows[2]).toHaveTextContent('Local')
+})
+
+test('skipped nodes are named with their reason in the instance table', async () => {
+  const nodes = [
+    {
+      name: 'hk-1',
+      domain: '',
+      online: true,
+      is_master: false,
+      is_local: false,
+      status: 'ready' as const,
+      applied: 1,
+      skipped: [{ code: 'node_invalid', node: 'node:7' }],
+    },
+  ]
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (String(url).includes('/api/proxy/cluster')) {
+      return {
+        data: { success: true, data: { local_enabled: true, nodes } },
+      }
+    }
+    return { data: { success: true, data: settings } }
+  })
+  renderQuery(
+    <MihomoSettingsDialog open onOpenChange={() => {}} onSaved={() => {}} />
+  )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Proxy engine settings',
+  })
+  expect(await within(dialog).findByText(/node:7/)).toBeVisible()
+})
+
+test('an unresponsive instance surfaces a reason and a retry button in the subscriptions status row', async () => {
+  const nodes = [
+    {
+      name: 'hk-1',
+      domain: '',
+      online: true,
+      is_master: false,
+      is_local: true,
+      status: 'unresponsive' as const,
+      applied: 0,
+    },
+  ]
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (String(url).includes('/api/proxy/cluster')) {
+      return {
+        data: { success: true, data: { local_enabled: true, nodes } },
+      }
+    }
+    return { data: { success: true, data: settings } }
+  })
+  const onOpen = vi.fn()
+  renderQuery(<ProxyClusterEngineRow onOpen={onOpen} />)
   expect(
-    within(dialog).getByRole('button', { name: 'Cancel' })
+    await screen.findByText(/Instance stopped reporting progress/)
   ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+  expect(clusterStatusRowReason(nodes)?.code).toBe('unresponsive')
 })
 
 test('the subscription nodes engine status row offers enable when disabled and opens the dialog', async () => {
@@ -271,6 +410,8 @@ test('polling refreshes while a deployment is pending and stops once every insta
         name: 'hk-1',
         domain: '',
         online: true,
+        is_master: false,
+        is_local: false,
         status: 'pending',
         phase: 'starting',
         applied: 0,

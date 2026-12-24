@@ -10358,7 +10358,10 @@
     "Check the database connection, then retry.": "請檢查資料庫連線後重試。",
     "Retry to deploy the engine again.": "請重試以重新部署引擎。",
     "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "啟用叢集引擎會覆蓋已儲存的外部控制器位址，停用後恢復。",
-    "Engine status": "引擎狀態"
+    "Engine status": "引擎狀態",
+    "Master": "主控",
+    "Instance stopped reporting progress": "實例不再回報進度",
+    "Retry the deployment to restart the engine on this instance.": "重新部署可在該實例上重新啟動引擎。"
   },
   "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化"
 }

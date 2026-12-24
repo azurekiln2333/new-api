@@ -22,7 +22,6 @@ import {
 } from '../lib/mihomo-engine-status'
 import type {
   ClusterEngineSummary,
-  ClusterNode,
   MihomoSettings,
   ProxyCluster,
 } from '../types'
@@ -81,8 +80,13 @@ export function ClusterEnginePanel(props: {
   // Master first, then local, then natural name order; the list sorts the same
   // way as the system instances panel.
   const sorted = [...nodes].sort((a, b) => {
-    const rank = (node: ClusterNode) => (node.is_master ? 0 : 1)
-    return rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true })
+    if (Boolean(a.is_master) !== Boolean(b.is_master)) {
+      return a.is_master ? -1 : 1
+    }
+    if (Boolean(a.is_local) !== Boolean(b.is_local)) {
+      return a.is_local ? -1 : 1
+    }
+    return a.name.localeCompare(b.name, undefined, { numeric: true })
   })
   const visible = showOffline
     ? sorted
@@ -192,7 +196,19 @@ export function ClusterEnginePanel(props: {
             <tbody>
               {visible.map((node) => (
                 <tr key={node.name} className='border-t' data-node={node.name}>
-                  <td className='p-2 break-all'>{node.name}</td>
+                  <td className='p-2 break-all'>
+                    <span>{node.name}</span>
+                    {node.is_master && (
+                      <Badge variant='secondary' className='ms-1'>
+                        {t('Master')}
+                      </Badge>
+                    )}
+                    {node.is_local && (
+                      <Badge variant='outline' className='ms-1'>
+                        {t('Local')}
+                      </Badge>
+                    )}
+                  </td>
                   <td className='p-2 break-all'>
                     {node.domain ? (
                       node.domain
@@ -222,6 +238,20 @@ export function ClusterEnginePanel(props: {
                           {clusterReasonHint(node.reason, t)}
                         </span>
                       </>
+                    )}
+                    {node.skipped && node.skipped.length > 0 && (
+                      <span className='text-destructive mt-1 block font-medium'>
+                        {node.skipped.map((skip) => (
+                          <span
+                            key={`${skip.code}-${skip.node ?? ''}`}
+                            className='block'
+                          >
+                            {t(clusterReasonKey(skip))}
+                            {clusterReasonDetail(skip, t) &&
+                              ` · ${clusterReasonDetail(skip, t)}`}
+                          </span>
+                        ))}
+                      </span>
                     )}
                   </td>
                   <td className='p-2'>{node.applied}</td>
@@ -266,7 +296,9 @@ export function MihomoExternalSettingsFields(props: {
             id='mihomo-controller'
             type='url'
             value={props.controllerURL}
-            onChange={(event) => props.onControllerURLChange(event.target.value)}
+            onChange={(event) =>
+              props.onControllerURLChange(event.target.value)
+            }
             placeholder='http://127.0.0.1:9090'
             maxLength={2048}
           />
@@ -279,7 +311,9 @@ export function MihomoExternalSettingsFields(props: {
             onChange={(event) => props.onSecretChange(event.target.value)}
             disabled={props.clearSecret}
             autoComplete='new-password'
-            placeholder={props.settings.secret_configured ? t('Configured') : ''}
+            placeholder={
+              props.settings.secret_configured ? t('Configured') : ''
+            }
             maxLength={8192}
           />
         </div>
@@ -314,7 +348,9 @@ export function MihomoExternalSettingsFields(props: {
             <Checkbox
               id='mihomo-clear-secret'
               checked={props.clearSecret}
-              onCheckedChange={(value) => props.onClearSecretChange(value === true)}
+              onCheckedChange={(value) =>
+                props.onClearSecretChange(value === true)
+              }
             />
             <Label htmlFor='mihomo-clear-secret'>
               {t('Clear saved controller secret')}
@@ -348,7 +384,7 @@ export function MihomoExternalSettingsActions(props: {
   onCancel: () => void
   onSave: () => void
   onSync: () => void
-  syncEnabled: boolean
+  syncDisabled: boolean
 }) {
   const { t } = useTranslation()
   if (!props.settings) return null
@@ -357,7 +393,9 @@ export function MihomoExternalSettingsActions(props: {
       <Button
         type='button'
         variant='outline'
-        disabled={props.busy || !props.syncEnabled || !props.settings.controller_url}
+        disabled={
+          props.busy || props.syncDisabled || !props.settings.controller_url
+        }
         onClick={props.onSync}
       >
         {t('Sync nodes')}

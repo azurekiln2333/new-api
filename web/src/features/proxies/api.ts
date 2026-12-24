@@ -295,13 +295,14 @@ export async function getProxyCluster(
 
 export async function deployMihomo(
   enabled: boolean,
-  proof: string,
-  signal: AbortSignal
+  signal?: AbortSignal
 ): Promise<ProxyCluster> {
+  // Enabling, disabling and retrying the engine is authorized by the root
+  // browser session alone, so a retry never pops a verification dialog.
   const response = await api.put<Envelope<ProxyCluster>>(
     '/api/proxy/cluster/mihomo',
     { enabled },
-    proofOptions(proof, signal)
+    { signal }
   )
   return resultData(response.data)
 }

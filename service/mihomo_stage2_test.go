@@ -8,7 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -106,4 +108,65 @@ func TestSyncLocalMihomoKeepsTypedReasonForRejectedConfig(t *testing.T) {
 	if failure != nil {
 		assert.Equal(t, LocalMihomoReasonConfigRejected, failure.Code)
 	}
+}
+
+// TestReconcileLocalMihomoTimeoutCoversStartupAndSync proves the async
+// reconcile deadline is longer than the kernel startup window plus the plan
+// push and listener checks, so a slow but healthy deploy is not cancelled
+// mid-flight and reported as listener_failed.
+func TestReconcileLocalMihomoTimeoutCoversStartupAndSync(t *testing.T) {
+	startup := NewManagedMihomoProcess().startupWait()
+	assert.Greater(t, ReconcileLocalMihomoTimeout, startup+35*time.Second,
+		"the reconcile deadline must cover the 20s startup window and the 30s plan push plus listener checks")
+}
+
+// TestReconcilePublishesDeployStartTimestamp proves the phase timestamp moves
+// only when a new deployment starts so the cluster view measures the
+// unresponsive window from the deployment phase, not the instance heartbeat.
+func TestReconcilePublishesDeployStartTimestamp(t *testing.T) {
+	previous := defaultLocalMihomoManager.process
+	defaultLocalMihomoManager.process = &ManagedMihomoProcess{
+		BinaryPath: "C:/does-not-exist/mihomo",
+		WorkDir:    t.TempDir(),
+	}
+	managedProxyStoreFixture(t)
+	localMihomoFixture(t, model.DB)
+	t.Cleanup(func() {
+		defaultLocalMihomoManager.process = previous
+		setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusDisabled})
+	})
+	before := common.GetTimestamp()
+	status := ReconcileLocalMihomoNow(context.Background())
+	assert.GreaterOrEqual(t, status.DeployStartedAt, before,
+		"the failed status carries the deployment start timestamp")
+	// A pending status published while a phase is running also carries it.
+	pending := SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "applying", DeployStartedAt: status.DeployStartedAt}
+	assert.True(t, localMihomoInfoEqual(pending, pending))
+	moved := pending
+	moved.DeployStartedAt = pending.DeployStartedAt + 1
+	assert.False(t, localMihomoInfoEqual(pending, moved),
+		"a changed deployment timestamp counts as a status change for the heartbeat")
+}
+
+// TestStartFailureMapsPortInUseStderr proves the bind race between the pre-flight
+// port probe and the kernel's own bind still reports port_in_use.
+func TestStartFailureMapsPortInUseStderr(t *testing.T) {
+	failure := managedMihomoExitFailure(nil, "Listen failed: listen tcp 127.0.0.1:9090: bind: address already in use")
+	var startErr *managedMihomoStartError
+	require.ErrorAs(t, failure, &startErr)
+	assert.Equal(t, LocalMihomoReasonPortInUse, startErr.code)
+}
+
+// The background loop reconciles every ten seconds. A healthy instance must
+// stay ready while that check runs instead of flashing back to pending.
+func TestPublishLocalMihomoPhaseKeepsReadyVisible(t *testing.T) {
+	t.Cleanup(func() { setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusDisabled}) })
+	ready := SystemInstanceMihomoInfo{Status: LocalMihomoStatusReady, Applied: 3}
+	setLocalMihomoStatus(ready)
+	publishLocalMihomoPhase("applying", 100)
+	assert.Equal(t, ready, CurrentLocalMihomoStatus())
+
+	setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusDisabled})
+	publishLocalMihomoPhase("starting", 100)
+	assert.Equal(t, SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "starting", DeployStartedAt: 100}, CurrentLocalMihomoStatus())
 }

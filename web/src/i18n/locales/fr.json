@@ -10358,7 +10358,10 @@
     "Check the database connection, then retry.": "Vérifiez la connexion à la base de données, puis réessayez.",
     "Retry to deploy the engine again.": "Réessayez pour redéployer le moteur.",
     "Enabling the cluster engine overrides the saved external controller address. Disabling restores it.": "L'activation du moteur en cluster remplace l'adresse du contrôleur externe enregistrée. La désactivation la restaure.",
-    "Engine status": "État du moteur"
+    "Engine status": "État du moteur",
+    "Master": "Maître",
+    "Instance stopped reporting progress": "L'instance n'a plus signalé de progression",
+    "Retry the deployment to restart the engine on this instance.": "Relancez le déploiement pour redémarrer le moteur sur cette instance."
   },
   "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit"
 }

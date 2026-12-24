@@ -6,8 +6,6 @@ import type { Page, Request } from '@playwright/test'
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
-const rootPassword = process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!'
-
 interface ProxyClusterView {
   local_enabled: boolean
   nodes: {
@@ -30,73 +28,7 @@ interface EgressEndpointView {
   relay_url: string
 }
 
-async function securityProof(
-  page: Page,
-  action: string,
-  ids: number[]
-): Promise<string> {
-  const response = await apiRequest<{ proof_token: string }>(
-    page,
-    '/api/verify',
-    {
-      method: 'POST',
-      data: {
-        method: 'password',
-        password: rootPassword,
-        scope: 'proxy.manage',
-        context: { action, ids },
-      },
-    }
-  )
-  if (!response.data?.proof_token) {
-    throw new Error(`Proxy management verification did not issue a proof for ${action}`)
-  }
-  return response.data.proof_token
-}
-
-function watchVerifyRequest(page: Page): Promise<Request> {
-  return page.waitForRequest(
-    (request) =>
-      new URL(request.url()).pathname === '/api/verify' &&
-      request.method() === 'POST'
-  )
-}
-
-async function verifyProxyAction(
-  page: Page,
-  proofPromise: Promise<Request>,
-  action: string,
-  expectInteractive: boolean
-): Promise<void> {
-  const dialog = page.getByRole('dialog', {
-    name: 'Security verification',
-    exact: true,
-  })
-  if (expectInteractive) {
-    await expect(dialog).toBeVisible()
-    await dialog
-      .getByLabel('Password', { exact: true })
-      .and(page.locator('input'))
-      .fill(rootPassword)
-    await expect(
-      dialog.getByRole('button', { name: 'Verify', exact: true })
-    ).toBeEnabled()
-    await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
-    await expect(dialog).toHaveCount(0)
-  } else {
-    await expect(dialog).toHaveCount(0)
-  }
-  const body = (await proofPromise).postDataJSON() as {
-    scope: string
-    context: { action: string }
-  }
-  expect(body.scope).toBe('proxy.manage')
-  expect(body.context.action).toBe(action)
-}
-
-async function waitForClusterNode(
-  page: Page
-): Promise<ProxyClusterView> {
+async function waitForClusterNode(page: Page): Promise<ProxyClusterView> {
   await expect
     .poll(async () => {
       const cluster = await apiRequest<ProxyClusterView>(
@@ -119,10 +51,8 @@ for (const width of [1440, 375]) {
     const initialCluster = await waitForClusterNode(page)
     const node = initialCluster.nodes[0]!
     if (initialCluster.local_enabled) {
-      const proof = await securityProof(page, 'mihomo_deploy', [])
       await apiRequest(page, '/api/proxy/cluster/mihomo', {
         method: 'PUT',
-        headers: { 'X-Security-Proof': proof },
         data: { enabled: false },
       })
     }
@@ -166,7 +96,15 @@ for (const width of [1440, 375]) {
         dialog.getByRole('row').filter({ hasText: node.name }).first()
       ).toBeVisible()
 
-      const enableProof = watchVerifyRequest(page)
+      // Enabling or retrying is authorized by the root browser session alone:
+      // watch for the PUT and assert no verification request or dialog appears.
+      const verificationRequests: string[] = []
+      const onRequest = (request: Request): void => {
+        if (new URL(request.url()).pathname === '/api/verify') {
+          verificationRequests.push(request.url())
+        }
+      }
+      page.on('request', onRequest)
       const enableResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === '/api/proxy/cluster/mihomo' &&
@@ -175,13 +113,12 @@ for (const width of [1440, 375]) {
       await dialog
         .getByRole('button', { name: 'Enable cluster engine', exact: true })
         .click()
-      await verifyProxyAction(
-        page,
-        enableProof,
-        'mihomo_deploy',
-        !initialCluster.local_enabled
-      )
       expect((await enableResponse).ok()).toBe(true)
+      page.off('request', onRequest)
+      expect(verificationRequests).toHaveLength(0)
+      await expect(
+        page.getByRole('dialog', { name: 'Security verification' })
+      ).toHaveCount(0)
       // The PUT returns immediately; the button switches to the in-progress
       // label while the backend reconciles.
       await expect(
@@ -218,7 +155,9 @@ for (const width of [1440, 375]) {
         .getByRole('button', { name: 'Close', exact: true })
         .first()
         .click()
-      await page.getByRole('tab', { name: 'Subscriptions', exact: true }).click()
+      await page
+        .getByRole('tab', { name: 'Subscriptions', exact: true })
+        .click()
       await expect(
         page.getByRole('region', { name: 'Engine status', exact: true })
       ).toBeVisible()
@@ -226,7 +165,6 @@ for (const width of [1440, 375]) {
         page.getByRole('button', { name: 'Engine settings', exact: true })
       ).toBeVisible()
 
-      const disableProof = watchVerifyRequest(page)
       const disableResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === '/api/proxy/cluster/mihomo' &&
@@ -235,10 +173,15 @@ for (const width of [1440, 375]) {
       await dialog
         .getByRole('button', { name: 'Disable cluster engine', exact: true })
         .click()
-      await verifyProxyAction(page, disableProof, 'mihomo_deploy', false)
       expect((await disableResponse).ok()).toBe(true)
       await expect(
-        dialog.getByRole('button', { name: 'Enable cluster engine', exact: true })
+        page.getByRole('dialog', { name: 'Security verification' })
+      ).toHaveCount(0)
+      await expect(
+        dialog.getByRole('button', {
+          name: 'Enable cluster engine',
+          exact: true,
+        })
       ).toBeVisible()
 
       const disabled = await apiRequest<ProxyClusterView>(
@@ -252,10 +195,8 @@ for (const width of [1440, 375]) {
         '/api/proxy/cluster'
       )
       if (current.data?.local_enabled) {
-        const proof = await securityProof(page, 'mihomo_deploy', [])
         await apiRequest(page, '/api/proxy/cluster/mihomo', {
           method: 'PUT',
-          headers: { 'X-Security-Proof': proof },
           data: { enabled: false },
         })
       }

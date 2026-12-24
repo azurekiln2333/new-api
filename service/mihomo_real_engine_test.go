@@ -69,13 +69,14 @@ func TestRealMihomoRejectsTheLegacyInlineRuleList(t *testing.T) {
 	require.Error(t, err, "mihomo -t must reject the legacy inline rule list")
 	assert.NotContains(t, output, "test is successful", "mihomo -t must not accept the legacy document: %s", output)
 
-	// The same check accepts the document the product generates.
+	// The same check accepts the document the product generates. The real
+	// kernel starts the generated boot config and answers on its own controller;
+	// that config.yaml is then checked by `mihomo -t`.
 	generatedWorkDir := restrictedWorkDir(t)
-	controllerStub, _ := stubMihomoController(t)
-	process := &ManagedMihomoProcess{BinaryPath: fakeMihomoBinary(t, "#!/bin/sh\nexec sleep 60\n"), WorkDir: generatedWorkDir, Controller: stubControllerAddress(t, controllerStub), Startup: 5 * time.Second}
+	process := &ManagedMihomoProcess{BinaryPath: binary, WorkDir: generatedWorkDir, Controller: unusedLocalControllerAddress(t), Startup: 20 * time.Second}
+	t.Cleanup(process.Stop)
 	_, _, err = process.Ensure(context.Background())
-	require.NoError(t, err)
-	process.Stop()
+	require.NoError(t, err, "the generated boot config must start the real kernel")
 	generatedConfig := filepath.Join(generatedWorkDir, "config.yaml")
 	output, err = runMihomoCheck(context.Background(), binary, generatedWorkDir, generatedConfig)
 	require.NoError(t, err, "mihomo -t must accept the generated boot config: %s", output)

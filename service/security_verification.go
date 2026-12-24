@@ -128,12 +128,13 @@ type ProxyManagementContext struct {
 
 // proxyManagementActions is the closed vocabulary of proven proxy actions.
 // Low-risk actions (probe, quality check, egress domain and group create or
-// update, mihomo sync) are authorized by the root browser session alone and
-// no longer accept a proxy.manage proof, so they are absent here.
+// update, mihomo sync, engine deploy or retry) are authorized by the root
+// browser session alone and no longer accept a proxy.manage proof, so they are
+// absent here.
 var proxyManagementActions = []string{
 	"create", "update", "delete", "batch_create", "batch_delete",
 	"import", "export", "subscription_import", "node_enable",
-	"mihomo_settings", "mihomo_deploy", "egress_group_delete",
+	"mihomo_settings", "egress_group_delete",
 }
 
 // NodeUpdateContext binds a node update proof to the trigger mode and the
