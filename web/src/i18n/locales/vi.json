@@ -1,11 +1,4 @@
 {
-  "AI review failed": "Kiểm duyệt AI thất bại",
-  "AI review: allowed": "Kiểm duyệt AI: cho phép",
-  "AI review: violation": "Kiểm duyệt AI: vi phạm",
-  "All audit outcomes": "Tất cả kết quả kiểm toán",
-  "Prohibited words blocked": "Từ cấm đã bị chặn",
-  "Prohibited words suspected": "Nghi ngờ từ cấm",
-  "Security audit outcome": "Kết quả kiểm toán bảo mật",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -2136,6 +2129,7 @@
     "Connection settings changed. Fetch models again to refresh the list.": "Cấu hình kết nối đã thay đổi. Hãy lấy lại danh sách mô hình.",
     "Connection status": "Trạng thái kết nối",
     "Connection successful": "Kết nối thành công",
+    "Connection test failed": "Kiểm tra kết nối thất bại",
     "Consecutive numbers change differently from the language-model replies in the reference bank. Program-generated, sorted or shuffled numbers often do this. No ranking was produced.": "Các số liên tiếp thay đổi khác với phản hồi của mô hình ngôn ngữ trong ngân hàng tham chiếu. Số do chương trình tạo, sắp xếp hoặc xáo trộn thường có biểu hiện này. Không có xếp hạng nào được tạo.",
     "Console": "Bảng điều khiển",
     "Console area": "Khu vực bảng điều khiển",
@@ -8335,11 +8329,15 @@
     "Sora": "Sora",
     "Sort": "Sắp xếp",
     "Sort A-Z": "Sắp xếp A-Z",
+    "Sort by": "Sắp xếp theo",
     "Sort by ID": "Sắp xếp theo ID",
     "Sort by priority to drag channels": "Sắp xếp theo độ ưu tiên để kéo kênh",
     "Sort channels by": "Sắp xếp kênh theo",
     "Sort Order": "Thứ tự sắp xếp",
     "Sort priority": "Ưu tiên sắp xếp",
+    "Sort: Bound accounts": "Sắp xếp: tài khoản liên kết",
+    "Sort: Latency": "Sắp xếp: độ trễ",
+    "Sort: Name": "Sắp xếp: tên",
     "Source": "Nguồn",
     "Source address": "Địa chỉ nguồn",
     "Source diff": "So sánh mã nguồn",
@@ -8732,6 +8730,7 @@
     "Tencent": "Tencent",
     "Termination requested": "Yêu cầu chấm dứt",
     "Test": "Kiểm tra",
+    "Test passed: {{detail}}": "Kiểm tra đạt: {{detail}}",
     "Test {{count}} matching models": "Kiểm thử {{count}} mô hình phù hợp",
     "Test {{count}} selected": "Kiểm tra {{count}} mục đã chọn",
     "Test {{name}}": "Kiểm tra {{name}}",
@@ -10365,12 +10364,5 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán",
-  "Test passed: {{detail}}": "Kiểm tra đạt: {{detail}}",
-  "Sort by": "Sắp xếp theo",
-  "Sort: Name": "Sắp xếp: tên",
-  "Sort: Latency": "Sắp xếp: độ trễ",
-  "Sort: Bound accounts": "Sắp xếp: tài khoản liên kết",
-  "Connection test failed": "Kiểm tra kết nối thất bại"
+  }
 }

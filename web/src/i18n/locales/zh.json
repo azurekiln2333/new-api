@@ -1,11 +1,4 @@
 {
-  "AI review failed": "AI 审核失败",
-  "AI review: allowed": "AI 审核：放行",
-  "AI review: violation": "AI 审核：违规",
-  "All audit outcomes": "全部审计结果",
-  "Prohibited words blocked": "违禁词已拦截",
-  "Prohibited words suspected": "违禁词疑似",
-  "Security audit outcome": "安全审计结果",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -2136,6 +2129,7 @@
     "Connection settings changed. Fetch models again to refresh the list.": "连接配置已更改，请重新获取模型列表。",
     "Connection status": "连接状态",
     "Connection successful": "连接成功",
+    "Connection test failed": "连接测试失败",
     "Consecutive numbers change differently from the language-model replies in the reference bank. Program-generated, sorted or shuffled numbers often do this. No ranking was produced.": "连续数字的变化方式与参考库中语言模型的回复不同；程序生成、排序或打乱的数字常有这种情形，因此没有生成排序结果。",
     "Console": "控制台",
     "Console area": "控制台区域",
@@ -8335,11 +8329,15 @@
     "Sora": "Sora",
     "Sort": "排序",
     "Sort A-Z": "按 A-Z 排序",
+    "Sort by": "排序",
     "Sort by ID": "使用 ID 排序",
     "Sort by priority to drag channels": "按优先级排序后可拖拽渠道",
     "Sort channels by": "渠道排序依据",
     "Sort Order": "排序",
     "Sort priority": "排序优先级",
+    "Sort: Bound accounts": "排序：绑定账号数",
+    "Sort: Latency": "排序：延迟",
+    "Sort: Name": "排序：名称",
     "Source": "来源",
     "Source address": "源地址",
     "Source diff": "源码差异",
@@ -8732,6 +8730,7 @@
     "Tencent": "腾讯",
     "Termination requested": "终止请求",
     "Test": "测试",
+    "Test passed: {{detail}}": "测试通过：{{detail}}",
     "Test {{count}} matching models": "测试 {{count}} 个匹配模型",
     "Test {{count}} selected": "测试 {{count}} 个已选择项",
     "Test {{name}}": "测试 {{name}}",
@@ -10365,12 +10364,5 @@
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
     "Zoom": "缩放"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化",
-  "Test passed: {{detail}}": "测试通过：{{detail}}",
-  "Sort by": "排序",
-  "Sort: Name": "排序：名称",
-  "Sort: Latency": "排序：延迟",
-  "Sort: Bound accounts": "排序：绑定账号数",
-  "Connection test failed": "连接测试失败"
+  }
 }

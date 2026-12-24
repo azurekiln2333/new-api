@@ -1,11 +1,4 @@
 {
-  "AI review failed": "AI review failed",
-  "AI review: allowed": "AI review: allowed",
-  "AI review: violation": "AI review: violation",
-  "All audit outcomes": "All audit outcomes",
-  "Prohibited words blocked": "Prohibited words blocked",
-  "Prohibited words suspected": "Prohibited words suspected",
-  "Security audit outcome": "Security audit outcome",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -2136,6 +2129,7 @@
     "Connection settings changed. Fetch models again to refresh the list.": "Connection settings changed. Fetch models again to refresh the list.",
     "Connection status": "Connection status",
     "Connection successful": "Connection successful",
+    "Connection test failed": "Connection test failed",
     "Consecutive numbers change differently from the language-model replies in the reference bank. Program-generated, sorted or shuffled numbers often do this. No ranking was produced.": "Consecutive numbers change differently from the language-model replies in the reference bank. Program-generated, sorted or shuffled numbers often do this. No ranking was produced.",
     "Console": "Console",
     "Console area": "Console area",
@@ -8335,11 +8329,15 @@
     "Sora": "Sora",
     "Sort": "Sort",
     "Sort A-Z": "Sort A-Z",
+    "Sort by": "Sort by",
     "Sort by ID": "Sort by ID",
     "Sort by priority to drag channels": "Sort by priority to drag channels",
     "Sort channels by": "Sort channels by",
     "Sort Order": "Sort Order",
     "Sort priority": "Sort priority",
+    "Sort: Bound accounts": "Sort: Bound accounts",
+    "Sort: Latency": "Sort: Latency",
+    "Sort: Name": "Sort: Name",
     "Source": "Source",
     "Source address": "Source address",
     "Source diff": "Source diff",
@@ -8732,6 +8730,7 @@
     "Tencent": "Tencent",
     "Termination requested": "Termination requested",
     "Test": "Test",
+    "Test passed: {{detail}}": "Test passed: {{detail}}",
     "Test {{count}} matching models": "Test {{count}} matching models",
     "Test {{count}} selected": "Test {{count}} selected",
     "Test {{name}}": "Test {{name}}",
@@ -10365,12 +10364,5 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
-  "Test passed: {{detail}}": "Test passed: {{detail}}",
-  "Sort by": "Sort by",
-  "Sort: Name": "Sort: Name",
-  "Sort: Latency": "Sort: Latency",
-  "Sort: Bound accounts": "Sort: Bound accounts",
-  "Connection test failed": "Connection test failed"
+  }
 }

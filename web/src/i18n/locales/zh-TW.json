@@ -1,11 +1,4 @@
 {
-  "AI review failed": "AI 審核失敗",
-  "AI review: allowed": "AI 審核：放行",
-  "AI review: violation": "AI 審核：違規",
-  "All audit outcomes": "全部審計結果",
-  "Prohibited words blocked": "違禁詞已攔截",
-  "Prohibited words suspected": "違禁詞疑似",
-  "Security audit outcome": "安全審計結果",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -2136,6 +2129,7 @@
     "Connection settings changed. Fetch models again to refresh the list.": "連線設定已變更，請重新取得模型清單。",
     "Connection status": "連線狀態",
     "Connection successful": "連接成功",
+    "Connection test failed": "連線測試失敗",
     "Consecutive numbers change differently from the language-model replies in the reference bank. Program-generated, sorted or shuffled numbers often do this. No ranking was produced.": "連續數字的變化方式與參考庫中語言模型的回覆不同；程式產生、排序或打亂的數字常有這種情形，因此沒有產生排序結果。",
     "Console": "控制台",
     "Console area": "控制台區域",
@@ -8335,11 +8329,15 @@
     "Sora": "Sora",
     "Sort": "排序",
     "Sort A-Z": "依 A-Z 排序",
+    "Sort by": "排序",
     "Sort by ID": "使用 ID 排序",
     "Sort by priority to drag channels": "依優先級排序後可拖曳通道",
     "Sort channels by": "通道排序依據",
     "Sort Order": "排序",
     "Sort priority": "排序優先級",
+    "Sort: Bound accounts": "排序：綁定帳號數",
+    "Sort: Latency": "排序：延遲",
+    "Sort: Name": "排序：名稱",
     "Source": "來源",
     "Source address": "來源位址",
     "Source diff": "原始碼差异",
@@ -8732,6 +8730,7 @@
     "Tencent": "騰訊",
     "Termination requested": "終止請求",
     "Test": "測試",
+    "Test passed: {{detail}}": "測試通過：{{detail}}",
     "Test {{count}} matching models": "測試 {{count}} 個匹配模型",
     "Test {{count}} selected": "測試 {{count}} 個已選擇項",
     "Test {{name}}": "測試 {{name}}",
@@ -10365,12 +10364,5 @@
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
     "Zoom": "縮放"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化",
-  "Test passed: {{detail}}": "測試通過：{{detail}}",
-  "Sort by": "排序",
-  "Sort: Name": "排序：名稱",
-  "Sort: Latency": "排序：延遲",
-  "Sort: Bound accounts": "排序：綁定帳號數",
-  "Connection test failed": "連線測試失敗"
+  }
 }

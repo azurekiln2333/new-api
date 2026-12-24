@@ -1,11 +1,4 @@
 {
-  "AI review failed": "Échec de la revue IA",
-  "AI review: allowed": "Revue IA : autorisé",
-  "AI review: violation": "Revue IA : violation",
-  "All audit outcomes": "Tous les résultats d'audit",
-  "Prohibited words blocked": "Mots interdits bloqués",
-  "Prohibited words suspected": "Mots interdits suspects",
-  "Security audit outcome": "Résultat d'audit de sécurité",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -2136,6 +2129,7 @@
     "Connection settings changed. Fetch models again to refresh the list.": "La connexion a changé. Récupérez à nouveau la liste des modèles.",
     "Connection status": "État de la connexion",
     "Connection successful": "Connexion réussie",
+    "Connection test failed": "Échec du test de connexion",
     "Consecutive numbers change differently from the language-model replies in the reference bank. Program-generated, sorted or shuffled numbers often do this. No ranking was produced.": "Les nombres consécutifs évoluent différemment des réponses des modèles de langage de la banque de référence. Les nombres générés par programme, triés ou mélangés présentent souvent ce comportement. Aucun classement n'a été produit.",
     "Console": "Console",
     "Console area": "Zone de console",
@@ -8335,11 +8329,15 @@
     "Sora": "Sora",
     "Sort": "Trier",
     "Sort A-Z": "Trier de A à Z",
+    "Sort by": "Trier par",
     "Sort by ID": "Trier par ID",
     "Sort by priority to drag channels": "Triez par priorité pour déplacer les canaux",
     "Sort channels by": "Trier les canaux par",
     "Sort Order": "Ordre de tri",
     "Sort priority": "Priorité de tri",
+    "Sort: Bound accounts": "Trier : comptes liés",
+    "Sort: Latency": "Trier : latence",
+    "Sort: Name": "Trier : nom",
     "Source": "Source",
     "Source address": "Adresse de la source",
     "Source diff": "Différence du code source",
@@ -8732,6 +8730,7 @@
     "Tencent": "Tencent",
     "Termination requested": "Arrêt demandé",
     "Test": "Tester",
+    "Test passed: {{detail}}": "Test réussi : {{detail}}",
     "Test {{count}} matching models": "Tester les {{count}} modèles correspondants",
     "Test {{count}} selected": "Tester {{count}} sélectionné(s)",
     "Test {{name}}": "Tester {{name}}",
@@ -10365,12 +10364,5 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit",
-  "Test passed: {{detail}}": "Test réussi : {{detail}}",
-  "Sort by": "Trier par",
-  "Sort: Name": "Trier : nom",
-  "Sort: Latency": "Trier : latence",
-  "Sort: Bound accounts": "Trier : comptes liés",
-  "Connection test failed": "Échec du test de connexion"
+  }
 }
