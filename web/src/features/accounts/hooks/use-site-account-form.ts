@@ -27,25 +27,27 @@ export type SiteAccountController = {
   step: number
   setStep: (step: number) => void
   pending: boolean
+  onStart: (platform: SiteAccountPlatform) => void
   onNext: () => void
   onChangeConnection: (value: string) => void
   onSubmit: () => void
 }
 
 /**
- * Three-step site account form controller: platform, connection method,
- * details. Shared by the accounts drawer and the channel check-in panel.
+ * Site account form controller. The drawer picks the platform (step 0); this
+ * form owns the connection method (step 1) and the account details (step 2).
  */
 export function useSiteAccountForm(props: {
   platform: SiteAccountPlatform
   siteUrl?: string
   account?: Account
+  initialStep?: number
   onSaved: () => void
 }): SiteAccountController {
   const { t } = useTranslation()
   const client = useQueryClient()
   const scope = useAccountRequestScope()
-  const [step, setStep] = useState(props.account ? 2 : 0)
+  const [step, setStep] = useState(props.account ? 2 : (props.initialStep ?? 0))
   const [seed] = useState(() => props)
   const editing = Boolean(seed.account)
   const savedSecrets = siteAccountSavedSecrets(seed.account)
@@ -109,11 +111,16 @@ export function useSiteAccountForm(props: {
     form.clearErrors()
   }
 
-  async function nextStep(): Promise<void> {
-    if (step === 0) {
-      if (await form.trigger('platform')) setStep(1)
-      return
+  function start(nextPlatform: SiteAccountPlatform): void {
+    if (nextPlatform !== form.getValues('platform')) {
+      // Secrets typed for one site type never travel to the other.
+      form.setValue('platform', nextPlatform)
+      changeConnection('password')
     }
+    setStep(1)
+  }
+
+  function nextStep(): void {
     const values = form.getValues()
     const missing = siteAccountMissingCredential(
       values.platform,
@@ -127,7 +134,7 @@ export function useSiteAccountForm(props: {
       })
       return
     }
-    if (!(await form.trigger('name'))) return
+    form.clearErrors()
     setStep(2)
   }
 
@@ -140,9 +147,8 @@ export function useSiteAccountForm(props: {
     setStep,
     pending: mutation.isPending,
     onChangeConnection: changeConnection,
-    onNext: () => {
-      void nextStep()
-    },
+    onStart: start,
+    onNext: nextStep,
     onSubmit: () => {
       void form.handleSubmit(() => {
         const missing = siteAccountMissingCredential(
@@ -152,6 +158,7 @@ export function useSiteAccountForm(props: {
           editing ? { editing: true, saved: savedSecrets } : undefined
         )
         if (missing) {
+          if (!editing) setStep(1)
           form.setError(missing as keyof SiteAccountForm, {
             message: t('Account credentials are required'),
           })
