@@ -569,6 +569,24 @@ func ReleaseSystemTaskLock(taskID string, lockedBy string) error {
 	return ReleaseSystemTaskLockWithContext(context.Background(), taskID, lockedBy)
 }
 
+// AcquireSystemTaskTypeLock takes the per-type lease the system task runner
+// uses, for work that has no task row of its own (the total-capacity sweeper).
+// It returns the lease token to release with ReleaseSystemTaskTypeLock, or
+// false when another node holds it.
+func AcquireSystemTaskTypeLock(taskType string, lockedBy string, lockUntil int64) (bool, error) {
+	acquired, _, err := acquireSystemTaskLock(taskType, taskType, lockedBy, common.GetTimestamp(), lockUntil)
+	if err != nil || !acquired {
+		return false, err
+	}
+	return true, nil
+}
+
+// ReleaseSystemTaskTypeLock releases a lease taken by AcquireSystemTaskTypeLock.
+func ReleaseSystemTaskTypeLock(taskType string, lockedBy string) error {
+	result := DB.Where("type = ? AND locked_by = ?", taskType, lockedBy).Delete(&SystemTaskLock{})
+	return result.Error
+}
+
 // ReleaseSystemTaskLockWithContext retains the exact owner and anchor guards.
 func ReleaseSystemTaskLockWithContext(ctx context.Context, taskID string, lockedBy string) error {
 	if strings.EqualFold(strings.TrimSpace(taskID), optionsSyncAnchorTaskID) || strings.EqualFold(strings.TrimSpace(lockedBy), optionsSyncAnchorLockedBy) {

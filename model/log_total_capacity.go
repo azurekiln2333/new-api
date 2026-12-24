@@ -21,11 +21,17 @@ import (
 // Measured is false when any counted table cannot be estimated; callers then
 // leave every row alone.
 type LogTotalCapacityMeasurement struct {
-	Bytes       int64
-	Measured    bool
-	Sampled     int
-	Tables      map[string]int64
-	avgRowBytes map[string]float64
+	Bytes         int64
+	Measured      bool
+	Sampled       int
+	Tables        map[string]int64
+	avgRowBytes   map[string]float64
+	tableRows     map[string]int64
+	tableRowBytes map[string]float64
+	// ReclaimableBytes is the part of Bytes the sweeper can actually lower:
+	// append-only tables (archived hourly totals, legacy acknowledgements,
+	// content protections) are shown in Bytes but never drive a delete.
+	ReclaimableBytes int64
 }
 
 // LogTotalCapacityStatus is the admin-facing result of the last capacity
@@ -74,6 +80,19 @@ const (
 	logTotalCapacitySampleRows = 1000
 	// logTotalCapacityCacheTTL keeps a measurement for at least ten minutes.
 	logTotalCapacityCacheTTL = 10 * time.Minute
+	// logTotalCapacityCountPageRows caps one primary-key page of a SQLite
+	// row count; the walk never issues a whole-table COUNT(*).
+	logTotalCapacityCountPageRows = 1000
+	// logTotalCapacityCountMaxPages bounds that walk so a huge table reports
+	// unknown instead of being scanned.
+	logTotalCapacityCountMaxPages = 256
+)
+
+// Table names used by the per-table row correction keys.
+const (
+	logTotalCapacityTableLogs          = "logs"
+	logTotalCapacityTableUsageEvents   = "usage_events"
+	logTotalCapacityTableContentDetail = "log_request_details"
 )
 
 var logTotalCapacity = struct {
@@ -81,21 +100,34 @@ var logTotalCapacity = struct {
 	status     LogTotalCapacityStatus
 	cache      *logTotalCapacityCachedMeasurement
 	correction logTotalCapacityDelta
+	// cursor is the last (created_at, id) position a deletion pass reached when
+	// every walked row was blocked. It resets whenever the archive boundary
+	// changes, since a newly archived hour may admit earlier rows.
+	cursorCreatAt  int64
+	cursorID       int
+	cursorBoundary int64
 }{}
 
-// logTotalCapacityCachedMeasurement is the last full estimate plus the row
-// deltas observed since it was taken. Between measurements the estimate is
-// adjusted by deleted and inserted rows instead of re-scanning the tables.
+// logTotalCapacityCachedMeasurement is the last full estimate plus the per
+// table row counts corrected since it was taken. Each table is priced with its
+// own sampled average row width.
 type logTotalCapacityCachedMeasurement struct {
 	measurement LogTotalCapacityMeasurement
 	at          time.Time
-	avgRowBytes map[string]float64
+	rowBytes    map[string]float64
+	addedRows   map[string]int64
+	deletedRows map[string]int64
 }
 
 type logTotalCapacityDelta struct {
-	deletedRows int64
-	addedRows   int64
-	avgRowBytes float64
+	addedRows   map[string]int64
+	deletedRows map[string]int64
+	avgRowBytes map[string]float64
+	// untouched keeps the historical scalar pair for callers that do not name
+	// a table (the archive and request-content paths).
+	added   int64
+	deleted int64
+	avg     float64
 }
 
 // logTotalCapacityMeasurementRunner is the swappable measurement seam so tests
@@ -145,29 +177,30 @@ func resetLogTotalCapacityState() {
 	logTotalCapacity.status = LogTotalCapacityStatus{}
 	logTotalCapacity.cache = nil
 	logTotalCapacity.correction = logTotalCapacityDelta{}
+	logTotalCapacity.cursorCreatAt = 0
+	logTotalCapacity.cursorID = 0
+	logTotalCapacity.cursorBoundary = 0
 	logTotalCapacity.Unlock()
 	drainLogTotalCapacityPressure()
 }
 
 // notifyLogTotalCapacityWrite adjusts the cached estimate for live row
-// insertions/deletions between measurements. It is cheap (no SQL) and keeps
-// the decision fresh while the full estimate is cached for ten minutes.
+// insertions/deletions between measurements. The three-argument form is kept
+// for callers that only have the raw row delta; production callbacks go
+// through notifyLogTotalCapacityTableWrite so each table prices its own rows.
 func notifyLogTotalCapacityWrite(addedRows, deletedRows int64, avgRowBytes float64) {
 	if addedRows == 0 && deletedRows == 0 {
 		return
 	}
 	logTotalCapacity.Lock()
-	if avgRowBytes <= 0 {
-		avgRowBytes = logTotalCapacity.correction.avgRowBytes
+	if avgRowBytes > 0 {
+		logTotalCapacity.correction.avg = avgRowBytes
 	}
 	if addedRows > 0 {
-		logTotalCapacity.correction.addedRows += addedRows
+		logTotalCapacity.correction.added += addedRows
 	}
 	if deletedRows > 0 {
-		logTotalCapacity.correction.deletedRows += deletedRows
-	}
-	if avgRowBytes > 0 {
-		logTotalCapacity.correction.avgRowBytes = avgRowBytes
+		logTotalCapacity.correction.deleted += deletedRows
 	}
 	cached := logTotalCapacity.cache
 	logTotalCapacity.Unlock()
@@ -181,14 +214,54 @@ func notifyLogTotalCapacityWrite(addedRows, deletedRows int64, avgRowBytes float
 	}
 }
 
+// notifyLogTotalCapacityTableWrite adjusts the cached estimate for one table's
+// live rows. addedRows and deletedRows are signed deltas for that table only.
+func notifyLogTotalCapacityTableWrite(table string, addedRows, deletedRows int64) {
+	if table == "" || (addedRows == 0 && deletedRows == 0) {
+		return
+	}
+	logTotalCapacity.Lock()
+	ensureLogTotalCapacityDeltaMapsLocked()
+	if addedRows > 0 {
+		logTotalCapacity.correction.addedRows[table] += addedRows
+	} else if addedRows < 0 {
+		logTotalCapacity.correction.deletedRows[table] += -addedRows
+	}
+	if deletedRows > 0 {
+		logTotalCapacity.correction.deletedRows[table] += deletedRows
+	}
+	cached := logTotalCapacity.cache
+	logTotalCapacity.Unlock()
+	if cached == nil || cached.measurement.Bytes <= 0 {
+		return
+	}
+	estimate := cachedEstimateLocked()
+	ceiling := operation_setting.LogTotalCapacityBytes()
+	if ceiling > 0 && estimate >= ceiling*logTotalCapacityTargetPercent/100 {
+		recordLogTotalCapacityPressure()
+	}
+}
+
+func ensureLogTotalCapacityDeltaMapsLocked() {
+	if logTotalCapacity.correction.addedRows == nil {
+		logTotalCapacity.correction.addedRows = map[string]int64{}
+	}
+	if logTotalCapacity.correction.deletedRows == nil {
+		logTotalCapacity.correction.deletedRows = map[string]int64{}
+	}
+	if logTotalCapacity.correction.avgRowBytes == nil {
+		logTotalCapacity.correction.avgRowBytes = map[string]float64{}
+	}
+}
+
 // recordLogTotalCapacityDeleteCounts feeds the live correction for rows the
-// sweeper itself just deleted.
+// sweeper itself just deleted (untyped archive and request-content paths).
 func recordLogTotalCapacityDeleteCounts(deletedRows int64) {
 	if deletedRows <= 0 {
 		return
 	}
 	logTotalCapacity.Lock()
-	logTotalCapacity.correction.deletedRows += deletedRows
+	logTotalCapacity.correction.deleted += deletedRows
 	logTotalCapacity.Unlock()
 }
 
@@ -202,20 +275,61 @@ func cachedEstimateUnlocked() int64 {
 	if logTotalCapacity.cache == nil {
 		return 0
 	}
-	base := logTotalCapacity.cache.measurement.Bytes
-	avg := logTotalCapacity.correction.avgRowBytes
-	if avg <= 0 {
-		for _, value := range logTotalCapacity.cache.avgRowBytes {
-			avg += value
+	cached := logTotalCapacity.cache
+	estimate := cached.measurement.Bytes
+	for table, rows := range cached.measurement.tableRows {
+		rowBytes := cached.rowBytes[table]
+		if rowBytes <= 0 {
+			continue
 		}
-		if len(logTotalCapacity.cache.avgRowBytes) > 0 {
-			avg /= float64(len(logTotalCapacity.cache.avgRowBytes))
+		current := rows + logTotalCapacity.correction.addedRows[table] - logTotalCapacity.correction.deletedRows[table]
+		if current < 0 {
+			current = 0
+		}
+		estimate += int64(float64(current-rows) * rowBytes)
+	}
+	untyped := logTotalCapacity.correction.added - logTotalCapacity.correction.deleted
+	if untyped != 0 {
+		avg := logTotalCapacity.correction.avg
+		if avg <= 0 && len(cached.rowBytes) > 0 {
+			for _, value := range cached.rowBytes {
+				avg += value
+			}
+			avg /= float64(len(cached.rowBytes))
+		}
+		if avg > 0 {
+			estimate += int64(float64(untyped) * avg)
 		}
 	}
-	if avg <= 0 {
-		return base
+	if estimate < 0 {
+		return 0
 	}
-	estimate := base + int64(float64(logTotalCapacity.correction.addedRows-logTotalCapacity.correction.deletedRows)*avg)
+	return estimate
+}
+
+// cachedReclaimableEstimateUnlocked mirrors cachedEstimateUnlocked over the
+// reclaimable part only: append-only tables are counted in the displayed total
+// but never drive a delete decision.
+func cachedReclaimableEstimateUnlocked() int64 {
+	if logTotalCapacity.cache == nil {
+		return 0
+	}
+	cached := logTotalCapacity.cache
+	estimate := cached.measurement.ReclaimableBytes
+	for table, rows := range cached.measurement.tableRows {
+		if appendOnlyLogStorageTables[table] {
+			continue
+		}
+		rowBytes := cached.rowBytes[table]
+		if rowBytes <= 0 {
+			continue
+		}
+		current := rows + logTotalCapacity.correction.addedRows[table] - logTotalCapacity.correction.deletedRows[table]
+		if current < 0 {
+			current = 0
+		}
+		estimate += int64(float64(current-rows) * rowBytes)
+	}
 	if estimate < 0 {
 		return 0
 	}
@@ -281,8 +395,10 @@ func measureLogStorageBytesCached(ctx context.Context, force bool) (LogTotalCapa
 	cached := logTotalCapacity.cache
 	if !force && cached != nil && time.Since(cached.at) < logTotalCapacityCacheTTL {
 		estimate := cachedEstimateUnlocked()
+		reclaimable := cachedReclaimableEstimateUnlocked()
 		measurement := cached.measurement
 		measurement.Bytes = estimate
+		measurement.ReclaimableBytes = reclaimable
 		logTotalCapacity.Unlock()
 		return measurement, nil
 	}
@@ -294,22 +410,39 @@ func measureLogStorageBytesCached(ctx context.Context, force bool) (LogTotalCapa
 	if err != nil {
 		return LogTotalCapacityMeasurement{Tables: measurement.Tables}, err
 	}
+	rowBytes := map[string]float64{}
+	if len(measurement.tableRowBytes) > 0 {
+		for table, value := range measurement.tableRowBytes {
+			rowBytes[table] = value
+		}
+	} else if len(measurement.avgRowBytes) > 0 {
+		for table, value := range measurement.avgRowBytes {
+			rowBytes[table] = value
+		}
+	}
 	logTotalCapacity.Lock()
-	logTotalCapacity.cache = &logTotalCapacityCachedMeasurement{measurement: measurement, at: time.Now(), avgRowBytes: measurement.avgRowBytes}
-	logTotalCapacity.correction = logTotalCapacityDelta{avgRowBytes: averageTableRowBytes(measurement.avgRowBytes)}
+	logTotalCapacity.cache = &logTotalCapacityCachedMeasurement{
+		measurement: measurement, at: time.Now(), rowBytes: rowBytes,
+		addedRows: map[string]int64{}, deletedRows: map[string]int64{},
+	}
+	logTotalCapacity.correction = logTotalCapacityDelta{
+		addedRows: map[string]int64{}, deletedRows: map[string]int64{}, avgRowBytes: map[string]float64{},
+	}
+	for table, value := range rowBytes {
+		logTotalCapacity.correction.avgRowBytes[table] = value
+	}
 	logTotalCapacity.Unlock()
 	return measurement, nil
 }
 
-func averageTableRowBytes(perTable map[string]float64) float64 {
-	if len(perTable) == 0 {
-		return 0
-	}
-	total := 0.0
-	for _, value := range perTable {
-		total += value
-	}
-	return total / float64(len(perTable))
+// appendOnlyLogStorageTables are counted in the displayed total but never
+// shrink during a sweep. They are excluded from the reclaimable ceiling
+// decision so the sweeper can never keep deleting logs to compensate for bytes
+// that cannot be freed.
+var appendOnlyLogStorageTables = map[string]bool{
+	"usage_event_archive_hours":       true,
+	"usage_legacy_acknowledgements":   true,
+	"log_request_content_protections": true,
 }
 
 // countedLogStorageTables lists the tables GetLogStorageTables shows. The
@@ -332,26 +465,35 @@ func countedLogStorageTables() []string {
 
 // measureLogTotalCapacityEstimate estimates every counted table from statistics
 // plus a bounded primary-key sample. Any table that cannot be estimated marks
-// the whole measurement unmeasured so nothing is deleted.
+// the whole measurement unmeasured so nothing is deleted. A table whose row
+// count cannot be established without a whole-table scan is unmeasured too:
+// a missing estimate must never be mistaken for an empty table.
 func measureLogTotalCapacityEstimate(ctx context.Context) (LogTotalCapacityMeasurement, error) {
-	measurement := LogTotalCapacityMeasurement{Tables: map[string]int64{}, avgRowBytes: map[string]float64{}}
-	estimated := false
+	measurement := LogTotalCapacityMeasurement{
+		Tables: map[string]int64{}, avgRowBytes: map[string]float64{},
+		tableRows: map[string]int64{}, tableRowBytes: map[string]float64{},
+	}
 	for _, name := range countedLogStorageTables() {
 		bytes, rows, avg, ok, err := estimateLogTableLiveBytes(ctx, name)
 		if err != nil {
 			return LogTotalCapacityMeasurement{Tables: measurement.Tables}, err
 		}
 		if !ok {
-			continue
+			measurement.Measured = false
+			return measurement, nil
 		}
-		estimated = true
 		measurement.Tables[name] = bytes
 		measurement.Bytes += bytes
+		if !appendOnlyLogStorageTables[name] {
+			measurement.ReclaimableBytes += bytes
+		}
+		measurement.tableRows[name] = rows
 		if rows > 0 {
 			measurement.avgRowBytes[name] = avg
+			measurement.tableRowBytes[name] = avg
 		}
 	}
-	measurement.Measured = estimated
+	measurement.Measured = true
 	return measurement, nil
 }
 
@@ -399,15 +541,57 @@ func estimateLogTableLiveBytes(ctx context.Context, table string) (int64, int64,
 	return int64(float64(rows) * avg), rows, avg, true, nil
 }
 
-// sqliteTableRowEstimate counts rows with a primary-key range walk (SQLite has
-// no table statistics). It never aggregates column values.
+// sqliteTableRowEstimate counts rows without an unconditional COUNT(*) scan.
+// SQLite has no table statistics, so the count is obtained by probing the
+// primary key in bounded pages: each page asks for at most
+// logTotalCapacityCountPageRows ids. If the table is larger than
+// logTotalCapacityCountMaxPages pages the count is reported as unknown
+// (ok=false) rather than scanned.
 func sqliteTableRowEstimate(ctx context.Context, db *gorm.DB, table string) (int64, bool, error) {
 	quoted := logSQLQuote(db, table)
-	var rows int64
-	if err := db.WithContext(ctx).Raw("SELECT COUNT(*) AS rows FROM " + quoted).Scan(&rows).Error; err != nil {
+	primary := primaryKeyColumn(db, table)
+	if primary == "" {
 		return 0, false, nil
 	}
-	return rows, true, nil
+	quotedPrimary := logSQLQuote(db, primary)
+	var total, lastID int64
+	for page := 0; page < logTotalCapacityCountMaxPages; page++ {
+		var count int64
+		query := "SELECT COUNT(*) AS rows FROM (SELECT " + quotedPrimary + " FROM " + quoted
+		if page > 0 {
+			query += " WHERE " + quotedPrimary + " > ?"
+		}
+		query += " ORDER BY " + quotedPrimary + " LIMIT " + itoa(logTotalCapacityCountPageRows) + ") AS bounded"
+		var err error
+		if page > 0 {
+			err = db.WithContext(ctx).Raw(query, lastID).Scan(&count).Error
+		} else {
+			err = db.WithContext(ctx).Raw(query).Scan(&count).Error
+		}
+		if err != nil {
+			return 0, false, nil
+		}
+		total += count
+		if count < logTotalCapacityCountPageRows {
+			return total, true, nil
+		}
+		var next int64
+		nextQuery := "SELECT COALESCE(MAX(" + quotedPrimary + "), 0) AS next FROM (SELECT " + quotedPrimary + " FROM " + quoted
+		if page > 0 {
+			nextQuery += " WHERE " + quotedPrimary + " > ?"
+		}
+		nextQuery += " ORDER BY " + quotedPrimary + " LIMIT " + itoa(logTotalCapacityCountPageRows) + ") AS bounded"
+		if page > 0 {
+			err = db.WithContext(ctx).Raw(nextQuery, lastID).Scan(&next).Error
+		} else {
+			err = db.WithContext(ctx).Raw(nextQuery).Scan(&next).Error
+		}
+		if err != nil || next <= lastID {
+			return 0, false, nil
+		}
+		lastID = next
+	}
+	return 0, false, nil
 }
 
 func mysqlTableRowEstimate(ctx context.Context, db *gorm.DB, table string) (int64, bool, error) {
@@ -420,13 +604,18 @@ func mysqlTableRowEstimate(ctx context.Context, db *gorm.DB, table string) (int6
 	if row.TableRows.Valid && row.TableRows.Int64 > 0 {
 		return row.TableRows.Int64, true, nil
 	}
-	// InnoDB statistics can be zero right after table creation; a bounded
-	// primary-key range count repairs it without a table scan.
-	var rows int64
-	if err := db.WithContext(ctx).Raw("SELECT COUNT(*) AS rows FROM " + logSQLQuote(db, table)).Scan(&rows).Error; err != nil {
+	// InnoDB statistics can be zero right after table creation or stale after a
+	// bulk load. A zero statistic is not proof the table is empty, and a
+	// COUNT(*) fallback would scan the whole table; report unknown instead so
+	// the measurement refuses to delete on a possibly non-empty table.
+	var exists int64
+	if err := db.WithContext(ctx).Raw("SELECT COUNT(*) AS rows FROM (SELECT 1 FROM " + logSQLQuote(db, table) + " LIMIT 1) AS probe").Scan(&exists).Error; err != nil {
 		return 0, false, nil
 	}
-	return rows, true, nil
+	if exists == 0 {
+		return 0, true, nil
+	}
+	return 0, false, nil
 }
 
 func postgresTableRowEstimate(ctx context.Context, db *gorm.DB, table string) (int64, bool, error) {
@@ -436,14 +625,20 @@ func postgresTableRowEstimate(ctx context.Context, db *gorm.DB, table string) (i
 	if err := db.WithContext(ctx).Raw("SELECT reltuples AS rel_tuples FROM pg_class WHERE oid = to_regclass(?)", table).Scan(&row).Error; err != nil {
 		return 0, false, nil
 	}
-	if row.RelTuples.Valid && row.RelTuples.Float64 >= 0 {
+	if row.RelTuples.Valid && row.RelTuples.Float64 > 0 {
 		return int64(row.RelTuples.Float64), true, nil
 	}
-	var rows int64
-	if err := db.WithContext(ctx).Raw("SELECT COUNT(*) AS rows FROM " + logSQLQuote(db, table)).Scan(&rows).Error; err != nil {
+	// reltuples is -1, 0, or NaN for a freshly created or never analyzed
+	// table. Only a bounded existence probe is allowed here; a zero/unknown
+	// statistic must never be reported as an empty table.
+	var exists int64
+	if err := db.WithContext(ctx).Raw("SELECT COUNT(*) AS rows FROM (SELECT 1 FROM " + logSQLQuote(db, table) + " LIMIT 1) AS probe").Scan(&exists).Error; err != nil {
 		return 0, false, nil
 	}
-	return rows, true, nil
+	if exists == 0 {
+		return 0, true, nil
+	}
+	return 0, false, nil
 }
 
 func clickhouseTableRowEstimate(ctx context.Context, db *gorm.DB, table string) (int64, bool, error) {
@@ -456,7 +651,7 @@ func clickhouseTableRowEstimate(ctx context.Context, db *gorm.DB, table string) 
 	if row.Rows.Valid {
 		return row.Rows.Int64, true, nil
 	}
-	return 0, true, nil
+	return 0, false, nil
 }
 
 // sampleLogTableAverageRowBytes samples at most 1000 rows ordered by primary
@@ -710,7 +905,7 @@ func MaintainLogTotalCapacity(ctx context.Context, now int64, limit int) error {
 		setLogTotalCapacityReason(now, LogTotalCapacityReasonUnmeasurable, 0, 0, 0, 0)
 		return nil
 	}
-	if measurement.Bytes <= ceiling*logTotalCapacityTargetPercent/100 {
+	if measurement.ReclaimableBytes <= ceiling*logTotalCapacityTargetPercent/100 {
 		setLogTotalCapacityReason(now, LogTotalCapacityReasonBelowLimit, 0, 0, 0, 0)
 		return nil
 	}
@@ -742,7 +937,7 @@ func MaintainLogTotalCapacity(ctx context.Context, now int64, limit int) error {
 			break
 		}
 		recordLogTotalCapacityMeasurement(now, measurement, measurement.Measured)
-		if !measurement.Measured || measurement.Bytes <= ceiling*logTotalCapacityTargetPercent/100 {
+		if !measurement.Measured || measurement.ReclaimableBytes <= ceiling*logTotalCapacityTargetPercent/100 {
 			break
 		}
 		// 1) Original request content first: the oldest unlinked payloads are
@@ -754,20 +949,20 @@ func MaintainLogTotalCapacity(ctx context.Context, now int64, limit int) error {
 		}
 		deletedContents += reclaimed
 		if reclaimed > 0 {
-			recordLogTotalCapacityDeleteCounts(reclaimed)
+			notifyLogTotalCapacityTableWrite(logTotalCapacityTableContentDetail, 0, reclaimed)
 			continue
 		}
 		// 2) Usage logs and usage_events detail move together on one time
 		// boundary: archive the oldest complete hour into the hourly totals
-		// before removing any raw detail row, then delete proven usage logs.
+		// before removing any raw detail row, then delete proven usage logs
+		// in the same pass so both sides advance on one boundary.
 		events, err := archiveOldestUsageEventsForTotalCapacity(ctx, now)
 		if err != nil {
 			errs = append(errs, err)
 		}
 		deletedEvents += events
 		if events > 0 {
-			recordLogTotalCapacityDeleteCounts(events)
-			continue
+			notifyLogTotalCapacityTableWrite(logTotalCapacityTableUsageEvents, 0, events)
 		}
 		logs, blockedLogs, err := deleteOldLogsForTotalCapacity(ctx, now, int(remaining))
 		if err != nil {
@@ -779,6 +974,11 @@ func MaintainLogTotalCapacity(ctx context.Context, now int64, limit int) error {
 		select {
 		case <-ctx.Done():
 		case <-timeAfterYield():
+		}
+		if events > 0 && logs == 0 {
+			// The archive moved the boundary; keep looping so the next pass
+			// deletes the logs the new boundary now proves.
+			continue
 		}
 		if logs == 0 {
 			// Nothing was deleted this pass (blocked rows only or lineage not
@@ -799,11 +999,23 @@ func MaintainLogTotalCapacity(ctx context.Context, now int64, limit int) error {
 	ceiling = operation_setting.LogTotalCapacityBytes()
 	reason := LogTotalCapacityReasonSwept
 	switch {
+	case deletedLogs+deletedEvents+deletedContents > 0:
+		// A sweep that reclaimed rows reports swept, regardless of whether the
+		// estimate is now below target or some rows remain blocked.
+		if !final.Measured {
+			reason = LogTotalCapacityReasonUnmeasurable
+		} else if ceiling <= 0 {
+			reason = LogTotalCapacityReasonUnlimited
+		} else if timedOut {
+			reason = LogTotalCapacityReasonContextDone
+		} else {
+			reason = LogTotalCapacityReasonSwept
+		}
 	case !final.Measured:
 		reason = LogTotalCapacityReasonUnmeasurable
 	case ceiling <= 0:
 		reason = LogTotalCapacityReasonUnlimited
-	case final.Bytes <= ceiling*logTotalCapacityTargetPercent/100:
+	case final.ReclaimableBytes <= ceiling*logTotalCapacityTargetPercent/100:
 		if blockedRows > 0 {
 			reason = LogTotalCapacityReasonBlocked
 		} else {
@@ -1041,24 +1253,33 @@ func logTotalCapacityReachedTarget() bool {
 		logTotalCapacity.Unlock()
 		return false
 	}
-	estimate := cachedEstimateUnlocked()
+	estimate := cachedReclaimableEstimateUnlocked()
 	logTotalCapacity.Unlock()
 	return estimate <= ceiling*logTotalCapacityTargetPercent/100
 }
 
 // deleteLogsBatchForCapacityWithLineage removes non-billing rows regardless of
-// lineage and billing rows only when lineage is installed and their timestamp
-// is inside the archived boundary. Without lineage, billing rows stay and are
-// counted as blocked rather than silently skipped.
+// lineage and billing rows only when lineage is installed and the shared proof
+// admits them (verified detail row, or durable archive coverage of the hour).
+// When a whole pass removes nothing because the oldest rows are unprovable, the
+// cursor stays at the last walked row so the next sweep continues behind the
+// blocked prefix instead of rescanning it. The cursor is bound to the archive
+// boundary it was taken under: once the boundary advances, earlier rows may
+// have become provable and the scan restarts from the oldest row.
 func deleteLogsBatchForCapacityWithLineage(ctx context.Context, boundary int64, limit int, lineage bool) (int64, int64, error) {
 	if limit <= 0 {
 		limit = logTotalCapacityBatch
 	}
 	db := LOG_DB.WithContext(ctx)
 	var deleted, blocked int64
-	var lastCreatedAt int64 = -1
-	var lastID int
-	for page := range logTotalCapacityDeletePages {
+	logTotalCapacity.Lock()
+	if logTotalCapacity.cursorBoundary != boundary {
+		logTotalCapacity.cursorCreatAt, logTotalCapacity.cursorID = 0, 0
+	}
+	startCreatedAt, startID := logTotalCapacity.cursorCreatAt, logTotalCapacity.cursorID
+	logTotalCapacity.Unlock()
+	lastCreatedAt, lastID := startCreatedAt, startID
+	for page := 0; page < logTotalCapacityDeletePages; page++ {
 		if ctx.Err() != nil {
 			return deleted, blocked, ctx.Err()
 		}
@@ -1066,7 +1287,7 @@ func deleteLogsBatchForCapacityWithLineage(ctx context.Context, boundary int64, 
 			break
 		}
 		query := db.Model(&Log{}).Order("created_at, id")
-		if lastCreatedAt >= 0 {
+		if lastCreatedAt > 0 || lastID > 0 {
 			query = query.Where("created_at > ? OR (created_at = ? AND id > ?)", lastCreatedAt, lastCreatedAt, lastID)
 		}
 		var rows []Log
@@ -1081,7 +1302,7 @@ func deleteLogsBatchForCapacityWithLineage(ctx context.Context, boundary int64, 
 				return deleted, blocked, ctx.Err()
 			}
 			if logTotalCapacityReachedTarget() {
-				return deleted, blocked, nil
+				break
 			}
 			lastCreatedAt, lastID = rows[i].CreatedAt, rows[i].Id
 			if !logRowDeletableForCapacityWithLineage(ctx, &rows[i], boundary, lineage) {
@@ -1094,18 +1315,32 @@ func deleteLogsBatchForCapacityWithLineage(ctx context.Context, boundary int64, 
 			}
 			if result.RowsAffected > 0 {
 				deleted += result.RowsAffected
-				recordLogTotalCapacityDeleteCounts(result.RowsAffected)
+				notifyLogTotalCapacityTableWrite(logTotalCapacityTableLogs, 0, result.RowsAffected)
 			}
 			if deleted >= int64(limit) {
+				logTotalCapacitySetCursor(lastCreatedAt, lastID, boundary)
 				return deleted, blocked, nil
 			}
 		}
-		_ = page
 		if len(rows) < limit*2 {
 			break
 		}
 	}
+	if deleted == 0 && blocked > 0 && lastCreatedAt > 0 {
+		// Everything walked was unprovable: keep the cursor so the next sweep
+		// resumes behind the blocked prefix.
+		logTotalCapacitySetCursor(lastCreatedAt, lastID, boundary)
+	} else {
+		logTotalCapacitySetCursor(0, 0, boundary)
+	}
 	return deleted, blocked, nil
+}
+
+func logTotalCapacitySetCursor(createdAt int64, id int, boundary int64) {
+	logTotalCapacity.Lock()
+	logTotalCapacity.cursorCreatAt, logTotalCapacity.cursorID = createdAt, id
+	logTotalCapacity.cursorBoundary = boundary
+	logTotalCapacity.Unlock()
 }
 
 // logTotalCapacityDeletePages bounds how many pages of skipped rows one batch

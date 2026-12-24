@@ -80,8 +80,10 @@ func registerLogTotalCapacityWriteCallbacks(db *gorm.DB) {
 			return
 		}
 		switch tx.Statement.Schema.Name {
-		case "Log", "UsageEvent":
-			notifyLogTotalCapacityWrite(max(tx.RowsAffected, 1), 0, 0)
+		case "Log":
+			notifyLogTotalCapacityTableWrite(logTotalCapacityTableLogs, max(tx.RowsAffected, 1), 0)
+		case "UsageEvent":
+			notifyLogTotalCapacityTableWrite(logTotalCapacityTableUsageEvents, max(tx.RowsAffected, 1), 0)
 		}
 	}
 	for _, name := range []string{"log_total_capacity_logs", "log_total_capacity_usage_events"} {
