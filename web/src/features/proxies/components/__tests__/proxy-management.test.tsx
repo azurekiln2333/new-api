@@ -1077,7 +1077,7 @@ test('a managed engine listener keeps its real container host instead of being r
   ).toBeVisible()
   expect(
     screen.getByRole('button', { name: 'Edit Engine listener #11' })
-  ).toBeDisabled()
+  ).toHaveAttribute('aria-disabled', 'true')
   await user.click(
     screen.getByRole('button', { name: 'Actions for Engine listener #11' })
   )

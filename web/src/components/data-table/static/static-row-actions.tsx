@@ -18,64 +18,51 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Pencil, Trash2 } from 'lucide-react'
 
-import { Button } from '@/components/ui/button'
-import {
-  DropdownMenuItem,
-  DropdownMenuShortcut,
-} from '@/components/ui/dropdown-menu'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-
-import { DataTableRowActionMenu } from '../core/row-action-menu'
+import { RowIconButton } from '../core/row-icon-actions'
 
 type StaticRowActionsProps = {
   editLabel: string
   deleteLabel: string
-  menuLabel: string
+  /** Kept for existing call sites; edit and delete are always inline icons. */
+  menuLabel?: string
   onEdit: () => void
   /** Without it the row has nothing to delete and shows only the edit button. */
   onDelete?: () => void
   editDisabled?: boolean
   deleteDisabled?: boolean
+  editDisabledHint?: string
+  deleteDisabledHint?: string
 }
 
 export function StaticRowActions(props: StaticRowActionsProps) {
+  const editBlocked = props.editDisabled === true
+  const deleteBlocked = props.deleteDisabled === true
+  const editTooltip =
+    editBlocked && props.editDisabledHint
+      ? props.editDisabledHint
+      : props.editLabel
+  const deleteTooltip =
+    deleteBlocked && props.deleteDisabledHint
+      ? props.deleteDisabledHint
+      : props.deleteLabel
   return (
     <div className='-ml-1.5 flex min-w-0 flex-nowrap items-center justify-end gap-1'>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              type='button'
-              variant='ghost'
-              size='icon-sm'
-              onClick={props.onEdit}
-              disabled={props.editDisabled}
-              aria-label={props.editLabel}
-              className='shrink-0'
-            >
-              <Pencil className='size-4' aria-hidden='true' />
-            </Button>
-          }
-        />
-        <TooltipContent>{props.editLabel}</TooltipContent>
-      </Tooltip>
+      <RowIconButton
+        label={props.editLabel}
+        tooltip={editTooltip}
+        blocked={editBlocked}
+        icon={<Pencil className='size-4' aria-hidden='true' />}
+        onSelect={props.onEdit}
+      />
       {props.onDelete && (
-        <DataTableRowActionMenu ariaLabel={props.menuLabel}>
-          <DropdownMenuItem
-            onClick={props.onDelete}
-            disabled={props.deleteDisabled}
-            className='text-destructive focus:text-destructive'
-          >
-            {props.deleteLabel}
-            <DropdownMenuShortcut>
-              <Trash2 className='size-4' aria-hidden='true' />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        </DataTableRowActionMenu>
+        <RowIconButton
+          label={props.deleteLabel}
+          tooltip={deleteTooltip}
+          blocked={deleteBlocked}
+          destructive
+          icon={<Trash2 className='size-4' aria-hidden='true' />}
+          onSelect={props.onDelete}
+        />
       )}
     </div>
   )

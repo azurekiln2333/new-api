@@ -266,22 +266,24 @@ export function SessionRulesTable(props: SessionRulesTableProps) {
                       <span
                         className='inline-flex'
                         tabIndex={unavailableReason ? 0 : undefined}
-                      />
+                      >
+                        <Button
+                          variant='ghost'
+                          size='icon-sm'
+                          className='text-destructive hover:text-destructive'
+                          aria-label={t('Clear cache for {{name}}', {
+                            name: rule.name,
+                          })}
+                          disabled={
+                            Boolean(unavailableReason) || props.cacheBusy
+                          }
+                          onClick={() => props.onClearCache(ruleName)}
+                        >
+                          <Eraser className='size-4' aria-hidden='true' />
+                        </Button>
+                      </span>
                     }
-                  >
-                    <Button
-                      variant='ghost'
-                      size='icon-sm'
-                      className='text-muted-foreground'
-                      aria-label={t('Clear cache for {{name}}', {
-                        name: rule.name,
-                      })}
-                      disabled={Boolean(unavailableReason) || props.cacheBusy}
-                      onClick={() => props.onClearCache(ruleName)}
-                    >
-                      <Eraser className='size-4' aria-hidden='true' />
-                    </Button>
-                  </TooltipTrigger>
+                  />
                   <TooltipContent>
                     {unavailableReason || t('Clear cache for this rule')}
                   </TooltipContent>

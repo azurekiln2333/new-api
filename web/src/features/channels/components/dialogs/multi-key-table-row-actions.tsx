@@ -63,6 +63,15 @@ type MultiKeyTableRowActionsProps = {
   onResetQuota: (keyStatus: KeyStatus) => void
 }
 
+function DisabledMenuHint(props: { hint?: string; show: boolean }) {
+  if (!props.show || !props.hint) return null
+  return (
+    <DropdownMenuItem disabled className='text-xs normal-case'>
+      {props.hint}
+    </DropdownMenuItem>
+  )
+}
+
 export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
   const { t } = useTranslation()
   const keyStatus = props.keyStatus
@@ -101,6 +110,16 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
     (props.quotaAvailable
       ? t('Set Quota')
       : t('Per-key budget is not available yet'))
+  const editKeyDisabled =
+    !props.canManage ||
+    !keyStatus.id ||
+    !/^[1-9]\d*$/.test(keyStatus.id) ||
+    !keyStatus.rev
+  const editRoutingDisabled =
+    !props.canManage ||
+    !/^[1-9]\d*$/.test(keyStatus.id ?? '') ||
+    !Number.isSafeInteger(keyStatus.rev) ||
+    (keyStatus.rev ?? 0) < 1
 
   return (
     <div className='-ml-1.5 flex min-w-0 flex-nowrap items-center gap-1'>
@@ -115,8 +134,8 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
               aria-label={isEnabled ? t('Disable') : t('Enable')}
               className={
                 isEnabled
-                  ? 'shrink-0 text-destructive hover:text-destructive'
-                  : 'shrink-0 text-success hover:text-success'
+                  ? 'text-destructive hover:text-destructive shrink-0'
+                  : 'text-success hover:text-success shrink-0'
               }
               onClick={() => {
                 if (!props.canOperate || props.isPowerPending) return
@@ -143,7 +162,7 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
           <Button
             variant='ghost'
             size='icon-sm'
-            className='shrink-0 data-popup-open:bg-muted'
+            className='data-popup-open:bg-muted shrink-0'
           >
             <MoreHorizontal className='size-4' aria-hidden />
           </Button>
@@ -151,111 +170,137 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
       >
         <DropdownMenuGroup>
           {props.onEditKey ? (
-            <DropdownMenuItem
-              disabled={
-                !props.canManage ||
-                !keyStatus.id ||
-                !/^[1-9]\d*$/.test(keyStatus.id) ||
-                !keyStatus.rev
-              }
-              title={noPermissionTitle}
-              onClick={() => {
-                if (
-                  !props.canManage ||
-                  !keyStatus.id ||
-                  !/^[1-9]\d*$/.test(keyStatus.id) ||
-                  !keyStatus.rev
-                ) {
-                  return
-                }
-                props.onEditKey?.(keyStatus)
-              }}
-            >
-              {t('Edit')}
-            </DropdownMenuItem>
+            <>
+              <DropdownMenuItem
+                disabled={editKeyDisabled}
+                title={noPermissionTitle}
+                onClick={() => {
+                  if (editKeyDisabled) return
+                  props.onEditKey?.(keyStatus)
+                }}
+              >
+                {t('Edit')}
+              </DropdownMenuItem>
+              <DisabledMenuHint
+                hint={noPermissionTitle}
+                show={editKeyDisabled}
+              />
+            </>
           ) : (
-            <DropdownMenuItem
-              onClick={() => {
-                if (!props.canManage) return
-                props.onEditModels(keyStatus)
-              }}
-              disabled={!props.canManage}
-              title={noPermissionTitle}
-            >
-              {t('Set Models')}
-            </DropdownMenuItem>
+            <>
+              <DropdownMenuItem
+                onClick={() => {
+                  if (!props.canManage) return
+                  props.onEditModels(keyStatus)
+                }}
+                disabled={!props.canManage}
+                title={noPermissionTitle}
+              >
+                {t('Set Models')}
+              </DropdownMenuItem>
+              <DisabledMenuHint
+                hint={noPermissionTitle}
+                show={!props.canManage}
+              />
+            </>
           )}
           {props.onEditMapping && (
-            <DropdownMenuItem
-              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
-              title={noPermissionTitle}
-              onClick={() => {
-                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
-                props.onEditMapping?.(keyStatus)
-              }}
-            >
-              {t('Model Mapping')}
-            </DropdownMenuItem>
+            <>
+              <DropdownMenuItem
+                disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+                title={noPermissionTitle}
+                onClick={() => {
+                  if (!props.canManage || !keyStatus.id || !keyStatus.rev) {
+                    return
+                  }
+                  props.onEditMapping?.(keyStatus)
+                }}
+              >
+                {t('Model Mapping')}
+              </DropdownMenuItem>
+              <DisabledMenuHint
+                hint={noPermissionTitle}
+                show={!props.canManage}
+              />
+            </>
           )}
           {props.onEditRouting && (
-            <DropdownMenuItem
-              disabled={
-                !props.canManage ||
-                !/^[1-9]\d*$/.test(keyStatus.id ?? '') ||
-                !Number.isSafeInteger(keyStatus.rev) ||
-                (keyStatus.rev ?? 0) < 1
-              }
-              title={noPermissionTitle}
-              onClick={() => {
-                if (
-                  !props.canManage ||
-                  !/^[1-9]\d*$/.test(keyStatus.id ?? '') ||
-                  !Number.isSafeInteger(keyStatus.rev) ||
-                  (keyStatus.rev ?? 0) < 1
-                ) {
-                  return
-                }
-                props.onEditRouting?.(keyStatus)
-              }}
-            >
-              {t('Edit Key routing')}
-            </DropdownMenuItem>
+            <>
+              <DropdownMenuItem
+                disabled={editRoutingDisabled}
+                title={noPermissionTitle}
+                onClick={() => {
+                  if (editRoutingDisabled) return
+                  props.onEditRouting?.(keyStatus)
+                }}
+              >
+                {t('Edit Key routing')}
+              </DropdownMenuItem>
+              <DisabledMenuHint
+                hint={noPermissionTitle}
+                show={editRoutingDisabled}
+              />
+            </>
           )}
           {!props.onEditKey && props.onEditConcurrency && (
-            <DropdownMenuItem
-              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
-              title={noPermissionTitle}
-              onClick={() => {
-                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
-                props.onEditConcurrency?.(keyStatus)
-              }}
-            >
-              {t('Key concurrency limit')}
-            </DropdownMenuItem>
+            <>
+              <DropdownMenuItem
+                disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+                title={noPermissionTitle}
+                onClick={() => {
+                  if (!props.canManage || !keyStatus.id || !keyStatus.rev) {
+                    return
+                  }
+                  props.onEditConcurrency?.(keyStatus)
+                }}
+              >
+                {t('Key concurrency limit')}
+              </DropdownMenuItem>
+              <DisabledMenuHint
+                hint={noPermissionTitle}
+                show={!props.canManage}
+              />
+            </>
           )}
           {!props.onEditKey && props.onEditName && (
-            <DropdownMenuItem
-              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
-              title={noPermissionTitle}
-              onClick={() => {
-                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
-                props.onEditName?.(keyStatus)
-              }}
-            >
-              {t('Name')}
-            </DropdownMenuItem>
+            <>
+              <DropdownMenuItem
+                disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+                title={noPermissionTitle}
+                onClick={() => {
+                  if (!props.canManage || !keyStatus.id || !keyStatus.rev) {
+                    return
+                  }
+                  props.onEditName?.(keyStatus)
+                }}
+              >
+                {t('Name')}
+              </DropdownMenuItem>
+              <DisabledMenuHint
+                hint={noPermissionTitle}
+                show={!props.canManage}
+              />
+            </>
           )}
           {!props.onEditKey && props.onEditRemark && (
-            <DropdownMenuItem
-              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
-              title={noPermissionTitle}
-              onClick={() => {
-                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
-                props.onEditRemark?.(keyStatus)
-              }}
-            >
-              {t('Remark')}
-            </DropdownMenuItem>
+            <>
+              <DropdownMenuItem
+                disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+                title={noPermissionTitle}
+                onClick={() => {
+                  if (!props.canManage || !keyStatus.id || !keyStatus.rev) {
+                    return
+                  }
+                  props.onEditRemark?.(keyStatus)
+                }}
+              >
+                {t('Remark')}
+              </DropdownMenuItem>
+              <DisabledMenuHint
+                hint={noPermissionTitle}
+                show={!props.canManage}
+              />
+            </>
           )}
           <DropdownMenuItem
             onClick={() => {
@@ -268,6 +313,7 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
           >
             {unbindLabel}
           </DropdownMenuItem>
+          <DisabledMenuHint hint={noPermissionTitle} show={!props.canManage} />
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
@@ -288,6 +334,7 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
             {t('Delete')}
             <Trash2 className='size-4' aria-hidden />
           </DropdownMenuItem>
+          <DisabledMenuHint hint={noPermissionTitle} show={!props.canManage} />
         </DropdownMenuGroup>
       </DataTableRowActionMenu>
       <Tooltip>
@@ -296,12 +343,17 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
             <Button
               variant='ghost'
               size='icon-sm'
-              className='shrink-0'
+              className='shrink-0 disabled:pointer-events-auto'
+              focusableWhenDisabled
               onClick={() => {
                 if (!props.canManage || !canInspectQuota) return
                 props.onEditQuota(keyStatus)
               }}
               disabled={!props.canManage || !canInspectQuota}
+              aria-disabled={!props.canManage || !canInspectQuota || undefined}
+              aria-description={
+                !props.canManage || !canInspectQuota ? quotaTitle : undefined
+              }
               title={quotaTitle}
               aria-label={t('Set Quota')}
             >
@@ -317,7 +369,7 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
             <Button
               variant='ghost'
               size='icon-sm'
-              className='shrink-0 aria-disabled:opacity-50'
+              className='shrink-0 disabled:pointer-events-auto aria-disabled:opacity-50'
               focusableWhenDisabled
               onClick={() => {
                 if (!canResetQuota) return

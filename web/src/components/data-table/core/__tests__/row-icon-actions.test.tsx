@@ -16,18 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Pencil, Trash2 } from 'lucide-react'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Pencil, Trash2 } from 'lucide-react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
 
-import {
-  RowIconActions,
-  type RowIconAction,
-} from '../row-icon-actions'
 import { StaticRowActions } from '../../static/static-row-actions'
+import { RowIconActions, type RowIconAction } from '../row-icon-actions'
 
 function RowIconFixture(props: { actions: RowIconAction[] }) {
   return (

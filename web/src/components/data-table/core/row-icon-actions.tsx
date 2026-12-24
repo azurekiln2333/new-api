@@ -41,8 +41,51 @@ export type RowIconAction = {
   disabled?: boolean
   destructive?: boolean
   pending?: boolean
-  /** Rendered as a non-interactive hint line in the overflow menu. */
+  /** Why the action cannot be used; shown in the tooltip and the menu. */
   disabledHint?: string
+}
+
+export function RowIconButton(props: {
+  label: string
+  tooltip: string
+  blocked: boolean
+  pending?: boolean
+  destructive?: boolean
+  icon: ReactNode
+  onSelect: () => void
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type='button'
+            variant='ghost'
+            size='icon-sm'
+            aria-label={props.label}
+            aria-busy={props.pending || undefined}
+            aria-description={props.blocked ? props.tooltip : undefined}
+            aria-disabled={props.blocked || undefined}
+            focusableWhenDisabled
+            disabled={props.blocked}
+            className={cn(
+              'shrink-0 disabled:pointer-events-auto',
+              props.blocked && 'opacity-50',
+              props.destructive && 'text-destructive hover:text-destructive'
+            )}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (props.blocked) return
+              props.onSelect()
+            }}
+          />
+        }
+      >
+        {props.icon}
+      </TooltipTrigger>
+      <TooltipContent>{props.tooltip}</TooltipContent>
+    </Tooltip>
+  )
 }
 
 /**
@@ -60,9 +103,7 @@ export function RowIconActions(props: {
 }) {
   const maxInline = props.maxInline ?? 3
   const visible = props.actions.filter((action) => action.icon)
-  const inline = visible.filter(
-    (action) => action.destructive !== true
-  )
+  const inline = visible.filter((action) => action.destructive !== true)
   const inlineActions = inline.slice(0, maxInline)
   const overflow = visible.filter(
     (action) => !inlineActions.some((item) => item.id === action.id)
@@ -79,39 +120,28 @@ export function RowIconActions(props: {
         props.className
       )}
     >
-      {inlineActions.map((action) => (
-        <Tooltip key={action.id}>
-          <TooltipTrigger
-            render={
-              <Button
-                type='button'
-                variant='ghost'
-                size='icon-sm'
-                aria-label={action.label}
-                aria-busy={action.pending || undefined}
-                disabled={action.disabled || action.pending}
-                className={cn(
-                  'shrink-0',
-                  action.destructive &&
-                    'text-destructive hover:text-destructive'
-                )}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  if (action.disabled || action.pending) return
-                  action.onSelect()
-                }}
-              />
-            }
-          >
-            {action.icon}
-          </TooltipTrigger>
-          <TooltipContent>{action.label}</TooltipContent>
-        </Tooltip>
-      ))}
+      {inlineActions.map((action) => {
+        const blocked = action.disabled === true || action.pending === true
+        const tooltip =
+          blocked && action.disabledHint ? action.disabledHint : action.label
+        return (
+          <RowIconButton
+            key={action.id}
+            label={action.label}
+            tooltip={tooltip}
+            blocked={blocked}
+            pending={action.pending === true}
+            destructive={action.destructive === true}
+            icon={action.icon}
+            onSelect={action.onSelect}
+          />
+        )
+      })}
       {orderedOverflow.length > 0 && (
         <DataTableRowActionMenu
           ariaLabel={props.menuLabel}
           contentClassName={props.menuContentClassName ?? 'w-48'}
+          modal={false}
         >
           <DropdownMenuGroup>
             {orderedOverflow.map((action, index) => (
@@ -133,23 +163,27 @@ export function RowIconActions(props: {
   )
 }
 
-function OverflowItem(props: { action: RowIconAction; showSeparator: boolean }) {
+function OverflowItem(props: {
+  action: RowIconAction
+  showSeparator: boolean
+}) {
   const action = props.action
+  const blocked = action.disabled || action.pending
   return (
     <>
       {props.showSeparator && <DropdownMenuSeparator />}
       <DropdownMenuItem
-        disabled={action.disabled || action.pending}
+        disabled={blocked}
         className={action.destructive ? 'text-destructive' : undefined}
         onSelect={() => {
-          if (action.disabled || action.pending) return
+          if (blocked) return
           action.onSelect()
         }}
       >
         {action.label}
         <DropdownMenuShortcut>{action.icon}</DropdownMenuShortcut>
       </DropdownMenuItem>
-      {action.disabledHint && (
+      {blocked && action.disabledHint && (
         <DropdownMenuItem disabled className='text-xs normal-case'>
           {action.disabledHint}
         </DropdownMenuItem>

@@ -1342,6 +1342,7 @@
     "Built-in defaults follow the client language. Custom messages use the exact text saved.": "內建預設訊息會依照用戶端語言顯示。自訂訊息會使用儲存的原文。",
     "Built-in Device": "內置設備",
     "Built-in is v{{factory}}; delete the custom version to return to it": "內建版本為 v{{factory}}；刪除自訂版本即可恢復",
+    "Built-in plugins cannot be deleted": "內建外掛不能刪除",
     "Built-in pricing may become effective again.": "內建定價可能恢復生效。",
     "Built-in v{{factory}} / marketplace v{{market}}": "內建 v{{factory}} / 市集 v{{market}}",
     "Built-in: phone fingerprint/face, or Windows Hello; External: USB security key": "內置：手機指紋/面部，或 Windows Hello；外部：USB 安全金鑰",

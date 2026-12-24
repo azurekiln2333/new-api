@@ -1342,6 +1342,7 @@
     "Built-in defaults follow the client language. Custom messages use the exact text saved.": "組み込みの既定メッセージはクライアントの言語に従います。カスタムメッセージには保存したテキストがそのまま使われます。",
     "Built-in Device": "内蔵デバイス",
     "Built-in is v{{factory}}; delete the custom version to return to it": "組み込みは v{{factory}} です。カスタム版を削除すると戻ります",
+    "Built-in plugins cannot be deleted": "組み込みプラグインは削除できません",
     "Built-in pricing may become effective again.": "組み込みの料金設定が再び適用される場合があります。",
     "Built-in v{{factory}} / marketplace v{{market}}": "組み込み v{{factory}} / マーケット v{{market}}",
     "Built-in: phone fingerprint/face, or Windows Hello; External: USB security key": "内蔵: 電話の指紋/顔認証、またはWindows Hello。外部: USBセキュリティキー",

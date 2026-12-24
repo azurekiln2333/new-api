@@ -3374,7 +3374,7 @@ test.each([
   )
 
   const quotaAction = await screen.findByRole('button', { name: 'Set Quota' })
-  expect(quotaAction).toBeDisabled()
+  expect(quotaAction).toHaveAttribute('aria-disabled', 'true')
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const bindAction = await screen.findByRole('menuitem', { name: 'Bind User' })

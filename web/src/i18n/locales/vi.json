@@ -1342,6 +1342,7 @@
     "Built-in defaults follow the client language. Custom messages use the exact text saved.": "Thông báo mặc định tích hợp sẵn theo ngôn ngữ của máy khách. Thông báo tùy chỉnh dùng đúng nội dung đã lưu.",
     "Built-in Device": "Thiết bị tích hợp",
     "Built-in is v{{factory}}; delete the custom version to return to it": "Bản tích hợp là v{{factory}}; xóa bản tùy chỉnh để trở lại",
+    "Built-in plugins cannot be deleted": "Không thể xóa plugin tích hợp sẵn",
     "Built-in pricing may become effective again.": "Giá tích hợp có thể có hiệu lực trở lại.",
     "Built-in v{{factory}} / marketplace v{{market}}": "Tích hợp v{{factory}} / chợ v{{market}}",
     "Built-in: phone fingerprint/face, or Windows Hello; External: USB security key": "Tích hợp sẵn: vân tay/khuôn mặt điện thoại, hoặc Windows Hello; Bên ngoài: khóa bảo mật USB",

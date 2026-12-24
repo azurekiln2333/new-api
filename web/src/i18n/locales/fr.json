@@ -1342,6 +1342,7 @@
     "Built-in defaults follow the client language. Custom messages use the exact text saved.": "Les valeurs par défaut suivent la langue du client. Les messages personnalisés reprennent le texte enregistré.",
     "Built-in Device": "Appareil intégré",
     "Built-in is v{{factory}}; delete the custom version to return to it": "La version intégrée est v{{factory}} ; supprimez la version personnalisée pour y revenir",
+    "Built-in plugins cannot be deleted": "Les plugins intégrés ne peuvent pas être supprimés",
     "Built-in pricing may become effective again.": "Les prix intégrés peuvent redevenir actifs.",
     "Built-in v{{factory}} / marketplace v{{market}}": "Intégré v{{factory}} / marché v{{market}}",
     "Built-in: phone fingerprint/face, or Windows Hello; External: USB security key": "Intégré : empreinte digitale/visage du téléphone, ou Windows Hello ; Externe : clé de sécurité USB",

@@ -141,8 +141,7 @@ async function deleteRow(
   name: string
 ) {
   const row = screen.getByRole('row', { name: new RegExp(name) })
-  await user.click(within(row).getByRole('button', { name: 'Open menu' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  await user.click(within(row).getByRole('button', { name: 'Delete' }))
 }
 
 it('keeps a deleted saved price listed as pending deletion with an undo action', async () => {
@@ -155,7 +154,7 @@ it('keeps a deleted saved price listed as pending deletion with an undo action',
   expect(within(row).getByText('Pending deletion')).toBeVisible()
   expect(within(row).getByRole('button', { name: 'Undo' })).toBeVisible()
   expect(
-    within(row).queryByRole('button', { name: 'Open menu' })
+    within(row).queryByRole('button', { name: 'Delete' })
   ).not.toBeInTheDocument()
   expect(onSave).not.toHaveBeenCalled()
 })
@@ -169,7 +168,7 @@ it('restores the saved price into the draft when a pending deletion is undone', 
   await user.click(within(row).getByRole('button', { name: 'Undo' }))
 
   expect(within(row).queryByText('Pending deletion')).not.toBeInTheDocument()
-  expect(within(row).getByRole('button', { name: 'Open menu' })).toBeVisible()
+  expect(within(row).getByRole('button', { name: 'Delete' })).toBeVisible()
   expect(saveButton()).toBeDisabled()
 })
 
@@ -189,7 +188,7 @@ it('offers only the edit action for a model without a saved price', async () => 
 
   expect(within(row).getByRole('button', { name: 'Edit' })).toBeVisible()
   expect(
-    within(row).queryByRole('button', { name: 'Open menu' })
+    within(row).queryByRole('button', { name: 'Delete' })
   ).not.toBeInTheDocument()
 })
 

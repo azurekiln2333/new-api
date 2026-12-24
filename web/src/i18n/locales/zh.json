@@ -1342,6 +1342,7 @@
     "Built-in defaults follow the client language. Custom messages use the exact text saved.": "内置默认消息使用客户端语言。自定义消息使用保存的原文。",
     "Built-in Device": "内置设备",
     "Built-in is v{{factory}}; delete the custom version to return to it": "内置版本为 v{{factory}}；删除自定义版本即可恢复",
+    "Built-in plugins cannot be deleted": "内置插件不能删除",
     "Built-in pricing may become effective again.": "内置定价可能恢复生效。",
     "Built-in v{{factory}} / marketplace v{{market}}": "内置 v{{factory}} / 市场 v{{market}}",
     "Built-in: phone fingerprint/face, or Windows Hello; External: USB security key": "内置：手机指纹/面部，或 Windows Hello；外部：USB 安全密钥",
