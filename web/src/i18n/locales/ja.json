@@ -10343,5 +10343,7 @@
     "Zhipu V4": "Zhipu V 4",
     "Zoom": "ズーム"
   },
-  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
+  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません",
+  "Owner": "所有者",
+  "My keys": "自分のキー"
 }

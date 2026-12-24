@@ -10343,5 +10343,7 @@
     "Zhipu V4": "智谱 V4",
     "Zoom": "缩放"
   },
-  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化"
+  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化",
+  "Owner": "归属",
+  "My keys": "我的密钥"
 }
