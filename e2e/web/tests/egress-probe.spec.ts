@@ -172,6 +172,8 @@ for (const width of [1440, 390]) {
       const body = await response.json()
       for (const item of body?.data?.items ?? []) {
         if (item?.id !== local.id) continue
+        // Only a node with a domain can report a domain failure.
+        item.relay_url = 'https://node.example.invalid'
         item.probe_state = 'failed'
         item.failure_reason = 'http_status'
         item.failure_detail = '502'

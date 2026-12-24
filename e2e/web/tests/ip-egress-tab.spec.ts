@@ -170,10 +170,9 @@ async function nodeOrder(page: Page, width: number): Promise<string[]> {
   return page.locator(selector).evaluateAll(
     (nodes, names) =>
       nodes.map((node) => {
-        const text = node.textContent ?? ''
-        const match = text.trim().match(/^[a-z0-9-]+/)
-        const first = match ? match[0] : text.trim()
-        return names.includes(first) ? first : text.trim()
+        // A table row joins its cells without a separator, so match the prefix.
+        const text = (node.textContent ?? '').trim()
+        return names.find((name) => text.startsWith(name)) ?? text
       }),
     known
   )
@@ -209,9 +208,9 @@ for (const width of [1440, 390]) {
       .toEqual([
         'z-master',
         'domain-broken',
+        ...FILLER_NAMES,
         'heartbeat-only',
         'worker-b',
-        ...FILLER_NAMES,
       ])
     await expect(nodeItem(page, width, 'stale-node')).toHaveCount(0)
     const toggle = page.getByRole('button', { name: 'Show stale (1)' })
@@ -284,11 +283,11 @@ for (const width of [1440, 390]) {
     expect(headerBefore).not.toBeNull()
     expect(tabBefore).not.toBeNull()
 
-    const lastFiller = nodeItem(page, width, FILLER_NAMES.at(-1)!)
+    const lastNode = nodeItem(page, width, 'worker-b')
     await scroller.evaluate((element) => {
       element.scrollTop = element.scrollHeight
     })
-    await expect(lastFiller).toBeInViewport()
+    await expect(lastNode).toBeInViewport()
     await expect(
       page.getByText('Region groups', { exact: true })
     ).toBeInViewport()
