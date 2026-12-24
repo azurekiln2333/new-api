@@ -77,12 +77,12 @@ func accountBody(c *gin.Context, target any) bool {
 // durable event records who authorized it and stops the write if it cannot be
 // recorded. Credential values, request bodies, names, upstream bodies and raw
 // errors are never audit parameters.
-func accountMutationAudit(c *gin.Context, action string) bool {
+func accountMutationAudit(c *gin.Context, action string, ids []int) bool {
 	err := model.RecordAuditLogDurable(c, model.AuditLog{
 		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
 		Category: model.AuditCategorySecurity, Action: "account.authorization", AuthMethod: "session", Status: http.StatusOK, Success: true,
 		Content: "Upstream account management authorized", Other: model.AuditOther{Op: &model.AuditOperation{
-			Action: "account.authorization", Params: map[string]any{"action": action},
+			Action: "account.authorization", Params: map[string]any{"action": action, "ids": ids, "count": len(ids)},
 		}},
 	})
 	if err != nil || c.Request.Context().Err() != nil {
@@ -95,8 +95,8 @@ func accountMutationAudit(c *gin.Context, action string) bool {
 // accountProof keeps the single-use proof for the actions that display or
 // download clear credentials. Every other account mutation relies on the live
 // root session and the durable audit recorded by accountMutationAudit.
-func accountProof(c *gin.Context, action string) bool {
-	context, err := common.Marshal(service.AccountManageContext{Action: action})
+func accountProof(c *gin.Context, action string, ids []int) bool {
+	context, err := common.Marshal(service.AccountManageContext{Action: action, IDs: ids})
 	if err != nil {
 		accountError(c, model.ErrAccountInvalid)
 		return false
@@ -196,7 +196,7 @@ func CreateAccount(c *gin.Context) {
 		return
 	}
 	var input model.AccountInput
-	if !accountBody(c, &input) || !accountMutationAudit(c, "create") {
+	if !accountBody(c, &input) || !accountMutationAudit(c, "create", []int{}) {
 		return
 	}
 	account, err := model.CreateAccount(c.Request.Context(), input)
@@ -216,7 +216,7 @@ func UpdateAccount(c *gin.Context) {
 		return
 	}
 	var input model.AccountInput
-	if !accountBody(c, &input) || !accountMutationAudit(c, "update") {
+	if !accountBody(c, &input) || !accountMutationAudit(c, "update", []int{id}) {
 		return
 	}
 	account, err := model.UpdateAccount(c.Request.Context(), id, input)
@@ -232,7 +232,7 @@ func DeleteAccount(c *gin.Context) {
 		return
 	}
 	id, ok := accountID(c)
-	if !ok || !accountMutationAudit(c, "delete") {
+	if !ok || !accountMutationAudit(c, "delete", []int{id}) {
 		return
 	}
 	count, err := model.DeleteAccounts(c.Request.Context(), []int{id})
@@ -274,7 +274,7 @@ func accountBatch(c *gin.Context) (*accountBatchRequest, bool) {
 
 func BatchDeleteAccounts(c *gin.Context) {
 	input, ok := accountBatch(c)
-	if !ok || !accountMutationAudit(c, "delete") {
+	if !ok || !accountMutationAudit(c, "delete", input.IDs) {
 		return
 	}
 	count, err := model.DeleteAccounts(c.Request.Context(), input.IDs)
@@ -307,7 +307,7 @@ func BatchUpdateAccountCredentials(c *gin.Context) {
 		accountError(c, model.ErrAccountInvalid)
 		return
 	}
-	if !accountMutationAudit(c, "update-credentials") {
+	if !accountMutationAudit(c, "update-credentials", input.IDs) {
 		return
 	}
 	results := make([]gin.H, 0, len(input.IDs))
@@ -386,7 +386,7 @@ func ImportAccounts(c *gin.Context) {
 		accountError(c, model.ErrAccountInvalid)
 		return
 	}
-	if !accountMutationAudit(c, "import") {
+	if !accountMutationAudit(c, "import", []int{}) {
 		return
 	}
 	identity, ok := middleware.GetSessionAuthIdentity(c)
@@ -436,7 +436,7 @@ func ExportAccounts(c *gin.Context) {
 		}
 		ids = append(ids, id)
 	}
-	if !accountProof(c, "export") {
+	if !accountProof(c, "export", ids) {
 		return
 	}
 	payload, err := service.ExportAccountData(c.Request.Context(), ids)

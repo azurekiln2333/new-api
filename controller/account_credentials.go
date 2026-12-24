@@ -138,7 +138,7 @@ func ImportAccountCredentials(c *gin.Context) {
 }
 
 func ExportAccountCredentials(c *gin.Context) {
-	if !accountSession(c) || !accountProof(c, "export-credentials") {
+	if !accountSession(c) {
 		return
 	}
 	source, query, ok := accountCredentialSource(c)
@@ -158,6 +158,9 @@ func ExportAccountCredentials(c *gin.Context) {
 			return
 		}
 		ids = append(ids, id)
+	}
+	if !accountProof(c, "export-credentials", ids) {
+		return
 	}
 	files, err := service.ExportAccountCredentialFiles(c.Request.Context(), source, ids)
 	defer func() {
