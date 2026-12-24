@@ -627,7 +627,7 @@ func TestChannelCheckinSiteAdapterNewAPIUnauthorizedIsNotHuman(t *testing.T) {
 
 			status, err := adapter.CheckStatus(t.Context(), target)
 			if tc.wantHuman {
-				require.NoError(t, err, "a site human challenge is a status, not a transient error")
+				require.ErrorIs(t, err, tc.want)
 				assert.True(t, status.RequiresHuman)
 				assert.Equal(t, ChannelCheckinResultRequiresHuman, status.Result)
 				return
@@ -1018,8 +1018,15 @@ func TestChannelCheckinSiteAdapterNewAPI401WithTOTP2FAAndSingleRetry(t *testing.
 	require.NoError(t, err)
 	assert.True(t, status.Eligible)
 	assert.Contains(t, paths, "POST /api/user/login/verify ")
-	assert.Equal(t, 1, slices.IndexFunc(paths, func(path string) bool { return strings.HasPrefix(path, "GET /api/user/checkin") }),
-		"the original read is replayed exactly once after the relogin rotates the token")
+	checkReads := 0
+	for _, path := range paths {
+		if strings.HasPrefix(path, "GET /api/user/checkin") {
+			checkReads++
+		}
+	}
+	assert.Equal(t, 2, checkReads, "the original read is replayed exactly once after the relogin rotates the token")
+	replayed := slices.Index(paths, "GET /api/user/checkin Bearer synthetic-logged-in")
+	assert.Greater(t, replayed, slices.Index(paths, "POST /api/user/login/verify "), "the replay sends the rotated token after the relogin")
 	assert.Equal(t, "synthetic-logged-in", saved.AccessToken, "the rotated session from the password login is persisted")
 	assert.Equal(t, "synthetic-sid", saved.SessionID)
 }

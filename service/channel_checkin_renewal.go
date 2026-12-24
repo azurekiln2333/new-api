@@ -349,7 +349,7 @@ func (adapter *channelCheckinSiteAdapter) renewSession(ctx context.Context, targ
 	if session.RefreshToken != "" && (target.SiteType == "sub2api" || session.SessionID != "" && session.UserID != "") {
 		refreshed, err := adapter.refreshSession(ctx, target, session)
 		if err == nil {
-			return adapter.persistSession(ctx, target, refreshed, source)
+			return adapter.persistRenewal(ctx, target, refreshed, session.AccessToken, source)
 		}
 		lastErr = err
 		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
@@ -365,7 +365,7 @@ func (adapter *channelCheckinSiteAdapter) renewSession(ctx context.Context, targ
 	if channelCheckinCanPasswordLogin(target, session) {
 		loggedIn, err := adapter.loginSession(ctx, target, session)
 		if err == nil {
-			return adapter.persistSession(ctx, target, loggedIn, source)
+			return adapter.persistRenewal(ctx, target, loggedIn, session.AccessToken, source)
 		}
 		lastErr = err
 		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
@@ -402,27 +402,6 @@ func channelCheckinRenewError(err error) error {
 	default:
 		return ErrChannelCheckinCredential
 	}
-}
-
-// persistSession writes a rotated token pair back before any follow-up request
-// uses it, so a crash never loses the new tokens.
-func (adapter *channelCheckinSiteAdapter) persistSession(ctx context.Context, target ChannelCheckinTarget, session channelCheckinSession, source channelCheckinSessionSource) (channelCheckinSession, error) {
-	if session.Renewed {
-		if err := source.Save(ctx, target, session); err != nil {
-			session.wipe()
-			if errors.Is(err, model.ErrAccountConflict) {
-				// Another writer rotated the account first: the store holds the
-				// pair that won. Use it; the caller's stale copy is discarded.
-				stored, loadErr := source.Load(ctx, target)
-				if loadErr != nil || stored.AccessToken == "" {
-					return channelCheckinSession{}, ErrChannelCheckinCredential
-				}
-				return stored, nil
-			}
-			return channelCheckinSession{}, ErrChannelCheckinCredential
-		}
-	}
-	return session, nil
 }
 
 var channelCheckinRenewUnlock = redis.NewScript(`
