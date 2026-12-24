@@ -1162,6 +1162,24 @@ func TestGatewayCheckinExportValidationRejectsWholeFilesBeforeWrites(t *testing.
 	}
 }
 
+func TestPreflightAccountCheckinCredentialsKeepsOlderAccountsEditable(t *testing.T) {
+	accountStoreFixture(t)
+	older, err := model.CreateAccount(t.Context(), model.AccountInput{Name: common.GetPointer("older"), Platform: common.GetPointer("newapi"), Type: common.GetPointer("apikey"),
+		Credentials: map[string]common.RawMessage{"api_key": common.RawMessage(`"synthetic-token"`), AccountCredentialUserID: common.RawMessage(`"73"`)}})
+	require.NoError(t, err)
+
+	rename := &model.AccountInput{Name: common.GetPointer("renamed"), Status: common.GetPointer("disabled"), Type: common.GetPointer("apikey")}
+	require.NoError(t, PreflightAccountCheckinCredentials(t.Context(), rename, older.Id), "an edit without credentials needs no site address")
+	assert.Empty(t, rename.Credentials, "the stored credentials are not rewritten")
+
+	addSite := &model.AccountInput{Credentials: map[string]common.RawMessage{AccountCredentialSiteURL: common.RawMessage(`"https://site.example.invalid"`)}}
+	require.NoError(t, PreflightAccountCheckinCredentials(t.Context(), addSite, older.Id), "the stored api_key still signs in")
+	assert.Equal(t, `"synthetic-token"`, string(addSite.Credentials["api_key"]))
+	assert.Equal(t, `"token"`, string(addSite.Credentials[AccountCredentialAuthMode]))
+
+	require.ErrorIs(t, PreflightAccountCheckinCredentials(t.Context(), &model.AccountInput{ClearCredentials: []string{"api_key"}}, older.Id), model.ErrAccountInvalid)
+}
+
 func TestPreflightAccountCheckinCredentialsAcceptsPasswordOrTokenAndKeepsStoredSecrets(t *testing.T) {
 	accountStoreFixture(t)
 	platform, kind := "sub2api", "upstream"

@@ -20,19 +20,14 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 
-import {
-  useSiteAccountForm,
-  type SiteAccountController,
-} from '../hooks/use-site-account-form'
+import type { SiteAccountController } from '../hooks/use-site-account-form'
 import {
   siteAccountCredentialLabels,
   siteAccountFields,
   type SiteAccountForm,
-  type SiteAccountPlatform,
 } from '../lib/site-account'
-import type { Account } from '../types'
 
-/** Fields of the three-step site account form. */
+/** Connection and detail steps of the site account form. */
 export function SiteAccountFormFields(props: {
   controller: SiteAccountController
   editing: boolean
@@ -50,7 +45,7 @@ export function SiteAccountFormFields(props: {
     <Form {...form}>
       <form
         id='site-account-form'
-        className='space-y-4'
+        className='contents'
         onSubmit={(event) => {
           event.preventDefault()
           if (!props.editing && controller.step < 2) {
@@ -65,8 +60,8 @@ export function SiteAccountFormFields(props: {
             {t('Leave a secret empty to keep its saved value.')}
           </p>
         ) : null}
-        <fieldset disabled={props.pending} className='contents'>
-          {(props.editing || controller.step === 0) && (
+        <fieldset disabled={props.pending} className='min-w-0 space-y-4'>
+          {props.editing && (
             <FormField
               control={form.control}
               name='platform'
@@ -109,7 +104,7 @@ export function SiteAccountFormFields(props: {
               )}
             />
           )}
-          {(props.editing || controller.step >= 1) && (
+          {(props.editing || controller.step === 1) && (
             <FormItem>
               <FormLabel>{t('Connection method')}</FormLabel>
               <Select
@@ -140,7 +135,7 @@ export function SiteAccountFormFields(props: {
               </Select>
             </FormItem>
           )}
-          {(props.editing || controller.step >= 1) &&
+          {(props.editing || controller.step === 1) &&
             siteAccountFields(controller.platform, controller.type).map(
               (name) => (
                 <SiteAccountField
@@ -269,39 +264,6 @@ export function SiteAccountFormFooter(props: {
           {props.pending ? t('Saving...') : t('Save changes')}
         </Button>
       )}
-    </>
-  )
-}
-
-/** Complete standalone site account form, used outside the accounts drawer. */
-export function SiteAccountFormBody(props: {
-  platform: SiteAccountPlatform
-  siteUrl?: string
-  account?: Account
-  onClose: () => void
-}) {
-  const controller = useSiteAccountForm({
-    platform: props.platform,
-    siteUrl: props.siteUrl,
-    account: props.account,
-    onSaved: props.onClose,
-  })
-  return (
-    <>
-      <SiteAccountFormFields
-        controller={controller}
-        editing={Boolean(props.account)}
-        masked={props.account?.credentials_masked ?? {}}
-        pending={controller.pending}
-      />
-      <div className='flex flex-wrap gap-2'>
-        <SiteAccountFormFooter
-          controller={controller}
-          editing={Boolean(props.account)}
-          pending={controller.pending}
-          onClose={props.onClose}
-        />
-      </div>
     </>
   )
 }

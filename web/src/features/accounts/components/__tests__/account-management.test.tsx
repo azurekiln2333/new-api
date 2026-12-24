@@ -311,6 +311,85 @@ test('a new account uses platform, connection and details steps before validatio
   expect(post).not.toHaveBeenCalled()
 })
 
+test('a site account is created step by step for the platform the operator picked', async () => {
+  const user = userEvent.setup()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: account } })
+  const onClose = vi.fn()
+  render(
+    wrapper(
+      <AccountsProvider>
+        <AccountsMutateDrawer onClose={onClose} />
+      </AccountsProvider>
+    )
+  )
+  await user.click(screen.getByRole('combobox', { name: 'Platform' }))
+  await user.click(await screen.findByRole('option', { name: 'New API site' }))
+  expect(screen.queryByLabelText('Site address')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+
+  expect(
+    screen.getByRole('combobox', { name: 'Connection method' })
+  ).toBeEnabled()
+  expect(
+    screen.queryByText('Leave a secret empty to keep its saved value.')
+  ).not.toBeInTheDocument()
+  await user.type(
+    screen.getByLabelText('Site address'),
+    'https://site.example.invalid'
+  )
+  await user.type(screen.getByLabelText('Password'), 'synthetic-password')
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+  expect(
+    await screen.findByText('Account credentials are required')
+  ).toBeVisible()
+  await user.type(screen.getByLabelText('Username'), 'synthetic-user')
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+
+  expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(await screen.findByText('Account name is required')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+  await user.type(screen.getByLabelText('Name', { exact: true }), 'Site user')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(onClose).toHaveBeenCalled())
+  expect(post.mock.calls[0][1]).toMatchObject({
+    name: 'Site user',
+    platform: 'newapi',
+    type: 'upstream',
+    credentials: {
+      site_url: 'https://site.example.invalid',
+      username: 'synthetic-user',
+      password: 'synthetic-password',
+      auth_mode: 'password',
+    },
+  })
+})
+
+test('the check-in panel opens the site account form at its connection step', async () => {
+  const user = userEvent.setup()
+  render(
+    wrapper(
+      <AccountsProvider>
+        <AccountsMutateDrawer
+          initialPlatform='newapi'
+          initialSiteUrl='https://site.example.invalid'
+          onClose={vi.fn()}
+        />
+      </AccountsProvider>
+    )
+  )
+  expect(screen.getByLabelText('Site address')).toHaveValue(
+    'https://site.example.invalid'
+  )
+  expect(
+    screen.getByRole('combobox', { name: 'Connection method' })
+  ).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Previous step' }))
+  expect(screen.getByRole('combobox', { name: 'Platform' })).toBeEnabled()
+})
+
 test('a new OAuth account cannot advance when only its refresh token is entered', async () => {
   const user = userEvent.setup()
   render(
