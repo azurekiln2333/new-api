@@ -110,7 +110,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             onSelect: () => setDeleteConfirmOpen(true),
           },
         ].filter((action) =>
-          action.id === 'delete' ? model.id > 0 : action.id !== 'pricing' || canPrice
+          action.id === 'delete'
+            ? model.id > 0
+            : action.id !== 'pricing' || canPrice
         )}
       />
 

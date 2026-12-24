@@ -683,9 +683,7 @@ test('deleting a group still requires its single-use proof', async () => {
       </ProxySessionContext.Provider>
     </QueryClientProvider>
   )
-  await user.click(
-    await screen.findByRole('button', { name: 'Open menu' })
-  )
+  await user.click(await screen.findByRole('button', { name: 'Open menu' }))
   await user.click(
     await screen.findByRole('menuitem', { name: 'Delete group Hong Kong' })
   )
