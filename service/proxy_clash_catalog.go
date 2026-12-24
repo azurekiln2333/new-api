@@ -44,8 +44,7 @@ type ClashNodeCatalogEntry struct {
 	UnsupportedReason string   `json:"unsupported_reason,omitempty"`
 	Groups            []string `json:"groups"`
 	MihomoEnabled     bool     `json:"mihomo_enabled"`
-	// DialerProxy names the node or group this node chains through; p4K
-	// expands it for engine configuration and previews the chain.
+	// DialerProxy names the node or group this node chains through.
 	DialerProxy string `json:"dialer_proxy,omitempty"`
 	Provider    string `json:"provider,omitempty"`
 }
@@ -57,8 +56,11 @@ type ClashProviderCatalogEntry struct {
 	OverrideDialer string `json:"override_dialer_proxy,omitempty"`
 	Filter         string `json:"filter,omitempty"`
 	ExcludeFilter  string `json:"exclude_filter,omitempty"`
-	// NeedUpload marks file providers: the console shows a file upload prompt.
+	// NeedUpload marks file providers, whose file has to be imported by hand.
 	NeedUpload bool `json:"need_upload"`
+	// Nodes counts what the provider added; Skipped says why it added nothing.
+	Nodes   int    `json:"nodes"`
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // ClashGroupCatalogEntry is one proxy-group with its resolved membership kind:
@@ -108,7 +110,7 @@ func BuildClashSubscriptionCatalogWithMihomo(subscription *ClashSubscription, mi
 	}
 	groupOf := make(map[string][]string)
 	for _, group := range subscription.Groups {
-		for _, member := range group.Proxies {
+		for _, member := range group.config.Members {
 			groupOf[member] = append(groupOf[member], group.Name)
 		}
 	}
@@ -120,12 +122,13 @@ func BuildClashSubscriptionCatalogWithMihomo(subscription *ClashSubscription, mi
 		catalog.Nodes = append(catalog.Nodes, ClashNodeCatalogEntry{
 			Name: node.Name, Type: node.Type, Supported: node.Supported, UnsupportedReason: node.UnsupportedReason,
 			Groups: groups, MihomoEnabled: node.Supported && mihomoEnabled,
-			DialerProxy: clashNodeDialer(node.Config), Provider: subscription.NodeProvider[node.Name],
+			DialerProxy: subscription.dialers[node.Name], Provider: subscription.NodeProvider[node.Name],
 		})
 	}
 	for _, provider := range subscription.Providers {
 		catalog.Providers = append(catalog.Providers, ClashProviderCatalogEntry{Name: provider.Name, Type: provider.Type,
-			OverrideDialer: provider.OverrideDialer, Filter: provider.Filter, ExcludeFilter: provider.ExcludeFilter, NeedUpload: provider.NeedUpload})
+			OverrideDialer: provider.OverrideDialer, Filter: provider.Filter, ExcludeFilter: provider.ExcludeFilter,
+			NeedUpload: provider.NeedUpload, Nodes: provider.Nodes, Skipped: provider.Skipped})
 	}
 	groupNames := make(map[string]bool, len(subscription.Groups))
 	for _, group := range subscription.Groups {
@@ -140,7 +143,7 @@ func BuildClashSubscriptionCatalogWithMihomo(subscription *ClashSubscription, mi
 		if clashGroupKinds[strings.ToLower(group.Type)] {
 			entry.Kind = strings.ToLower(group.Type)
 		}
-		for _, member := range group.Proxies {
+		for _, member := range group.config.Members {
 			switch {
 			case clashBuiltinTargets[member]:
 				entry.Builtins = append(entry.Builtins, member)
@@ -154,16 +157,6 @@ func BuildClashSubscriptionCatalogWithMihomo(subscription *ClashSubscription, mi
 		catalog.Groups = append(catalog.Groups, entry)
 	}
 	return catalog
-}
-
-// clashNodeDialer reads the dialer-proxy target from a persisted node config.
-func clashNodeDialer(config []byte) string {
-	var mapping map[string]any
-	if len(config) == 0 || common.Unmarshal(config, &mapping) != nil {
-		return ""
-	}
-	dialer, _ := mapping["dialer-proxy"].(string)
-	return dialer
 }
 
 func clashGroupReachesSelf(start string, groups []ClashProxyGroup, groupNames map[string]bool) bool {

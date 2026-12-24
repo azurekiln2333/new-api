@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os/exec"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -94,63 +95,7 @@ func localSocks5Origin(t *testing.T) string {
 
 func serveSocks5Origin(connection net.Conn) {
 	defer connection.Close()
-	_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
-	header := make([]byte, 2)
-	if _, err := io.ReadFull(connection, header); err != nil {
-		return
-	}
-	if _, err := io.ReadFull(connection, make([]byte, int(header[1]))); err != nil {
-		return
-	}
-	if _, err := connection.Write([]byte{5, 2}); err != nil {
-		return
-	}
-	authHeader := make([]byte, 2)
-	if _, err := io.ReadFull(connection, authHeader); err != nil {
-		return
-	}
-	if _, err := io.ReadFull(connection, make([]byte, int(authHeader[1]))); err != nil {
-		return
-	}
-	length := make([]byte, 1)
-	if _, err := io.ReadFull(connection, length); err != nil {
-		return
-	}
-	if _, err := io.ReadFull(connection, make([]byte, int(length[0]))); err != nil {
-		return
-	}
-	if _, err := connection.Write([]byte{1, 0}); err != nil {
-		return
-	}
-	request := make([]byte, 4)
-	if _, err := io.ReadFull(connection, request); err != nil {
-		return
-	}
-	switch request[3] {
-	case 1:
-		if _, err := io.ReadFull(connection, make([]byte, 4)); err != nil {
-			return
-		}
-	case 3:
-		domainLength := make([]byte, 1)
-		if _, err := io.ReadFull(connection, domainLength); err != nil {
-			return
-		}
-		if _, err := io.ReadFull(connection, make([]byte, int(domainLength[0]))); err != nil {
-			return
-		}
-	case 4:
-		if _, err := io.ReadFull(connection, make([]byte, 16)); err != nil {
-			return
-		}
-	default:
-		return
-	}
-	if _, err := io.ReadFull(connection, make([]byte, 2)); err != nil {
-		return
-	}
-	// Success, bound address 0.0.0.0:0.
-	if _, err := connection.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+	if _, ok := acceptSocks5Connect(connection); !ok {
 		return
 	}
 	// The tunnelled bytes are the HTTP request the kernel forwards.
@@ -158,6 +103,106 @@ func serveSocks5Origin(connection net.Conn) {
 		return
 	}
 	_, _ = connection.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nmihomo-real-probe"))
+}
+
+// acceptSocks5Connect answers the username/password handshake and one CONNECT,
+// and returns the requested address.
+func acceptSocks5Connect(connection net.Conn) (string, bool) {
+	_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
+	read := func(size int) []byte {
+		buffer := make([]byte, size)
+		if _, err := io.ReadFull(connection, buffer); err != nil {
+			return nil
+		}
+		return buffer
+	}
+	readSized := func() []byte {
+		length := read(1)
+		if length == nil {
+			return nil
+		}
+		return read(int(length[0]))
+	}
+	header := read(2)
+	if header == nil || read(int(header[1])) == nil {
+		return "", false
+	}
+	if _, err := connection.Write([]byte{5, 2}); err != nil {
+		return "", false
+	}
+	if read(1) == nil || readSized() == nil || readSized() == nil {
+		return "", false
+	}
+	if _, err := connection.Write([]byte{1, 0}); err != nil {
+		return "", false
+	}
+	request := read(4)
+	if request == nil {
+		return "", false
+	}
+	host := ""
+	switch request[3] {
+	case 1:
+		host = net.IP(read(4)).String()
+	case 3:
+		host = string(readSized())
+	case 4:
+		host = net.IP(read(16)).String()
+	}
+	port := read(2)
+	if port == nil {
+		return "", false
+	}
+	// Success, bound address 0.0.0.0:0.
+	if _, err := connection.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return "", false
+	}
+	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(port)))), true
+}
+
+// localSocks5Relay is a front node: it forwards to the requested loopback
+// address and counts how often each address was asked for.
+func localSocks5Relay(t *testing.T) (string, func(address string) int) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	var mu sync.Mutex
+	counts := map[string]int{}
+	go func() {
+		for {
+			connection, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func() {
+				defer connection.Close()
+				address, ok := acceptSocks5Connect(connection)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				counts[address]++
+				mu.Unlock()
+				host, _, _ := net.SplitHostPort(address)
+				if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+					return
+				}
+				upstream, dialErr := net.DialTimeout("tcp", address, 5*time.Second)
+				if dialErr != nil {
+					return
+				}
+				defer upstream.Close()
+				go func() { _, _ = io.Copy(upstream, connection) }()
+				_, _ = io.Copy(connection, upstream)
+			}()
+		}
+	}()
+	return listener.Addr().String(), func(address string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return counts[address]
+	}
 }
 
 // freeLoopbackPort reserves and releases a loopback port for a listener the

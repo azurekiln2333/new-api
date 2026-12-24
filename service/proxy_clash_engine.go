@@ -1,447 +1,242 @@
 package service
 
-// Clash subscription artifacts for the engine: proxy definitions for source
-// nodes, expanded HTTP proxy-providers and groups, a group plan rendered into
-// the engine configuration, and the egress groups created per source group.
-
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"regexp"
-	"slices"
+	"errors"
 	"strconv"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"gopkg.in/yaml.v3"
-	"gorm.io/gorm"
 )
 
-// ClashSubscriptionArtifacts is the engine-ready view of one subscription,
-// built from its stored node rows and persisted group/provider JSON.
-type ClashSubscriptionArtifacts struct {
-	SubscriptionID int
-	Proxies        []map[string]any
-	GroupPlan      []ClashEngineGroup
-	Providers      []ClashProviderArtifacts
+// errClashExitUnavailable marks an enabled node or group whose chain or members
+// cannot run. It is left out of the configuration, never sent out directly.
+var errClashExitUnavailable = errors.New("proxy chain is unavailable")
+
+// clashGroupConfig is the sealed configuration of a group row. Members are the
+// resolved node and group names, including the ones providers contributed.
+type clashGroupConfig struct {
+	Members   []string `json:"members"`
+	URL       string   `json:"url,omitempty"`
+	Interval  int      `json:"interval,omitempty"`
+	Tolerance int      `json:"tolerance,omitempty"`
+	Strategy  string   `json:"strategy,omitempty"`
 }
 
-// ClashProviderArtifacts reports how one proxy-provider was expanded.
-type ClashProviderArtifacts struct {
-	Name        string
-	Type        string
-	NeedUpload  bool
-	Nodes       int
-	Skipped     string
-	DialerProxy string
-	Names       []string
-}
-
-type ClashEngineGroup struct {
-	SourceName string
-	Name       string
-	Type       string
-	Members    []string
-	Use        []string
-	Selected   string
-	Direct     bool
-}
-
-// storedClashProvider is the persisted provider record of a subscription.
-type storedClashProvider struct {
-	Name       string           `json:"name"`
-	Type       string           `json:"type"`
-	URL        string           `json:"url"`
-	Path       string           `json:"path"`
-	NeedUpload bool             `json:"need_upload"`
-	Dialer     string           `json:"override_dialer_proxy"`
-	Filter     string           `json:"filter"`
-	Exclude    string           `json:"exclude_filter"`
-	Nodes      []map[string]any `json:"nodes"`
-	Skipped    string           `json:"skipped"`
-}
-
-const clashProviderMaxNodes = 2000
-
-func normalizeClashProxyName(name string) string {
-	digest := sha256.Sum256([]byte("clash-name\x00" + name))
-	return hex.EncodeToString(digest[:])[:16]
-}
-
-func engineProxyNameForNode(node model.ProxyNode) string {
-	return "engine_proxy_" + strconv.Itoa(node.Id)
-}
-
-func clashGroupProxyName(sourceName string) string {
-	return "engine_group_" + normalizeClashProxyName(sourceName)
-}
-
-// clashMappingDialers reads dialer-proxy targets from a node mapping.
-func clashMappingDialers(mapping map[string]any) []string {
-	switch value := mapping["dialer-proxy"].(type) {
-	case string:
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return []string{trimmed}
-		}
+// ProxyGroupMembers returns the member names of a group row.
+func ProxyGroupMembers(node *model.ProxyNode) ([]string, error) {
+	config, err := openClashGroupConfig(node)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	return config.Members, nil
 }
 
-// buildClashSubscriptionArtifacts assembles the engine plan for one stored
-// subscription. It never writes.
-func buildClashSubscriptionArtifacts(ctx context.Context, tx *gorm.DB, subscription model.ProxySubscription) (*ClashSubscriptionArtifacts, error) {
-	artifacts := &ClashSubscriptionArtifacts{SubscriptionID: subscription.Id}
-	var nodes []model.ProxyNode
-	if err := tx.WithContext(ctx).Where("subscription_id = ?", subscription.Id).Order("id").Find(&nodes).Error; err != nil {
+func openClashGroupConfig(node *model.ProxyNode) (*clashGroupConfig, error) {
+	plain, err := node.OpenConfig()
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	var config clashGroupConfig
+	if common.Unmarshal(plain, &config) != nil {
 		return nil, model.ErrProxyStorage
 	}
-	var groups []model.EgressGroup
-	if err := tx.WithContext(ctx).Where("source_subscription_id = ?", subscription.Id).Order("id").Find(&groups).Error; err != nil {
-		return nil, model.ErrProxyStorage
-	}
-	groupEndpointIDs := map[int][]int{}
-	if len(groups) > 0 {
-		groupIDs := make([]int, 0, len(groups))
-		for _, group := range groups {
-			groupIDs = append(groupIDs, group.Id)
-		}
-		var members []model.EgressGroupMember
-		if err := tx.WithContext(ctx).Where("group_id IN ?", groupIDs).Order("group_id, endpoint_id").Find(&members).Error; err != nil {
-			return nil, model.ErrProxyStorage
-		}
-		for _, member := range members {
-			groupEndpointIDs[member.GroupId] = append(groupEndpointIDs[member.GroupId], member.EndpointId)
-		}
-	}
-	nodeByEndpoint := map[int]model.ProxyNode{}
-	nodeIDs := make([]int, 0, len(nodes))
-	for _, node := range nodes {
-		nodeByEndpoint[node.Id] = node
-		nodeIDs = append(nodeIDs, node.Id)
-	}
-	endpointToNode := map[int]int{}
-	if len(nodeIDs) > 0 {
-		keys := make([]string, 0, len(nodeIDs))
-		for _, id := range nodeIDs {
-			keys = append(keys, strconv.Itoa(id))
-		}
-		var endpoints []model.EgressEndpoint
-		if err := tx.WithContext(ctx).Select("id", "source_key").Where("kind = ? AND source_key IN ?", model.EgressEndpointKindMihomoNode, keys).Find(&endpoints).Error; err != nil {
-			return nil, model.ErrProxyStorage
-		}
-		for _, endpoint := range endpoints {
-			if id, err := strconv.Atoi(endpoint.SourceKey); err == nil {
-				endpointToNode[endpoint.Id] = id
-			}
-		}
-	}
+	return &config, nil
+}
 
-	proxies := map[string]map[string]any{}
-	order := make([]string, 0, len(nodes))
-	dialers := map[string][]string{}
-	nodeByName := map[string]*model.ProxyNode{}
-	for i := range nodes {
-		node := &nodes[i]
-		nodeByName[node.Name] = node
-		if !node.Supported {
-			continue
-		}
-		plain, openErr := node.OpenConfig()
-		if openErr != nil {
-			continue
-		}
-		var mapping map[string]any
-		decodeErr := common.Unmarshal(plain, &mapping)
-		clear(plain)
-		if decodeErr != nil || mapping == nil || ClashNodeUnsupportedReason(mapping) != "" {
-			continue
-		}
-		name := engineProxyNameForNode(*node)
-		mapping["name"] = name
-		mapping["server"], mapping["port"], mapping["type"] = node.Server, node.Port, node.Type
-		delete(mapping, "udp")
-		targets := clashMappingDialers(mapping)
-		delete(mapping, "dialer-proxy")
-		proxies[name] = mapping
-		order = append(order, name)
-		if len(targets) > 0 {
-			dialers[name] = targets
-		}
-	}
+// mihomoPlanBuilder turns enabled nodes and groups into the proxies and
+// proxy-groups of one engine configuration. Fronts and group members are added
+// without a listener, so they serve the chain and never become an exit of their
+// own. Engine names come from row IDs: equal names in two subscriptions never
+// meet.
+type mihomoPlanBuilder struct {
+	ctx           context.Context
+	name          func(id int) string
+	subscriptions map[int]*clashPlanScope
+	proxies       []map[string]any
+	groups        []map[string]any
+	emitted       map[string]map[string]any
+	groupUDP      map[string]bool
+}
 
-	providerNames := []string{}
-	if subscription.ProvidersJson != "" {
-		var stored []storedClashProvider
-		if common.UnmarshalJsonStr(subscription.ProvidersJson, &stored) == nil {
-			for _, provider := range stored {
-				providerNames = append(providerNames, provider.Name)
-				artifacts.Providers = append(artifacts.Providers, expandClashProvider(provider, proxies, &order, dialers))
-			}
-		}
-	}
+type clashPlanScope struct {
+	graph    *clashGraph
+	rows     map[string]*model.ProxyNode
+	mappings map[string]map[string]any
+	configs  map[string]*clashGroupConfig
+}
 
-	// Provider names are carried on the stored record but are not needed in the
-	// plan: group uses are resolved through the source group list below.
-	_ = providerNames
+func newMihomoPlanBuilder(ctx context.Context, name func(id int) string) *mihomoPlanBuilder {
+	return &mihomoPlanBuilder{ctx: ctx, name: name, subscriptions: map[int]*clashPlanScope{},
+		proxies: []map[string]any{}, emitted: map[string]map[string]any{}, groupUDP: map[string]bool{}}
+}
 
-	groupBySource := map[string]model.EgressGroup{}
-	for _, group := range groups {
-		groupBySource[group.SourceName] = group
+// exit adds one enabled row and everything it depends on, and returns the
+// engine target its listener uses.
+func (builder *mihomoPlanBuilder) exit(node *model.ProxyNode) (string, error) {
+	if node == nil || !node.Supported {
+		return "", ErrManagedProxyUnavailable
 	}
-	var official []ClashProxyGroup
-	if subscription.Groups != "" {
-		_ = common.UnmarshalJsonStr(subscription.Groups, &official)
-	}
-	ordered := make([]model.EgressGroup, 0, len(groups))
-	used := map[int]bool{}
-	for _, group := range official {
-		if synced, ok := groupBySource[group.Name]; ok && !used[synced.Id] {
-			ordered = append(ordered, synced)
-			used[synced.Id] = true
+	if !model.IsProxyNodeGroupType(node.Type) {
+		mapping, err := openClashNodeMapping(node)
+		if err != nil {
+			return "", err
+		}
+		if clashMappingDialer(mapping) == "" {
+			return builder.emitNode(node, mapping, "", false), nil
 		}
 	}
-	for _, group := range groups {
-		if !used[group.Id] {
-			ordered = append(ordered, group)
-		}
+	scope, err := builder.scope(node.SubscriptionId)
+	if err != nil {
+		return "", err
 	}
-	groupProxy := map[string]string{}
-	for _, group := range ordered {
-		groupProxy[group.SourceName] = clashGroupProxyName(group.SourceName)
+	if scope.graph.unavailable(node.Name, false) != "" {
+		return "", errClashExitUnavailable
 	}
-	for _, group := range ordered {
-		proxyName := groupProxy[group.SourceName]
-		memberNames := make([]string, 0, len(groupEndpointIDs[group.Id]))
-		for _, endpointID := range groupEndpointIDs[group.Id] {
-			node, ok := nodeByEndpoint[endpointToNode[endpointID]]
-			if !ok || !node.Supported {
+	return builder.target(scope, node.Name, false, false), nil
+}
+
+func (builder *mihomoPlanBuilder) scope(subscriptionID int) (*clashPlanScope, error) {
+	if scope, ok := builder.subscriptions[subscriptionID]; ok {
+		return scope, nil
+	}
+	rows, choices, err := model.GetProxySubscriptionPlan(builder.ctx, subscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	scope := &clashPlanScope{rows: make(map[string]*model.ProxyNode, len(rows)), mappings: map[string]map[string]any{}, configs: map[string]*clashGroupConfig{}}
+	entries := make(map[string]*clashGraphEntry, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		entry := &clashGraphEntry{kind: row.Type, group: model.IsProxyNodeGroupType(row.Type)}
+		scope.rows[row.Name], entries[row.Name] = row, entry
+		if entry.group {
+			config, err := openClashGroupConfig(row)
+			if err != nil {
+				entry.reason = clashReasonGroupEmpty
 				continue
 			}
-			memberNames = append(memberNames, engineProxyNameForNode(node))
-		}
-		plan := ClashEngineGroup{SourceName: group.SourceName, Name: proxyName, Type: group.Kind, Members: memberNames}
-		if plan.Type == "" {
-			plan.Type = "select"
-		}
-		for _, provider := range artifacts.Providers {
-			if provider.Name == "" {
-				continue
-			}
-			if groupUsesProvider(official, group.SourceName, provider.Name) {
-				plan.Use = append(plan.Use, provider.Name)
-			}
-		}
-		if group.Selected != "" && !group.Direct {
-			plan.Selected = group.Selected
-		}
-		plan.Direct = group.Direct
-		if plan.Direct && plan.Selected == "DIRECT" {
-			// A manually confirmed direct choice is a built-in engine member.
-			plan.Members = append([]string{"DIRECT"}, plan.Members...)
-		}
-		definition := map[string]any{"name": proxyName, "type": plan.Type, "proxies": plan.Members}
-		if len(plan.Use) > 0 {
-			definition["use"] = plan.Use
-		}
-		proxies[proxyName] = definition
-		order = append(order, proxyName)
-		artifacts.GroupPlan = append(artifacts.GroupPlan, plan)
-	}
-
-	artifacts.Proxies = make([]map[string]any, 0, len(order))
-	for _, name := range order {
-		definition := proxies[name]
-		if targets := dialers[name]; len(targets) > 0 {
-			if resolved := resolveClashDialer(name, targets, groupProxy, nodeByName, proxies); resolved != "" {
-				definition["dialer-proxy"] = resolved
-			}
-		}
-		artifacts.Proxies = append(artifacts.Proxies, definition)
-	}
-	for i := range artifacts.Providers {
-		provider := &artifacts.Providers[i]
-		if provider.DialerProxy == "" || len(provider.Names) == 0 {
+			scope.configs[row.Name] = config
+			entry.members, entry.choice = config.Members, choices[row.Name]
 			continue
 		}
-		definition, ok := proxies[provider.Names[0]]
-		if !ok {
+		if !row.Supported {
+			entry.reason = clashReasonFrontUnusable
 			continue
 		}
-		targets := clashMappingDialers(definition)
-		if len(targets) == 0 {
+		mapping, err := openClashNodeMapping(row)
+		if err != nil {
+			entry.reason = clashReasonFrontUnusable
 			continue
 		}
-		provider.DialerProxy = resolveClashDialer(provider.Names[0], targets, groupProxy, nodeByName, proxies)
+		scope.mappings[row.Name], entry.dialer = mapping, clashMappingDialer(mapping)
 	}
-	return artifacts, nil
+	scope.graph = newClashGraph(entries)
+	builder.subscriptions[subscriptionID] = scope
+	return scope, nil
 }
 
-func groupUsesProvider(official []ClashProxyGroup, groupSource, provider string) bool {
-	for _, group := range official {
-		if group.Name != groupSource {
-			continue
-		}
-		if group.IncludeAllProviders || group.IncludeAll {
-			return true
-		}
-		return slices.Contains(group.Use, provider)
+// target adds a usable node or group and returns its engine name. front picks
+// the member set a group uses when another entry dials through it; carriesUDP
+// marks everything on the way to a landing node.
+func (builder *mihomoPlanBuilder) target(scope *clashPlanScope, name string, front, carriesUDP bool) string {
+	if name == clashDirectTarget {
+		return clashDirectTarget
 	}
-	return false
-}
-
-// expandClashProvider turns persisted provider nodes into engine proxies after
-// the provider override, filters and node vocabulary checks.
-func expandClashProvider(provider storedClashProvider, proxies map[string]map[string]any, order *[]string, dialers map[string][]string) ClashProviderArtifacts {
-	result := ClashProviderArtifacts{Name: provider.Name, Type: provider.Type, NeedUpload: provider.NeedUpload, Skipped: provider.Skipped}
-	result.DialerProxy = clashDialerName(provider.Dialer)
-	if provider.NeedUpload || len(provider.Nodes) == 0 {
-		return result
+	row, entry := scope.rows[name], scope.graph.entries[name]
+	if !entry.group {
+		dialer := ""
+		if entry.dialer != "" {
+			dialer = builder.target(scope, entry.dialer, true, true)
+		}
+		return builder.emitNode(row, scope.mappings[name], dialer, carriesUDP)
 	}
-	var filter, exclude *regexp.Regexp
-	if strings.TrimSpace(provider.Filter) != "" {
-		filter, _ = regexp.Compile(provider.Filter)
+	members, _ := scope.graph.members(name, front)
+	if entry.kind == "select" {
+		// A select group is its one chosen member.
+		return builder.target(scope, members[0], false, carriesUDP)
 	}
-	if strings.TrimSpace(provider.Exclude) != "" {
-		exclude, _ = regexp.Compile(provider.Exclude)
+	engineName := builder.name(row.Id)
+	if front {
+		if all, _ := scope.graph.members(name, false); len(all) != len(members) {
+			engineName += "-front"
+		}
 	}
-	for _, raw := range provider.Nodes {
-		name, _ := raw["name"].(string)
-		if name == "" || len(result.Names) >= clashProviderMaxNodes {
-			continue
-		}
-		if filter != nil && !filter.MatchString(name) {
-			continue
-		}
-		if exclude != nil && exclude.MatchString(name) {
-			continue
-		}
-		mapping := make(map[string]any, len(raw))
-		for key, value := range raw {
-			mapping[key] = value
-		}
-		if provider.Dialer != "" {
-			if _, explicit := mapping["dialer-proxy"]; !explicit {
-				mapping["dialer-proxy"] = provider.Dialer
+	if _, ok := builder.emitted[engineName]; ok {
+		if carriesUDP && !builder.groupUDP[engineName] {
+			builder.groupUDP[engineName] = true
+			for _, member := range members {
+				builder.target(scope, member, false, true)
 			}
 		}
-		kind, _ := mapping["type"].(string)
-		if strings.EqualFold(kind, "direct") || ClashNodeUnsupportedReason(mapping) != "" {
-			continue
+		return engineName
+	}
+	builder.groupUDP[engineName] = carriesUDP
+	config := scope.configs[name]
+	definition := map[string]any{"name": engineName, "type": entry.kind}
+	builder.emitted[engineName] = definition
+	targets := make([]string, 0, len(members))
+	seen := make(map[string]bool, len(members))
+	for _, member := range members {
+		if target := builder.target(scope, member, false, carriesUDP); !seen[target] {
+			seen[target] = true
+			targets = append(targets, target)
 		}
-		server, _ := mapping["server"].(string)
-		port := 0
-		switch value := mapping["port"].(type) {
-		case int:
-			port = value
-		case float64:
-			port = int(value)
-		case string:
-			port, _ = strconv.Atoi(value)
-		}
-		if server == "" || port < 1 || port > 65535 {
-			continue
-		}
-		base := "engine_provider_" + normalizeClashProxyName(provider.Name) + "_" + normalizeClashProxyName(name)
-		proxyName := base
-		for suffix := 2; ; suffix++ {
-			if _, exists := proxies[proxyName]; !exists {
-				break
+	}
+	definition["proxies"] = targets
+	if config.URL != "" {
+		definition["url"] = config.URL
+	}
+	if config.Interval > 0 {
+		definition["interval"] = config.Interval
+	}
+	if config.Tolerance > 0 && entry.kind == "url-test" {
+		definition["tolerance"] = config.Tolerance
+	}
+	if config.Strategy != "" && entry.kind == "load-balance" {
+		definition["strategy"] = config.Strategy
+	}
+	builder.groups = append(builder.groups, definition)
+	return engineName
+}
+
+// emitNode adds one proxy. Listeners carry TCP only, so an exit drops the UDP
+// flag; a front keeps it because QUIC landing nodes reach their server over it.
+func (builder *mihomoPlanBuilder) emitNode(node *model.ProxyNode, mapping map[string]any, dialer string, carriesUDP bool) string {
+	name := builder.name(node.Id)
+	proxy, ok := builder.emitted[name]
+	if !ok {
+		proxy = make(map[string]any, len(mapping)+1)
+		for key, value := range mapping {
+			if key != "udp" && key != "dialer-proxy" {
+				proxy[key] = value
 			}
-			proxyName = base + "_" + strconv.Itoa(suffix)
 		}
-		mapping["name"] = proxyName
-		mapping["server"], mapping["port"], mapping["type"] = server, port, kind
-		delete(mapping, "udp")
-		targets := clashMappingDialers(mapping)
-		delete(mapping, "dialer-proxy")
-		proxies[proxyName] = mapping
-		*order = append(*order, proxyName)
-		if len(targets) > 0 {
-			dialers[proxyName] = targets
+		proxy["name"], proxy["server"], proxy["port"], proxy["type"] = name, node.Server, node.Port, node.Type
+		if dialer != "" && dialer != clashDirectTarget {
+			proxy["dialer-proxy"] = dialer
 		}
-		result.Names = append(result.Names, proxyName)
-		result.Nodes++
+		builder.emitted[name] = proxy
+		builder.proxies = append(builder.proxies, proxy)
 	}
-	return result
+	if udp, present := mapping["udp"]; present && carriesUDP {
+		proxy["udp"] = udp
+	}
+	return name
 }
 
-func clashDialerName(target string) string {
-	trimmed := strings.TrimSpace(target)
-	if trimmed == "" || clashBuiltinTargets[trimmed] {
-		return ""
+func openClashNodeMapping(node *model.ProxyNode) (map[string]any, error) {
+	plain, err := node.OpenConfig()
+	if err != nil {
+		return nil, err
 	}
-	return trimmed
+	defer clear(plain)
+	var mapping map[string]any
+	if common.Unmarshal(plain, &mapping) != nil || mapping == nil || ClashNodeUnsupportedReason(mapping) != "" {
+		return nil, ErrManagedProxyUnavailable
+	}
+	return mapping, nil
 }
 
-// resolveClashDialer maps dialer-proxy targets to engine names. A target that
-// resolves to the node itself yields "" so the node never dials directly.
-func resolveClashDialer(nodeName string, targets []string, groupProxy map[string]string, nodeByName map[string]*model.ProxyNode, proxies map[string]map[string]any) string {
-	for _, target := range targets {
-		candidate := ""
-		if group, ok := groupProxy[target]; ok {
-			candidate = group
-		} else if node, ok := nodeByName[target]; ok && node != nil {
-			candidate = engineProxyNameForNode(*node)
-		} else if _, ok := proxies[target]; ok {
-			candidate = target
-		}
-		if candidate == "" || candidate == nodeName {
-			return ""
-		}
-		return candidate
-	}
-	return ""
-}
-
-// providerUseEntries lists provider names a stored group declares in use.
-func providerUseEntries(official []ClashProxyGroup, groupSource string) []string {
-	for _, group := range official {
-		if group.Name == groupSource {
-			return group.Use
-		}
-	}
-	return nil
-}
-
-// sortEngineNames orders engine names for deterministic configuration output.
-func sortEngineNames(names []string) {
-	slices.Sort(names)
-}
-
-// renderClashSubscriptionEngineConfig renders the engine proxy-groups and
-// proxies of one subscription as YAML for diagnostics and tests. The live
-// engine config assembly (proxy_mihomo.go) uses the same artifacts.
-func renderClashSubscriptionEngineConfig(artifacts *ClashSubscriptionArtifacts) ([]byte, error) {
-	if artifacts == nil {
-		return nil, ErrClashSubscriptionInvalid
-	}
-	groups := make([]map[string]any, 0, len(artifacts.GroupPlan))
-	for _, group := range artifacts.GroupPlan {
-		definition := map[string]any{"name": group.Name, "type": group.Type, "proxies": group.Members}
-		if len(group.Use) > 0 {
-			definition["use"] = group.Use
-		}
-		groups = append(groups, definition)
-	}
-	return yaml.Marshal(struct {
-		Proxies []map[string]any `yaml:"proxies"`
-		Groups  []map[string]any `yaml:"proxy-groups"`
-	}{Proxies: artifacts.Proxies, Groups: groups})
-}
-
-// ClashSubscriptionIds returns the distinct subscription IDs referenced by the
-// stored node rows in the current engine snapshot.
-func clashNodeSubscriptionIDs(nodes []model.ProxyNode) []int {
-	ids := make([]int, 0, len(nodes))
-	seen := map[int]bool{}
-	for _, node := range nodes {
-		if node.SubscriptionId > 0 && !seen[node.SubscriptionId] {
-			seen[node.SubscriptionId] = true
-			ids = append(ids, node.SubscriptionId)
-		}
-	}
-	slices.Sort(ids)
-	return ids
-}
+func localMihomoNodeName(id int) string { return "local-node-" + strconv.Itoa(id) }

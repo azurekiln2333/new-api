@@ -148,3 +148,50 @@ func TestRealMihomoRunsTheGeneratedBootConfig(t *testing.T) {
 
 	assert.Equal(t, "mihomo-real-probe", socks5HTTPGet(t, "127.0.0.1", listenerPort, "probe-user", "probe-password", originHost, originPort))
 }
+
+// TestRealMihomoSendsALandingNodeThroughItsFront imports a two-hop subscription,
+// lets the product build its local plan and runs it on the real kernel. The
+// front relays to the landing node; a request that skipped the front would never
+// be counted there.
+func TestRealMihomoSendsALandingNodeThroughItsFront(t *testing.T) {
+	binary := realMihomoBinary(t)
+	managedProxyStoreFixture(t)
+	front, relayed := localSocks5Relay(t)
+	landing := localSocks5Origin(t)
+	node := func(name, address, extra string) string {
+		host, port, err := net.SplitHostPort(address)
+		require.NoError(t, err)
+		return "  - {name: " + name + ", type: socks5, server: " + host + ", port: " + port + ", username: leaf-user, password: leaf-password" + extra + "}\n"
+	}
+	nodes := importChainFixture(t, "Real chain", "proxies:\n"+node("Front", front, "")+node("Landing", landing, ", dialer-proxy: Relay")+
+		"proxy-groups:\n  - {name: Relay, type: fallback, proxies: [Landing, Front]}\n  - {name: Balance, type: load-balance, proxies: [Landing]}\n")
+	localMihomoFixture(t, model.DB)
+	enableChainNode(t, nodes["Landing"])
+	enableChainNode(t, nodes["Balance"])
+	snapshot, listenerSecret, err := model.BeginLocalMihomoPlan(t.Context(), "synthetic-controller-secret")
+	require.NoError(t, err)
+	payload, proxies, skipped, err := buildLocalMihomoPlan(t.Context(), snapshot, string(listenerSecret))
+	require.NoError(t, err)
+	require.Empty(t, skipped)
+	require.Len(t, proxies, 2)
+
+	workDir := restrictedWorkDir(t)
+	planPath := filepath.Join(t.TempDir(), "plan.yaml")
+	require.NoError(t, os.WriteFile(planPath, payload, 0o600))
+	output, err := runMihomoCheck(context.Background(), binary, filepath.Dir(planPath), planPath)
+	require.NoError(t, err, "mihomo -t must accept the generated plan: %s", output)
+
+	controller := unusedLocalControllerAddress(t)
+	process := &ManagedMihomoProcess{BinaryPath: binary, WorkDir: workDir, Controller: controller, Startup: 20 * time.Second}
+	t.Cleanup(process.Stop)
+	secret, _, err := process.Ensure(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, putMihomoConfig(context.Background(), controller, secret, payload))
+	for _, proxy := range proxies {
+		username, password, err := model.LocalListenerCredentials(*proxy.NodeId, string(listenerSecret))
+		require.NoError(t, err)
+		before := relayed(landing)
+		assert.Equal(t, "mihomo-real-probe", socks5HTTPGet(t, "127.0.0.1", proxy.Port, username, password, "127.0.0.1", 9))
+		assert.Greater(t, relayed(landing), before, "the landing server is only reached through the front")
+	}
+}

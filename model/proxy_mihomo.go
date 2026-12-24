@@ -348,41 +348,35 @@ func NodeSourceSubscriptionID(node *ProxyNode) int {
 	return node.SubscriptionId
 }
 
+// SetProxyNodeEnabled toggles one node or group as an exit of its own. The
+// fronts it dials through stay as they are; the engine plan adds them.
 func SetProxyNodeEnabled(ctx context.Context, id int, enabled bool) (*ProxyNode, error) {
-	// SetProxyNodeEnabled toggles one node's enabled state. Enabling a landing
-	// node first enables the front nodes it needs in the same transaction.
-	if id <= 0 {
-		return nil, ErrProxyInvalid
-	}
 	var node ProxyNode
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
-		if enabled {
-			fronts, err := chainFrontsForEnableTx(tx, id)
-			if err != nil {
-				return err
-			}
-			for _, front := range fronts {
-				if _, err := setProxyNodeEnabledTx(tx, state, front.NodeId, true); err != nil {
-					return err
-				}
-				markChainDependencyTx(tx, front.NodeId)
-			}
-		}
 		var err error
 		node, err = setProxyNodeEnabledTx(tx, state, id, enabled)
-		if err == nil && !enabled {
-			if disabled, disableErr := disableDependentLandingsTx(tx, state, &node); disableErr != nil {
-				return disableErr
-			} else {
-				node.ChainDisabled = disabled
-			}
-		}
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &node, nil
+}
+
+// ProxyPlanTransaction runs a change to stored nodes or groups that alters what
+// the engines must run. It takes the plan state before any row, in the same
+// order as enabling a node, and tells every instance to load the new plan.
+func ProxyPlanTransaction(ctx context.Context, apply func(*gorm.DB) error) error {
+	return proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
+		if err := apply(tx); err != nil {
+			return err
+		}
+		if state.Generation == math.MaxInt64 || bumpSyncTopic(tx, SyncTopicEgress) != nil {
+			return ErrProxyStorage
+		}
+		state.Generation++
+		return nil
+	})
 }
 
 func setProxyNodeEnabledTx(tx *gorm.DB, state *proxyMihomoState, id int, enabled bool) (ProxyNode, error) {
@@ -405,7 +399,7 @@ func setProxyNodeEnabledTx(tx *gorm.DB, state *proxyMihomoState, id int, enabled
 		return node, err
 	}
 	if enabled && !node.Supported {
-	return node, ErrProxyInvalid
+		return node, ErrProxyInvalid
 	}
 	var managed Proxy
 	found := tx.Where("node_id = ?", id).First(&managed).Error
@@ -684,7 +678,7 @@ func FinishProxyMihomoLocalSync(ctx context.Context, snapshot *ProxyMihomoSnapsh
 	epoch := LocalMihomoEpoch(snapshot.Settings)
 	conflict := false
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
-		if state.Lease != snapshot.Lease || state.Generation != snapshot.Generation || state.LeaseUntil <= time.Now().Unix() {
+		if state.Lease != snapshot.Lease || state.LeaseUntil <= time.Now().Unix() {
 			return ErrProxyConflict
 		}
 		state.Lease, state.LeaseUntil = "", 0
@@ -698,7 +692,9 @@ func FinishProxyMihomoLocalSync(ctx context.Context, snapshot *ProxyMihomoSnapsh
 			lockForUpdate(tx).Where("node_id IS NOT NULL").Order("id").Limit(2001).Find(&proxies).Error != nil {
 			return ErrProxyStorage
 		}
-		conflict = *settings != snapshot.Settings || len(nodes) != len(snapshot.Nodes) || len(proxies) != len(snapshot.Proxies)
+		// An import or a new group choice during the sync moves the generation on.
+		// The owner still releases its lease; its result counts as changed.
+		conflict = state.Generation != snapshot.Generation || *settings != snapshot.Settings || len(nodes) != len(snapshot.Nodes) || len(proxies) != len(snapshot.Proxies)
 		for i := range nodes {
 			if conflict {
 				break
@@ -785,7 +781,7 @@ func FinishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, f
 	}
 	conflict := false
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
-		if state.Lease != snapshot.Lease || state.Generation != snapshot.Generation || state.LeaseUntil <= time.Now().Unix() {
+		if state.Lease != snapshot.Lease || state.LeaseUntil <= time.Now().Unix() {
 			return ErrProxyConflict
 		}
 		state.Lease, state.LeaseUntil = "", 0
@@ -799,7 +795,9 @@ func FinishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, f
 			lockForUpdate(tx).Where("node_id IS NOT NULL").Order("id").Limit(2001).Find(&proxies).Error != nil {
 			return ErrProxyStorage
 		}
-		conflict = *settings != snapshot.Settings || len(nodes) != len(snapshot.Nodes) || len(proxies) != len(snapshot.Proxies)
+		// An import or a new group choice during the sync moves the generation on.
+		// The owner still releases its lease; its result counts as changed.
+		conflict = state.Generation != snapshot.Generation || *settings != snapshot.Settings || len(nodes) != len(snapshot.Nodes) || len(proxies) != len(snapshot.Proxies)
 		for i := range nodes {
 			if conflict {
 				break

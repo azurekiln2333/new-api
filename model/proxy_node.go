@@ -40,12 +40,17 @@ type ProxyNode struct {
 	Enabled           bool           `gorm:"not null;index" json:"enabled"`
 	SyncStatus        string         `gorm:"type:varchar(24)" json:"sync_status"`
 	SyncError         string         `gorm:"type:varchar(64)" json:"sync_error"`
-	// ChainDisabled lists landing nodes disabled together with this front.
-	ChainDisabled []int `gorm:"-" json:"chain_disabled,omitempty"`
 	CreatedTime       int64          `json:"created_time"`
 	UpdatedTime       int64          `json:"updated_time"`
 	DeletedAt         gorm.DeletedAt `gorm:"index" json:"-"`
 }
+
+// proxyNodeGroupTypes are the proxy-group kinds the engine can run. A group is
+// stored as a row next to its nodes, so it gets a listener, an enabled state and
+// a bindable managed proxy the same way a node does.
+var proxyNodeGroupTypes = []string{"select", "url-test", "fallback", "load-balance"}
+
+func IsProxyNodeGroupType(kind string) bool { return slices.Contains(proxyNodeGroupTypes, kind) }
 
 type ProxyNodeInput struct {
 	SubscriptionId    int
@@ -166,7 +171,7 @@ func validateProxyNodeInput(input ProxyNodeInput) error {
 	if input.SubscriptionId <= 0 || input.Name == "" || !utf8.ValidString(input.Name) || utf8.RuneCountInString(input.Name) > 255 || strings.ContainsRune(input.Name, '\x00') ||
 		input.Type == "" || len(input.Type) > 32 || !utf8.ValidString(input.Type) || strings.ContainsFunc(input.Type, unicode.IsControl) ||
 		(input.Server != "" && !validProxyHost(input.Server)) || input.Port < 0 || input.Port > 65535 ||
-		(input.Supported && (input.Server == "" || input.Port == 0)) || len(input.Config) == 0 || len(input.Config) > 40000 ||
+		(input.Supported && !IsProxyNodeGroupType(input.Type) && (input.Server == "" || input.Port == 0)) || len(input.Config) == 0 || len(input.Config) > 40000 ||
 		len(input.UnsupportedReason) > 255 || !utf8.ValidString(input.UnsupportedReason) || strings.ContainsFunc(input.UnsupportedReason, unicode.IsControl) {
 		return ErrProxyInvalid
 	}
@@ -217,7 +222,7 @@ func ListProxyNodesSorted(ctx context.Context, subscriptionId, offset, limit int
 		return nil, 0, ErrProxyInvalid
 	}
 	descending := strings.EqualFold(order, "desc")
-	query := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Model(&ProxyNode{})
+	query := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Model(&ProxyNode{}).Where("type NOT IN ?", proxyNodeGroupTypes)
 	if subscriptionId > 0 {
 		query = query.Where("subscription_id = ?", subscriptionId)
 	}
@@ -341,15 +346,58 @@ func GetProxyNodeIDsBySubscription(ctx context.Context, subscriptionId int) ([]i
 		return nil, ErrProxyInvalid
 	}
 	ids := make([]int, 0)
-	if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Model(&ProxyNode{}).Where("subscription_id = ?", subscriptionId).Order("id").Pluck("id", &ids).Error != nil {
+	if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Model(&ProxyNode{}).Where("subscription_id = ? AND type NOT IN ?", subscriptionId, proxyNodeGroupTypes).Order("id").Pluck("id", &ids).Error != nil {
 		return nil, ErrProxyStorage
 	}
 	return ids, nil
 }
 
+// ListProxyNodeGroups returns the group rows of one subscription.
+func ListProxyNodeGroups(ctx context.Context, subscriptionId int) ([]ProxyNode, error) {
+	if subscriptionId <= 0 || DB == nil {
+		return nil, ErrProxyInvalid
+	}
+	rows := make([]ProxyNode, 0)
+	if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
+		Where("subscription_id = ? AND type IN ?", subscriptionId, proxyNodeGroupTypes).Order("id").Find(&rows).Error != nil {
+		return nil, ErrProxyStorage
+	}
+	return rows, nil
+}
+
+// GetProxySubscriptionPlan loads every node and group of a subscription plus the
+// member picked for each select group, keyed by the group name in the source.
+func GetProxySubscriptionPlan(ctx context.Context, subscriptionId int) ([]ProxyNode, map[string]string, error) {
+	if subscriptionId <= 0 || DB == nil {
+		return nil, nil, ErrProxyInvalid
+	}
+	db := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard})
+	var rows []ProxyNode
+	var groups []EgressGroup
+	if db.Where("subscription_id = ?", subscriptionId).Order("id").Find(&rows).Error != nil ||
+		db.Where("source_subscription_id = ?", subscriptionId).Find(&groups).Error != nil {
+		return nil, nil, ErrProxyStorage
+	}
+	picked := make(map[string]string, len(groups))
+	for _, group := range groups {
+		if group.Direct {
+			picked[group.SourceNameKey] = "DIRECT"
+		} else if group.Selected != "" {
+			picked[group.SourceNameKey] = group.Selected
+		}
+	}
+	choices := make(map[string]string, len(picked))
+	for i := range rows {
+		if choice, ok := picked[EgressGroupNameKey(rows[i].Name)]; ok && rows[i].Type == "select" {
+			choices[rows[i].Name] = choice
+		}
+	}
+	return rows, choices, nil
+}
+
 func refreshProxySubscriptionNodeCount(tx *gorm.DB, subscriptionId int) error {
 	var count int64
-	if tx.Model(&ProxyNode{}).Where("subscription_id = ?", subscriptionId).Count(&count).Error != nil {
+	if tx.Model(&ProxyNode{}).Where("subscription_id = ? AND type NOT IN ?", subscriptionId, proxyNodeGroupTypes).Count(&count).Error != nil {
 		return ErrProxyStorage
 	}
 	if tx.Model(&ProxySubscription{}).Where("id = ?", subscriptionId).Updates(map[string]any{"node_count": count, "updated_time": time.Now().Unix()}).Error != nil {

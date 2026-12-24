@@ -75,7 +75,7 @@ func SyncLocalMihomo(ctx context.Context, secret string) (int, error) {
 	localSecret := string(localSecretBytes)
 	clear(localSecretBytes)
 
-	payload, proxies, skipped, err := buildLocalMihomoPlan(snapshot, localSecret)
+	payload, proxies, skipped, err := buildLocalMihomoPlan(ctx, snapshot, localSecret)
 	if err != nil {
 		model.ClearLocalMihomoReady()
 		return 0, err
@@ -183,7 +183,7 @@ func localMihomoNodeLabel(nodeID *int) string {
 // expressed safely is skipped and reported in the returned skipped list: the
 // rest of the plan is still pushed, and the skipped node is never marked ready
 // nor turned into a direct connection.
-func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret string) ([]byte, []model.Proxy, []*SyncLocalMihomoFailure, error) {
+func buildLocalMihomoPlan(ctx context.Context, snapshot *model.ProxyMihomoSnapshot, localSecret string) ([]byte, []model.Proxy, []*SyncLocalMihomoFailure, error) {
 	proxies := make([]model.Proxy, 0, len(snapshot.Proxies))
 	proxyByName := make(map[int]*model.Proxy, len(snapshot.Proxies))
 	for i := range snapshot.Proxies {
@@ -200,11 +200,13 @@ func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret strin
 		Mode            string           `yaml:"mode"`
 		FindProcessMode string           `yaml:"find-process-mode"`
 		Proxies         []map[string]any `yaml:"proxies"`
+		ProxyGroups     []map[string]any `yaml:"proxy-groups,omitempty"`
 		Listeners       []mihomoListener `yaml:"listeners"`
 		Rules           []string         `yaml:"rules"`
 	}{AllowLAN: false, LogLevel: "error", Mode: "rule", FindProcessMode: "off",
-		Proxies: make([]map[string]any, 0, len(snapshot.Nodes)), Listeners: make([]mihomoListener, 0, len(snapshot.Nodes)),
-		Rules: []string{"MATCH,REJECT"}}
+		Listeners: make([]mihomoListener, 0, len(snapshot.Nodes)),
+		Rules:     []string{"MATCH,REJECT"}}
+	builder := newMihomoPlanBuilder(ctx, localMihomoNodeName)
 	skipped := make([]*SyncLocalMihomoFailure, 0)
 	usable := make([]model.Proxy, 0, len(proxies))
 	for i := range snapshot.Nodes {
@@ -215,36 +217,28 @@ func buildLocalMihomoPlan(snapshot *model.ProxyMihomoSnapshot, localSecret strin
 			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
 			continue
 		}
-		plain, err := node.OpenConfig()
-		if err != nil {
-			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
-			continue
-		}
-		var mapping map[string]any
-		decodeErr := common.Unmarshal(plain, &mapping)
-		clear(plain)
-		if decodeErr != nil || mapping == nil || ClashNodeUnsupportedReason(mapping) != "" {
-			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
-			continue
-		}
-		name := "local-node-" + strconv.Itoa(node.Id)
-		mapping["name"] = name
-		mapping["server"], mapping["port"], mapping["type"] = node.Server, node.Port, node.Type
-		delete(mapping, "udp")
-		config.Proxies = append(config.Proxies, mapping)
 		username, password, credentialErr := model.LocalListenerCredentials(node.Id, localSecret)
 		if credentialErr != nil {
-			config.Proxies = config.Proxies[:len(config.Proxies)-1]
 			skipped = append(skipped, localMihomoSyncFailure(LocalMihomoReasonNodeInvalid, localMihomoNodeLabel(&node.Id), 0))
+			continue
+		}
+		target, err := builder.exit(node)
+		if err != nil {
+			code := LocalMihomoReasonNodeInvalid
+			if errors.Is(err, errClashExitUnavailable) {
+				code = LocalMihomoReasonChainUnavailable
+			}
+			skipped = append(skipped, localMihomoSyncFailure(code, localMihomoNodeLabel(&node.Id), 0))
 			continue
 		}
 		config.Listeners = append(config.Listeners, mihomoListener{Name: "local-listener-" + strconv.Itoa(node.Id), Type: "socks",
-			Listen: "127.0.0.1", Port: *node.ListenerPort, Proxy: name,
+			Listen: "127.0.0.1", Port: *node.ListenerPort, Proxy: target,
 			Users: []mihomoListenerUser{{Username: username, Password: password}}})
 		usable = append(usable, *proxy)
 		passwordBytes := []byte(password)
 		clear(passwordBytes)
 	}
+	config.Proxies, config.ProxyGroups = builder.proxies, builder.groups
 	payload, err := yaml.Marshal(config)
 	if err != nil || len(payload) > 5<<20 {
 		return nil, nil, nil, localMihomoSyncFailure(LocalMihomoReasonConfigRejected, "", 0)

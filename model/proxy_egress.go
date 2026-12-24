@@ -66,8 +66,6 @@ type EgressGroup struct {
 	Kind     string `gorm:"type:varchar(32);not null;default:''" json:"kind"`
 	Selected string `gorm:"type:varchar(255);not null;default:''" json:"selected"`
 	Direct   bool   `gorm:"not null;default:false" json:"direct"`
-	// Use lists the proxy-providers a synced group draws members from.
-	Use string `gorm:"type:text" json:"use"`
 }
 
 // EgressGroupMember is only the relationship. Endpoint identity and runtime
@@ -178,13 +176,6 @@ func ValidateEgressRootSessionTx(tx *gorm.DB, identity AuthSessionIdentity) erro
 		return ErrEgressForbidden
 	}
 	return nil
-}
-
-func BumpEgressSyncTopicTx(tx *gorm.DB) error {
-	if tx == nil {
-		return ErrProxyStorage
-	}
-	return bumpSyncTopic(tx, SyncTopicEgress)
 }
 
 func EgressPolicyWritePreLock(tx *gorm.DB) error {
@@ -861,39 +852,41 @@ func DeleteEgressGroup(ctx context.Context, id int, expectedRevision int64, iden
 // Only the first choice from a client wins; every node reads the same stored
 // value, so a switch is cluster-wide and survives restart.
 func SelectEgressGroupMember(ctx context.Context, groupID int, member string, direct bool) (*EgressGroup, error) {
-	if groupID <= 0 {
-		return nil, ErrEgressInvalid
-	}
-	if _, ok := validateEgressSelected(member); !ok {
+	trimmed, ok := validateEgressSelected(member)
+	if groupID <= 0 || !ok || direct != (trimmed == "DIRECT") {
 		return nil, ErrEgressInvalid
 	}
 	var group EgressGroup
-	err := egressTransaction(ctx, func(tx *gorm.DB) error {
+	err := ProxyPlanTransaction(ctx, func(tx *gorm.DB) error {
 		if err := lockForUpdate(tx).First(&group, groupID).Error; err != nil {
 			return err
 		}
-		if group.Kind != "select" {
+		if group.Kind != "select" || group.SourceSubscriptionId <= 0 {
 			return ErrEgressInvalid
 		}
-		trimmed := strings.TrimSpace(member)
-		if direct && !strings.EqualFold(trimmed, "DIRECT") {
+		var row ProxyNode
+		if err := tx.Where("subscription_id = ? AND name_key = ? AND type = ?", group.SourceSubscriptionId, proxyNodeNameKey(group.SourceName), "select").First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrEgressInvalid
+			}
+			return ErrProxyStorage
+		}
+		if !direct && !proxyGroupRowHasMember(&row, trimmed) {
 			return ErrEgressInvalid
 		}
-		if group.SourceSubscriptionId > 0 && !egressSelectMemberAllowedTx(tx, group, trimmed) {
-			return ErrEgressInvalid
-		}
-		if group.Selected == trimmed && group.Direct == direct {
-			return nil
-		}
-		// A DIRECT choice never makes a landing chain dial out directly; the
-		// group records it so callers can surface it as 直连 and refuse to route.
 		group.Selected, group.Direct = trimmed, direct
 		group.Revision++
 		group.UpdatedAt = time.Now().Unix()
 		if tx.Save(&group).Error != nil {
 			return ErrProxyStorage
 		}
-		if bumpSyncTopic(tx, SyncTopicEgress) != nil {
+		// Enabled exits of this subscription may run through the group.
+		settings, err := loadProxyMihomoSettings(tx)
+		if err != nil {
+			return err
+		}
+		if !settings.IsLocalController() && tx.Model(&ProxyNode{}).Where("subscription_id = ? AND enabled = ?", group.SourceSubscriptionId, true).
+			Updates(map[string]any{"sync_status": "pending", "sync_error": ""}).Error != nil {
 			return ErrProxyStorage
 		}
 		return nil
@@ -904,46 +897,16 @@ func SelectEgressGroupMember(ctx context.Context, groupID int, member string, di
 	return &group, nil
 }
 
-// egressSelectMemberAllowedTx reports whether member is a valid choice for a
-// synced select group: DIRECT, one of the source group's literal members, a
-// nested group in the same subscription, or a name pulled from a provider.
-func egressSelectMemberAllowedTx(tx *gorm.DB, group EgressGroup, member string) bool {
-	if strings.EqualFold(member, "DIRECT") {
-		return true
-	}
-	var subscription ProxySubscription
-	if tx.Select("id", "groups").First(&subscription, group.SourceSubscriptionId).Error != nil {
+func proxyGroupRowHasMember(row *ProxyNode, member string) bool {
+	plain, err := row.OpenConfig()
+	if err != nil {
 		return false
 	}
-	var groups []struct {
-		Name    string   `json:"name"`
-		Proxies []string `json:"proxies"`
-		Use     []string `json:"use"`
+	defer clear(plain)
+	var config struct {
+		Members []string `json:"members"`
 	}
-	if common.UnmarshalJsonStr(subscription.Groups, &groups) != nil {
-		return false
-	}
-	names := map[string]bool{}
-	allGroups := map[string]bool{}
-	for _, source := range groups {
-		allGroups[source.Name] = true
-	}
-	for _, source := range groups {
-		if strings.EqualFold(source.Name, group.SourceName) {
-			for _, proxy := range source.Proxies {
-				names[proxy] = true
-			}
-		}
-	}
-	if names[member] || allGroups[member] {
-		return true
-	}
-	for _, source := range groups {
-		if strings.EqualFold(source.Name, group.SourceName) && len(source.Use) > 0 {
-			return true
-		}
-	}
-	return false
+	return common.Unmarshal(plain, &config) == nil && slices.Contains(config.Members, member)
 }
 
 // validateEgressSelected bounds a group's selected member name.

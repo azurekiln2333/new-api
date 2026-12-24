@@ -19,27 +19,11 @@ import (
 // create with member counts. It performs no database write and never returns
 // credentials.
 func PreviewClashSubscription(ctx context.Context, input ClashSubscriptionImport) (*ClashGroupPreview, error) {
-	data := input.Data
-	if input.Source == "url" {
-		if len(data) > 0 {
-			return nil, ErrClashSubscriptionInvalid
-		}
-		var err error
-		data, err = FetchClashSubscription(ctx, input.URL)
-		if err != nil {
-			return nil, err
-		}
-		defer clear(data)
-	}
-	parsed, err := ParseClashSubscription(data)
+	parsed, err := loadClashSubscription(ctx, input)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		for _, node := range parsed.Nodes {
-			clear(node.Config)
-		}
-	}()
+	defer parsed.clear()
 	preview := &ClashGroupPreview{Nodes: len(parsed.Nodes),
 		Unsupported: make([]ClashUnsupportedNode, 0), UnsupportedGroups: make([]ClashUnsupportedGroup, 0),
 		Catalog: BuildClashSubscriptionCatalogWithMihomo(parsed, ClashMihomoSettingsEnabled(ctx))}
@@ -58,14 +42,10 @@ func PreviewClashSubscription(ctx context.Context, input ClashSubscriptionImport
 			}
 		}
 	}
-	results := flattenClashGroups(parsed.Groups, input.Name, existingNames)
+	results := flattenClashGroups(parsed, input.Name, existingNames)
 	for _, result := range results {
-		if result.cycle {
-			preview.UnsupportedGroups = append(preview.UnsupportedGroups, ClashUnsupportedGroup{Name: result.entry.Source, Reason: "Group reference cycle"})
-			continue
-		}
-		if len(result.endpointIDs) == 0 {
-			preview.UnsupportedGroups = append(preview.UnsupportedGroups, ClashUnsupportedGroup{Name: result.entry.Source, Reason: "Group has no usable members"})
+		if result.reason != "" {
+			preview.UnsupportedGroups = append(preview.UnsupportedGroups, ClashUnsupportedGroup{Name: result.entry.Source, Reason: result.reason})
 			continue
 		}
 		result.entry.Members = len(result.endpointIDs)
@@ -77,65 +57,52 @@ func PreviewClashSubscription(ctx context.Context, input ClashSubscriptionImport
 type egressGroupFromSource struct {
 	entry       ClashGroupPlanEntry
 	endpointIDs []string
-	cycle       bool
+	reason      string
 }
 
-// flattenClashGroups resolves nested groups into the source node names they
-// contain. Built-in targets (DIRECT, REJECT, ...) are ignored as endpoints; a
-// group that reaches itself through nesting is reported as a cycle and skipped.
-// A name that collides with an existing group gets the subscription name as a
-// prefix instead of overwriting the manual group.
-func flattenClashGroups(groups []ClashProxyGroup, subscriptionName string, existingNames map[string]bool) []egressGroupFromSource {
-	byName := make(map[string]ClashProxyGroup, len(groups))
-	for _, group := range groups {
-		byName[group.Name] = group
+// flattenClashGroups lists the nodes each group can end up using, following
+// nested groups. Built-in targets are not endpoints. A group that cannot run
+// keeps its reason. A name that collides with an existing group gets the
+// subscription name as a prefix instead of overwriting the manual group.
+func flattenClashGroups(parsed *ClashSubscription, subscriptionName string, existingNames map[string]bool) []egressGroupFromSource {
+	byName := make(map[string]*ClashProxyGroup, len(parsed.Groups))
+	for i := range parsed.Groups {
+		byName[parsed.Groups[i].Name] = &parsed.Groups[i]
+	}
+	supported := make(map[string]bool, len(parsed.Nodes))
+	for _, node := range parsed.Nodes {
+		supported[node.Name] = node.Supported
 	}
 	used := make(map[string]bool, len(existingNames))
 	for name := range existingNames {
 		used[name] = true
 	}
-	results := make([]egressGroupFromSource, 0, len(groups))
-	for _, group := range groups {
-		kind := normalizedGroupKind(group.Type)
-		entry := ClashGroupPlanEntry{Source: group.Name, Name: group.Name, Type: group.Type, Kind: kind}
-		collected := make([]string, 0)
-		usesProvider := len(group.Use) > 0 || group.IncludeAllProviders || group.IncludeAll
-		visited := map[string]bool{group.Name: true}
-		cycle := false
-		var walk func(name string)
-		walk = func(name string) {
-			current, ok := byName[name]
-			if !ok || cycle {
-				return
-			}
-			for _, member := range current.Proxies {
-				if clashBuiltinTargets[member] {
+	results := make([]egressGroupFromSource, 0, len(parsed.Groups))
+	for i := range parsed.Groups {
+		group := &parsed.Groups[i]
+		entry := ClashGroupPlanEntry{Source: group.Name, Name: group.Name, Type: group.Type, Kind: normalizedGroupKind(group.Type)}
+		if group.reason != "" {
+			results = append(results, egressGroupFromSource{entry: entry, reason: group.reason})
+			continue
+		}
+		collected := make([]string, 0, len(group.config.Members))
+		// Several nested groups may share a member; each name counts once.
+		seen := map[string]bool{group.Name: true}
+		var walk func(current *ClashProxyGroup)
+		walk = func(current *ClashProxyGroup) {
+			for _, member := range current.config.Members {
+				if seen[member] {
 					continue
 				}
-				if _, isGroup := byName[member]; isGroup {
-					if visited[member] {
-						cycle = true
-						return
-					}
-					visited[member] = true
-					walk(member)
-					continue
-				}
-				if !slices.Contains(collected, member) {
+				seen[member] = true
+				if nested := byName[member]; nested != nil {
+					walk(nested)
+				} else if supported[member] {
 					collected = append(collected, member)
 				}
 			}
 		}
-		walk(group.Name)
-		if cycle {
-			results = append(results, egressGroupFromSource{entry: entry, cycle: true})
-			continue
-		}
-		if usesProvider && len(collected) == 0 {
-			// A provider-only group has no literal members; it is still a group.
-			results = append(results, egressGroupFromSource{entry: entry})
-			continue
-		}
+		walk(group)
 		entry.MemberNames = collected
 		entry.Members = len(collected)
 		name := truncateRunes(group.Name, 100)
@@ -220,7 +187,7 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 			existingBySource[group.SourceNameKey] = group
 		}
 	}
-	results := flattenClashGroups(parsed.Groups, subscription.Name, existingNames)
+	results := flattenClashGroups(parsed, subscription.Name, existingNames)
 	var nodes []model.ProxyNode
 	if tx.Where("subscription_id = ?", subscription.Id).Find(&nodes).Error != nil {
 		return nil, model.ErrProxyStorage
@@ -251,8 +218,8 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 	plan := make([]ClashGroupPlanEntry, 0, len(results))
 	seenSource := map[string]bool{}
 	for _, resultEntry := range results {
-		if resultEntry.cycle {
-			result.UnsupportedGroups = append(result.UnsupportedGroups, ClashUnsupportedGroup{Name: resultEntry.entry.Source, Reason: "Group reference cycle"})
+		if resultEntry.reason != "" {
+			result.UnsupportedGroups = append(result.UnsupportedGroups, ClashUnsupportedGroup{Name: resultEntry.entry.Source, Reason: resultEntry.reason})
 			result.GroupsSkipped++
 			continue
 		}
@@ -261,11 +228,6 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 			if nodeID, ok := nodeIDByName[member]; ok {
 				ids = append(ids, nodeID)
 			}
-		}
-		if len(ids) == 0 && len(parsedProviderUse(parsed.Groups, resultEntry.entry.Source)) == 0 {
-			result.UnsupportedGroups = append(result.UnsupportedGroups, ClashUnsupportedGroup{Name: resultEntry.entry.Source, Reason: "Group has no usable members"})
-			result.GroupsSkipped++
-			continue
 		}
 		entry := resultEntry.entry
 		entry.MemberNames = nil
@@ -301,12 +263,6 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 			if err := replaceSourceGroupMembersTx(tx, existingGroup.Id, endpointIDs, now); err != nil {
 				return nil, err
 			}
-			if use := parsedProviderUse(parsed.Groups, entry.Source); len(use) > 0 {
-				existingGroup.Use = strings.Join(use, ",")
-				if tx.Save(&existingGroup).Error != nil {
-					return nil, model.ErrProxyStorage
-				}
-			}
 			entry.Name = existingGroup.Name
 			entry.Renamed = false
 			result.GroupsUpdated++
@@ -320,12 +276,10 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 			entry.Renamed = true
 		}
 		existingNames[nameKey] = true
-		use := parsedProviderUse(parsed.Groups, entry.Source)
 		group := model.EgressGroup{
 			Name: entry.Name, NameKey: nameKey, Enabled: true, Revision: 1,
 			CreatedAt: now, UpdatedAt: now, SourceSubscriptionId: subscription.Id,
-			SourceName: entry.Source, SourceNameKey: sourceKey, Kind: entry.Kind,
-			Use: strings.Join(use, ","),
+			SourceName: truncateRunes(entry.Source, 100), SourceNameKey: sourceKey, Kind: entry.Kind,
 		}
 		if tx.Create(&group).Error != nil {
 			return nil, model.ErrProxyStorage
@@ -355,22 +309,7 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 			return nil, model.ErrProxyStorage
 		}
 	}
-	if result.GroupsCreated > 0 || result.GroupsUpdated > 0 || result.GroupsBound > 0 {
-		if model.BumpEgressSyncTopicTx(tx) != nil {
-			return nil, model.ErrProxyStorage
-		}
-	}
 	return plan, nil
-}
-
-// parsedProviderUse lists the providers a parsed group draws members from.
-func parsedProviderUse(groups []ClashProxyGroup, source string) []string {
-	for _, group := range groups {
-		if group.Name == source {
-			return group.Use
-		}
-	}
-	return nil
 }
 
 func replaceSourceGroupMembersTx(tx *gorm.DB, groupID int, endpointIDs []int, now int64) error {

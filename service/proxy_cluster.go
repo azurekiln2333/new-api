@@ -46,6 +46,7 @@ const (
 	LocalMihomoReasonStartTimeout      = "start_timeout"
 	LocalMihomoReasonProcessExited     = "process_exited"
 	LocalMihomoReasonNodeInvalid       = "node_invalid"
+	LocalMihomoReasonChainUnavailable  = "chain_unavailable"
 	LocalMihomoReasonListenerFailed    = "listener_failed"
 	LocalMihomoReasonDatabaseError     = "database_error"
 )

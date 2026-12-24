@@ -1,184 +1,300 @@
 package service
 
 import (
-	"strconv"
+	"context"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
+	"gopkg.in/yaml.v3"
 )
 
-// Synthetic subscription: Front is the front node, Landing dials through it.
+// Relay-Pick lists the landing node that dials through it, which is how
+// include-all front groups look in real subscriptions.
 const chainSubscriptionFixture = `proxies:
-  - {name: Front, type: ss, server: front.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-front}
-  - {name: Landing, type: ss, server: landing.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-landing, dialer-proxy: Front}
+  - {name: Front-A, type: ss, server: front-a.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-front-a, udp: true}
+  - {name: Front-B, type: ss, server: front-b.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-front-b}
+  - {name: Landing, type: ss, server: landing.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-landing, udp: true, dialer-proxy: Relay-Auto}
+  - {name: Landing-Pick, type: ss, server: pick.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-pick, dialer-proxy: Relay-Pick}
 proxy-groups:
-  - {name: Auto, type: url-test, proxies: [Landing, Front]}
-  - {name: Choice, type: select, proxies: [Landing, Front, DIRECT]}
-  - {name: Failover, type: fallback, proxies: [Landing, Front]}
-  - {name: Balanced, type: load-balance, proxies: [Front, Landing]}
+  - {name: Relay-Auto, type: url-test, include-all: true, filter: "^(?!.*Pick)", url: "http://probe.invalid/health", interval: 120, tolerance: 50}
+  - {name: Relay-Pick, type: select, proxies: [DIRECT, Front-A, Front-B, Landing-Pick]}
+  - {name: Exits, type: fallback, proxies: [Landing, Relay-Pick]}
 `
 
-func chainNodesByName(t *testing.T, db *gorm.DB, subscriptionID int) (map[string]model.ProxyNode, []model.ProxyNode) {
+type chainPlan struct {
+	Proxies   []map[string]any `yaml:"proxies"`
+	Groups    []map[string]any `yaml:"proxy-groups"`
+	Listeners []mihomoListener `yaml:"listeners"`
+	raw       string
+	skipped   []*SyncLocalMihomoFailure
+}
+
+func (plan chainPlan) proxy(name string) map[string]any {
+	for _, entry := range slices.Concat(plan.Proxies, plan.Groups) {
+		if entry["name"] == name {
+			return entry
+		}
+	}
+	return nil
+}
+
+// chainNodes loads nodes and groups of a subscription by source name.
+func chainNodes(t *testing.T, subscriptionID int) map[string]model.ProxyNode {
 	t.Helper()
-	var nodes []model.ProxyNode
-	require.NoError(t, db.Where("subscription_id = ?", subscriptionID).Order("id").Find(&nodes).Error)
-	byName := map[string]model.ProxyNode{}
-	for _, node := range nodes {
-		byName[node.Name] = node
+	rows, _, err := model.GetProxySubscriptionPlan(t.Context(), subscriptionID)
+	require.NoError(t, err)
+	byName := make(map[string]model.ProxyNode, len(rows))
+	for _, row := range rows {
+		byName[row.Name] = row
 	}
-	return byName, nodes
+	return byName
 }
 
-func TestManagedProxyClashEngineEnablesFrontWithLanding(t *testing.T) {
-	db := managedProxyStoreFixture(t)
-	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Chain", Source: "file", Data: []byte(chainSubscriptionFixture)})
+func importChainFixture(t *testing.T, name, source string) map[string]model.ProxyNode {
+	t.Helper()
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: name, Source: "file", Data: []byte(source)})
 	require.NoError(t, err)
+	return chainNodes(t, result.SubscriptionID)
+}
+
+func enableChainNode(t *testing.T, node model.ProxyNode) {
+	t.Helper()
+	_, err := model.SetProxyNodeEnabled(t.Context(), node.Id, true)
+	require.NoError(t, err)
+}
+
+func localChainPlan(t *testing.T) chainPlan {
+	t.Helper()
+	snapshot, secret, err := model.BeginLocalMihomoPlan(t.Context(), "synthetic-controller-secret")
+	require.NoError(t, err)
+	payload, _, skipped, err := buildLocalMihomoPlan(t.Context(), snapshot, string(secret))
+	require.NoError(t, err)
+	plan := chainPlan{raw: string(payload), skipped: skipped}
+	require.NoError(t, yaml.Unmarshal(payload, &plan))
+	names := map[string]bool{clashDirectTarget: true}
+	for _, entry := range slices.Concat(plan.Proxies, plan.Groups) {
+		name := entry["name"].(string)
+		require.False(t, names[name], "the engine rejects a repeated name: %s", name)
+		names[name] = true
+	}
+	for _, entry := range plan.Proxies {
+		if dialer, ok := entry["dialer-proxy"].(string); ok {
+			require.True(t, names[dialer], "every front is part of the configuration")
+		}
+	}
+	for _, entry := range plan.Groups {
+		require.NotEmpty(t, entry["proxies"])
+		for _, member := range entry["proxies"].([]any) {
+			require.True(t, names[member.(string)], "every member is part of the configuration")
+		}
+	}
+	for _, listener := range plan.Listeners {
+		require.True(t, names[listener.Proxy])
+	}
+	return plan
+}
+
+func TestManagedProxyClashEngineAddsFrontsWithoutMakingThemExits(t *testing.T) {
+	managedProxyStoreFixture(t)
+	nodes := importChainFixture(t, "Chain", chainSubscriptionFixture)
+	localMihomoFixture(t, model.DB)
+	enableChainNode(t, nodes["Landing"])
+	plan := localChainPlan(t)
+
+	require.Len(t, plan.Listeners, 1, "only the enabled node gets a listener")
+	landing := plan.proxy(localMihomoNodeName(nodes["Landing"].Id))
+	require.NotNil(t, landing)
+	assert.Equal(t, plan.Listeners[0].Proxy, landing["name"])
+	assert.NotContains(t, landing, "udp", "an exit only carries TCP")
+	relay := plan.proxy(landing["dialer-proxy"].(string))
+	require.NotNil(t, relay)
+	assert.Equal(t, "url-test", relay["type"])
+	assert.Equal(t, []any{localMihomoNodeName(nodes["Front-A"].Id), localMihomoNodeName(nodes["Front-B"].Id)}, relay["proxies"],
+		"the landing node is left out of the group it dials through")
+	assert.Equal(t, "http://probe.invalid/health", relay["url"])
+	assert.Equal(t, 120, relay["interval"])
+	assert.Equal(t, 50, relay["tolerance"])
+	assert.Equal(t, true, plan.proxy(localMihomoNodeName(nodes["Front-A"].Id))["udp"], "a front keeps UDP for QUIC landing nodes")
+
+	stored := chainNodes(t, nodes["Landing"].SubscriptionId)
+	assert.False(t, stored["Front-A"].Enabled, "enabling a landing node leaves its front alone")
+	assert.Nil(t, stored["Front-A"].ListenerPort)
+
+	// The front can be switched on and off as its own exit without touching the
+	// landing node.
+	enableChainNode(t, nodes["Front-A"])
+	assert.Len(t, localChainPlan(t).Listeners, 2)
+	_, err := model.SetProxyNodeEnabled(t.Context(), nodes["Front-A"].Id, false)
+	require.NoError(t, err)
+	plan = localChainPlan(t)
+	assert.Len(t, plan.Listeners, 1)
+	assert.NotNil(t, plan.proxy(localMihomoNodeName(nodes["Front-A"].Id)))
+}
+
+func TestManagedProxyClashEngineRunsAGroupAsAnExit(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	nodes := importChainFixture(t, "Groups", chainSubscriptionFixture)
 	localMihomoFixture(t, db)
-	byName, _ := chainNodesByName(t, db, result.SubscriptionID)
-	require.Contains(t, byName, "Front")
-	require.Contains(t, byName, "Landing")
-	require.False(t, byName["Front"].Enabled)
+	enableChainNode(t, nodes["Exits"])
+	plan := localChainPlan(t)
+	require.Len(t, plan.Listeners, 1)
+	exits := plan.proxy(plan.Listeners[0].Proxy)
+	require.NotNil(t, exits)
+	assert.Equal(t, "fallback", exits["type"])
+	assert.Equal(t, []any{localMihomoNodeName(nodes["Landing"].Id), localMihomoNodeName(nodes["Front-A"].Id)}, exits["proxies"],
+		"a select group runs as its first node; DIRECT is never picked on its own")
 
-	// Enabling the landing node brings its front node up in the same call.
-	enabled, err := model.SetProxyNodeEnabled(t.Context(), byName["Landing"].Id, true)
-	require.NoError(t, err)
-	assert.True(t, enabled.Enabled)
-	storedFront, err := model.GetProxyNode(t.Context(), byName["Front"].Id)
-	require.NoError(t, err)
-	assert.True(t, storedFront.Enabled, "enabling a landing node enables its front")
-	assert.NotNil(t, storedFront.ListenerPort)
+	// The enabled group is bindable the same way a node is.
+	var managed model.Proxy
+	require.NoError(t, db.Where("node_id = ?", nodes["Exits"].Id).First(&managed).Error)
+	assert.Equal(t, "active", managed.Status)
 
-	// The front node stays registered as an endpoint but is not a bindable
-	// egress exit: it exists only as the landing node's chain dependency.
-	var endpoint model.EgressEndpoint
-	require.NoError(t, db.Where("kind = ? AND source_key = ?", model.EgressEndpointKindMihomoNode, strconv.Itoa(storedFront.Id)).First(&endpoint).Error)
-	assert.False(t, endpoint.Enabled, "a chain dependency is not a bindable egress exit")
+	var group model.EgressGroup
+	require.NoError(t, db.Where("source_name = ?", "Relay-Pick").First(&group).Error)
+	_, err := model.SelectEgressGroupMember(t.Context(), group.Id, "Nobody", false)
+	require.ErrorIs(t, err, model.ErrEgressInvalid)
+	before, _, err := model.BeginLocalMihomoPlan(t.Context(), "synthetic-controller-secret")
+	require.NoError(t, err)
+	_, err = model.SelectEgressGroupMember(t.Context(), group.Id, "Front-B", false)
+	require.NoError(t, err)
+	after, _, err := model.BeginLocalMihomoPlan(t.Context(), "synthetic-controller-secret")
+	require.NoError(t, err)
+	assert.Greater(t, after.Generation, before.Generation, "a plan built before the choice cannot be committed after it")
+	plan = localChainPlan(t)
+	assert.Equal(t, []any{localMihomoNodeName(nodes["Landing"].Id), localMihomoNodeName(nodes["Front-B"].Id)}, plan.proxy(plan.Listeners[0].Proxy)["proxies"])
+
+	// Direct is used only after someone picks it.
+	_, err = model.SelectEgressGroupMember(t.Context(), group.Id, clashDirectTarget, true)
+	require.NoError(t, err)
+	plan = localChainPlan(t)
+	assert.Equal(t, []any{localMihomoNodeName(nodes["Landing"].Id), clashDirectTarget}, plan.proxy(plan.Listeners[0].Proxy)["proxies"])
 }
 
-func TestManagedProxyClashEngineRejectsLandingWhenFrontUnavailable(t *testing.T) {
+func TestManagedProxyClashEngineSkipsOnlyTheBrokenChain(t *testing.T) {
 	db := managedProxyStoreFixture(t)
-	const yamlData = `proxies:
-  - {name: Landing, type: ss, server: landing.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-landing, dialer-proxy: Nowhere}
+	nodes := importChainFixture(t, "Broken", chainSubscriptionFixture)
+	localMihomoFixture(t, db)
+	var group model.EgressGroup
+	require.NoError(t, db.Where("source_name = ?", "Relay-Pick").First(&group).Error)
+	// Landing-Pick now dials through a group whose picked member is itself.
+	_, err := model.SelectEgressGroupMember(t.Context(), group.Id, "Landing-Pick", false)
+	require.NoError(t, err)
+	enableChainNode(t, nodes["Landing-Pick"])
+	enableChainNode(t, nodes["Front-A"])
+	plan := localChainPlan(t)
+	require.Len(t, plan.Listeners, 1)
+	assert.Equal(t, localMihomoNodeName(nodes["Front-A"].Id), plan.Listeners[0].Proxy)
+	require.Len(t, plan.skipped, 1)
+	assert.Equal(t, LocalMihomoReasonChainUnavailable, plan.skipped[0].Code)
+	assert.NotContains(t, plan.raw, "pick.invalid", "a node without its front is never sent out directly")
+
+	// A later import can turn an enabled node unsupported. It drops out alone.
+	changed := strings.Replace(chainSubscriptionFixture, "password: synthetic-pick, dialer-proxy: Relay-Pick", "password: synthetic-pick, dialer-proxy: Nowhere", 1)
+	_, err = ImportClashSubscription(t.Context(), ClashSubscriptionImport{SubscriptionID: nodes["Landing"].SubscriptionId, Name: "Broken", Source: "file", Data: []byte(changed)})
+	require.NoError(t, err)
+	plan = localChainPlan(t)
+	assert.Len(t, plan.Listeners, 1)
+	assert.Len(t, plan.skipped, 1)
+}
+
+func TestManagedProxyClashEngineKeepsSubscriptionsApart(t *testing.T) {
+	managedProxyStoreFixture(t)
+	first := importChainFixture(t, "First", chainSubscriptionFixture)
+	second := importChainFixture(t, "Second", strings.ReplaceAll(chainSubscriptionFixture, ".invalid", ".second.invalid"))
+	localMihomoFixture(t, model.DB)
+	enableChainNode(t, first["Landing"])
+	enableChainNode(t, second["Landing"])
+	plan := localChainPlan(t)
+	require.Len(t, plan.Listeners, 2)
+	for i, nodes := range []map[string]model.ProxyNode{first, second} {
+		landing := plan.proxy(localMihomoNodeName(nodes["Landing"].Id))
+		relay := plan.proxy(landing["dialer-proxy"].(string))
+		front := plan.proxy(relay["proxies"].([]any)[0].(string))
+		assert.Equal(t, i == 1, strings.Contains(front["server"].(string), ".second."), "equal names stay inside their own subscription")
+	}
+}
+
+func TestManagedProxyClashProvidersBecomeOrdinaryNodes(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	const source = `proxies:
+  - {name: Front, type: ss, server: front.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-front}
+proxy-providers:
+  Remote:
+    type: http
+    url: https://provider.invalid/nodes?token=synthetic-token
+    filter: "^(?!.*expire).*HK"
+    exclude-filter: Bad
+    override: {dialer-proxy: Front, additional-prefix: "[R] "}
+  Local: {type: file, path: ./local.yaml}
+  Down: {type: http, url: "https://down.invalid/nodes"}
+proxy-groups:
+  - {name: HK, type: select, use: [Remote, Local, Down]}
+  - {name: Shared, type: select, proxies: [HK, Auto]}
+  - {name: Auto, type: url-test, include-all-providers: true, proxies: [HK]}
+  - {name: Nothing, type: url-test, use: [Local]}
 `
-	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Broken", Source: "file", Data: []byte(yamlData)})
-	require.NoError(t, err)
-	localMihomoFixture(t, db)
-	byName, _ := chainNodesByName(t, db, result.SubscriptionID)
-	_, err = model.SetProxyNodeEnabled(t.Context(), byName["Landing"].Id, true)
-	require.Error(t, err, "a landing node without a resolvable front must not enable")
-	var stored model.ProxyNode
-	require.NoError(t, db.First(&stored, byName["Landing"].Id).Error)
-	assert.False(t, stored.Enabled, "the landing node stays disabled so it cannot dial directly")
-}
-
-func TestManagedProxyClashEngineGroupTypesAndSelectPersist(t *testing.T) {
-	db := managedProxyStoreFixture(t)
-	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Groups", Source: "file", Data: []byte(chainSubscriptionFixture)})
-	require.NoError(t, err)
-	localMihomoFixture(t, db)
-	byName, _ := chainNodesByName(t, db, result.SubscriptionID)
-	_, err = model.SetProxyNodeEnabled(t.Context(), byName["Landing"].Id, true)
-	require.NoError(t, err)
-
-	var groups []model.EgressGroup
-	require.NoError(t, db.Where("source_subscription_id = ?", result.SubscriptionID).Order("id").Find(&groups).Error)
-	kinds := map[string]string{}
-	groupsByName := map[string]model.EgressGroup{}
-	for _, group := range groups {
-		kinds[group.SourceName] = group.Kind
-		groupsByName[group.SourceName] = group
-	}
-	assert.Equal(t, "url-test", kinds["Auto"])
-	assert.Equal(t, "select", kinds["Choice"])
-	assert.Equal(t, "fallback", kinds["Failover"])
-	assert.Equal(t, "load-balance", kinds["Balanced"])
-
-	// The select choice is written to the group row, so every replica and a
-	// restart read the same value.
-	choice := groupsByName["Choice"]
-	updated, err := model.SelectEgressGroupMember(t.Context(), choice.Id, "Front", false)
-	require.NoError(t, err)
-	assert.Equal(t, "Front", updated.Selected)
-	var reloaded model.EgressGroup
-	require.NoError(t, db.First(&reloaded, choice.Id).Error)
-	assert.Equal(t, "Front", reloaded.Selected, "the select choice persists across reads")
-
-	// Engine definitions keep the source types and carry the stored choice.
-	nodeIDsByGroup := map[int][]int{}
-	var members []model.EgressGroupMember
-	require.NoError(t, db.Find(&members).Error)
-	var endpoints []model.EgressEndpoint
-	require.NoError(t, db.Where("kind = ?", model.EgressEndpointKindMihomoNode).Find(&endpoints).Error)
-	nodeByEndpoint := map[int]int{}
-	for _, endpoint := range endpoints {
-		if id, convErr := strconv.Atoi(endpoint.SourceKey); convErr == nil {
-			nodeByEndpoint[endpoint.Id] = id
+	calls := map[string]int{}
+	remoteDown := false
+	previous := fetchClashProviderBody
+	fetchClashProviderBody = func(_ context.Context, address string) ([]byte, error) {
+		calls[address]++
+		if remoteDown || !strings.HasPrefix(address, "https://provider.invalid/") {
+			return nil, errors.New("synthetic outage")
 		}
+		return []byte(`proxies:
+  - {name: HK-1, type: ss, server: hk.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk}
+  - {name: HK-Bad, type: ss, server: bad.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-bad}
+  - {name: HK expire soon, type: ss, server: expire.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-expire}
+  - {name: US-1, type: ss, server: us.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-us}
+`), nil
 	}
-	for _, member := range members {
-		if id, ok := nodeByEndpoint[member.EndpointId]; ok {
-			nodeIDsByGroup[member.GroupId] = append(nodeIDsByGroup[member.GroupId], id)
-		}
-	}
-	nodeByID := map[int]model.ProxyNode{}
-	var storedNodes []model.ProxyNode
-	require.NoError(t, db.Where("subscription_id = ?", result.SubscriptionID).Find(&storedNodes).Error)
-	for _, node := range storedNodes {
-		if node.Enabled {
-			nodeByID[node.Id] = node
-		}
-	}
-	assert.Len(t, nodeByID, 2, "both the front and the landing node are enabled")
-	require.NoError(t, db.Where("source_subscription_id = ?", result.SubscriptionID).Order("id").Find(&groups).Error)
-	for _, group := range groups {
-		assert.Len(t, nodeIDsByGroup[group.Id], 2, "group %s keeps both enabled nodes", group.SourceName)
-	}
-	definitions := buildClashEngineGroupDefinitions(groups, nodeIDsByGroup, nodeByID, nil, nil)
-	byKind := map[string]map[string]any{}
-	for _, definition := range definitions {
-		byKind[definition["type"].(string)] = definition
-	}
-	assert.Contains(t, byKind, "url-test")
-	assert.Contains(t, byKind, "fallback")
-	assert.Contains(t, byKind, "load-balance")
-	selectDefinition, ok := byKind["select"]
-	require.True(t, ok)
-	assert.Equal(t, engineNodeName(byName["Front"].Id), selectDefinition["selected"], "the selected member is emitted as its engine proxy name")
-}
+	t.Cleanup(func() { fetchClashProviderBody = previous })
 
-
-func TestManagedProxyClashEngineRefusesLandingWhenFrontDisabled(t *testing.T) {
-	db := managedProxyStoreFixture(t)
-	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Chain", Source: "file", Data: []byte(chainSubscriptionFixture)})
+	preview, err := PreviewClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Providers", Source: "file", Data: []byte(source)})
 	require.NoError(t, err)
+	assert.Equal(t, 2, preview.Nodes)
+	assert.Equal(t, 1, calls["https://provider.invalid/nodes?token=synthetic-token"], "each provider is downloaded once")
+	require.Len(t, preview.Catalog.Providers, 3)
+	assert.Equal(t, 1, preview.Catalog.Providers[0].Nodes)
+	assert.Empty(t, preview.Catalog.Providers[0].Skipped)
+	assert.NotEmpty(t, preview.Catalog.Providers[1].Skipped)
+	assert.NotEmpty(t, preview.Catalog.Providers[2].Skipped)
+	encoded, err := common.Marshal(preview)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "synthetic-token")
+	require.Len(t, preview.UnsupportedGroups, 1)
+	assert.Equal(t, "Nothing", preview.UnsupportedGroups[0].Name)
+
+	nodes := importChainFixture(t, "Providers", source)
+	require.Contains(t, nodes, "[R] HK-1")
+	assert.NotContains(t, nodes, "[R] US-1")
+	assert.NotContains(t, nodes, "[R] HK expire soon", "look-ahead filters work")
+	assert.Equal(t, "Front", (func() string { node := nodes["[R] HK-1"]; return node.ChainNext() })())
+	for _, name := range []string{"HK", "Auto", "Shared"} {
+		assert.True(t, nodes[name].Supported, "a member shared by nested groups is not a loop: %s", name)
+	}
+	var subscription model.ProxySubscription
+	require.NoError(t, db.First(&subscription, nodes["Front"].SubscriptionId).Error)
+	assert.NotContains(t, subscription.Providers+subscription.Groups, "synthetic-token")
+	assert.NotContains(t, subscription.Providers+subscription.Groups, "synthetic-hk")
+	assert.Equal(t, 2, subscription.NodeCount, "groups are not counted as nodes")
+
 	localMihomoFixture(t, db)
-	byName, _ := chainNodesByName(t, db, result.SubscriptionID)
-	// The landing node is enabled in the snapshot while its front is off: the
-	// engine plan must refuse it instead of letting it dial directly.
-	landing := byName["Landing"]
-	landing.Enabled = true
-	port := 9001
-	landing.ListenerPort = &port
-	snapshot := &model.ProxyMihomoSnapshot{Nodes: []model.ProxyNode{landing}}
-	_, waitingFor, err := clashChainFronts(t.Context(), snapshot)
-	require.NoError(t, err)
-	assert.Contains(t, waitingFor, landing.Id, "a landing node whose front is off is refused")
-}
+	enableChainNode(t, nodes["HK"])
+	plan := localChainPlan(t)
+	assert.Equal(t, localMihomoNodeName(nodes["Front"].Id), plan.proxy(plan.Listeners[0].Proxy)["dialer-proxy"], "the provider override puts its nodes behind the front")
 
-func TestManagedProxyClashEngineProviderMembersRespectFilters(t *testing.T) {
-	groups := []model.EgressGroup{{Id: 1, Kind: "url-test", SourceName: "Auto"}}
-	portA, portB := 9001, 9002
-	nodes := map[int]model.ProxyNode{
-		1: {Id: 1, Name: "HK-01", Supported: true, Enabled: true, ListenerPort: &portA},
-		2: {Id: 2, Name: "US-01", Supported: true, Enabled: true, ListenerPort: &portB},
-	}
-	members := map[int][]int{1: {1, 2}}
-	providers := map[string][]string{"Auto": {"engine_provider_a_b"}}
-	definitions := buildClashEngineGroupDefinitions(groups, members, nodes, providers, nil)
-	require.Len(t, definitions, 1)
-	assert.Equal(t, "url-test", definitions[0]["type"])
-	assert.Equal(t, []string{engineNodeName(1), engineNodeName(2), "engine_provider_a_b"}, definitions[0]["proxies"])
+	// A provider that worked before and is down now changes nothing.
+	remoteDown = true
+	_, err = ImportClashSubscription(t.Context(), ClashSubscriptionImport{SubscriptionID: subscription.Id, Name: "Providers", Source: "file", Data: []byte(source)})
+	var unavailable *ClashProviderUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	assert.Equal(t, "Remote", unavailable.Name)
+	assert.Len(t, localChainPlan(t).Listeners, 1)
 }

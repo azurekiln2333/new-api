@@ -20,10 +20,6 @@ import (
 
 var ErrMihomoSync = errors.New("mihomo synchronization failed")
 
-// ErrChainUnavailable is returned when a landing node's front cannot be
-// resolved or brought up; the landing node must not be applied without it.
-var ErrChainUnavailable = model.ErrChainUnavailable
-
 type MihomoSyncResult struct {
 	Enabled bool `json:"enabled"`
 	Applied int  `json:"applied"`
@@ -80,21 +76,7 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		ProxyGroups     []map[string]any `yaml:"proxy-groups,omitempty"`
 		Listeners       []mihomoListener `yaml:"listeners"`
 		Rules           []string         `yaml:"rules"`
-	}{AllowLAN: true, LogLevel: "error", Mode: "rule", FindProcessMode: "off", Proxies: make([]map[string]any, 0, len(snapshot.Nodes)), Listeners: make([]mihomoListener, 0, len(snapshot.Nodes)), Rules: []string{"MATCH,REJECT"}}
-	fronts, waitingFor, chainErr := clashChainFronts(ctx, snapshot)
-	_ = fronts
-	if chainErr != nil {
-		return nil, ErrMihomoSync
-	}
-	if len(waitingFor) > 0 {
-		return nil, ErrChainUnavailable
-	}
-	enabledNodes := make(map[string]int, len(snapshot.Nodes))
-	for i := range snapshot.Nodes {
-		if snapshot.Nodes[i].Enabled && snapshot.Nodes[i].Supported {
-			enabledNodes[snapshot.Nodes[i].Name] = snapshot.Nodes[i].Id
-		}
-	}
+	}{AllowLAN: true, LogLevel: "error", Mode: "rule", FindProcessMode: "off", Listeners: make([]mihomoListener, 0, len(snapshot.Nodes)), Rules: []string{"MATCH,REJECT"}}
 	byNode := make(map[int]*model.Proxy, len(snapshot.Proxies))
 	for i := range snapshot.Proxies {
 		proxy := &snapshot.Proxies[i]
@@ -103,47 +85,29 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		}
 		byNode[*proxy.NodeId] = proxy
 	}
-	for _, node := range snapshot.Nodes {
+	generationSuffix := strconv.FormatInt(snapshot.Generation, 10) + "-" + snapshot.Lease[:16]
+	builder := newMihomoPlanBuilder(ctx, func(id int) string { return "managed-node-" + strconv.Itoa(id) + "-" + generationSuffix })
+	for i := range snapshot.Nodes {
+		node := &snapshot.Nodes[i]
 		proxy := byNode[node.Id]
 		if !node.Supported || proxy == nil || node.ListenerPort == nil || proxy.Port != *node.ListenerPort || proxy.Host != snapshot.Settings.ListenHost || proxy.Protocol != "socks5" {
 			return nil, ErrMihomoSync
 		}
-		plain, err := node.OpenConfig()
+		target, err := builder.exit(node)
 		if err != nil {
 			return nil, ErrMihomoSync
 		}
-		var mapping map[string]any
-		decodeErr := common.Unmarshal(plain, &mapping)
-		clear(plain)
-		if decodeErr != nil || mapping == nil || ClashNodeUnsupportedReason(mapping) != "" {
-			return nil, ErrMihomoSync
-		}
-		generationSuffix := strconv.FormatInt(snapshot.Generation, 10) + "-" + snapshot.Lease[:16]
-		name := "managed-node-" + strconv.Itoa(node.Id) + "-" + generationSuffix
-		mapping["name"] = name
-		if target := node.ChainNext(); target != "" {
-			resolved, ok := rewriteDialerProxy(target, enabledNodes, nil)
-			if !ok {
-				return nil, ErrChainUnavailable
-			}
-			mapping["dialer-proxy"] = resolved
-		}
-		mapping["server"], mapping["port"], mapping["type"] = node.Server, node.Port, node.Type
-		delete(mapping, "udp")
-		config.Proxies = append(config.Proxies, mapping)
 		password, err := proxy.OpenPassword()
 		if err != nil || len(password) == 0 || len(password) > 255 || len(proxy.Username) == 0 || len(proxy.Username) > 255 {
 			clear(password)
 			return nil, ErrMihomoSync
 		}
 		config.Listeners = append(config.Listeners, mihomoListener{Name: "managed-listener-" + strconv.Itoa(node.Id) + "-" + generationSuffix,
-			Type: "socks", Listen: "0.0.0.0", Port: *node.ListenerPort, Proxy: name,
+			Type: "socks", Listen: "0.0.0.0", Port: *node.ListenerPort, Proxy: target,
 			Users: []mihomoListenerUser{{Username: proxy.Username, Password: string(password)}}})
 		clear(password)
 	}
-	if groupsErr := attachClashEngineGroups(ctx, snapshot, &config.ProxyGroups); groupsErr != nil {
-		return nil, groupsErr
-	}
+	config.Proxies, config.ProxyGroups = builder.proxies, builder.groups
 	payload, err := yaml.Marshal(config)
 	if err != nil || len(payload) > 5<<20 {
 		return nil, ErrMihomoSync

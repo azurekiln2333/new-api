@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-
+	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,18 +41,22 @@ func TestManagedProxyClashDialerProxyCyclesMarkOnlyTheChainUnsupported(t *testin
   - {name: Good, type: ss, server: good.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-good}
   - {name: A, type: ss, server: a.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-a, dialer-proxy: Group-A}
   - {name: B, type: ss, server: b.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-b, dialer-proxy: A}
+  - {name: C, type: ss, server: c.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-c, dialer-proxy: Group-C}
 proxy-groups:
   - {name: Group-A, type: select, proxies: [B, Good]}
+  - {name: Group-C, type: select, proxies: [C]}
 `
 	parsed, err := ParseClashSubscription([]byte(syntheticYAML))
 	require.NoError(t, err)
-	byName := map[string]bool{}
+	byName := map[string]model.ProxyNodeInput{}
 	for _, node := range parsed.Nodes {
-		byName[node.Name] = node.Supported
+		byName[node.Name] = node
 	}
-	assert.True(t, byName["Good"])
-	assert.False(t, byName["A"])
-	assert.False(t, byName["B"])
+	assert.True(t, byName["Good"].Supported)
+	assert.True(t, byName["A"].Supported, "the group still has a front that does not loop")
+	assert.True(t, byName["B"].Supported)
+	assert.False(t, byName["C"].Supported)
+	assert.Equal(t, "Proxy chain loops back to the node", byName["C"].UnsupportedReason)
 }
 
 func TestManagedProxyClashProviderAndGroupUseAreParsed(t *testing.T) {
@@ -69,7 +73,6 @@ func TestManagedProxyClashProviderAndGroupUseAreParsed(t *testing.T) {
     path: ./local.yaml
 proxies:
   - {name: Front, type: ss, server: front.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-front}
-  - {name: HK-01, type: ss, server: hk.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk, provider: Remote}
   - {name: Placeholder, type: direct}
 proxy-groups:
   - {name: Auto, type: url-test, use: [Remote, Local]}
@@ -86,8 +89,7 @@ proxy-groups:
 	assert.True(t, parsed.Providers[1].NeedUpload)
 	require.Len(t, parsed.Groups, 1)
 	assert.Equal(t, []string{"Remote", "Local"}, parsed.Groups[0].Use)
-	require.Len(t, parsed.Nodes, 2)
-	assert.Equal(t, "Remote", parsed.NodeProvider["HK-01"])
+	require.Len(t, parsed.Nodes, 1)
 }
 
 func TestManagedProxyClashExtendedProtocolsAndIgnoredExtraFields(t *testing.T) {
@@ -112,29 +114,6 @@ func TestManagedProxyClashSkipCertVerifyStaysUnsupported(t *testing.T) {
 	require.Len(t, parsed.Nodes, 1)
 	assert.False(t, parsed.Nodes[0].Supported)
 	assert.Equal(t, "该节点关闭了证书校验", parsed.Nodes[0].UnsupportedReason)
-}
-func TestManagedProxyClashProviderOverrideCycleMarksProviderNodesUnsupported(t *testing.T) {
-	const syntheticYAML = `proxy-providers:
-  Remote:
-    type: http
-    url: https://provider.invalid/sub.yaml
-    override:
-      dialer-proxy: LoopGroup
-proxies:
-  - {name: P-01, type: ss, server: p1.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-p1, provider: Remote}
-  - {name: Front, type: ss, server: front.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-front}
-proxy-groups:
-  - {name: LoopGroup, type: select, proxies: [P-01, Front]}
-`
-	parsed, err := ParseClashSubscription([]byte(syntheticYAML))
-	require.NoError(t, err)
-	require.Len(t, parsed.Nodes, 2)
-	byName := map[string]bool{}
-	for _, node := range parsed.Nodes {
-		byName[node.Name] = node.Supported
-	}
-	assert.False(t, byName["P-01"])
-	assert.True(t, byName["Front"])
 }
 
 func TestManagedProxyClashCatalogProjectsChainAndProviders(t *testing.T) {
