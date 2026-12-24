@@ -18,20 +18,19 @@ export function useMihomoExternalSettings(
 ) {
   const { t } = useTranslation()
   const session = useProxySession()
-  const [controllerURL, setControllerURL] = useState(
-    settings?.controller_url ?? ''
-  )
+  // Settings load after this hook mounts, so a field shows the saved value
+  // until the administrator edits it.
+  const [editedURL, setControllerURL] = useState<string | null>(null)
   const [secret, setSecret] = useState('')
-  const [listenHost, setListenHost] = useState(() =>
-    engineHostLabel(settings?.listen_host ?? '')
-  )
-  const [portBase, setPortBase] = useState(() =>
-    String(settings?.port_base ?? '')
-  )
+  const [editedHost, setListenHost] = useState<string | null>(null)
+  const [editedPort, setPortBase] = useState<string | null>(null)
   const [clearSecret, setClearSecret] = useState(false)
   const [error, setError] = useState('')
   const [syncApplied, setSyncApplied] = useState<number | null>(null)
   const storedHostLabel = engineHostLabel(settings?.listen_host ?? '')
+  const controllerURL = editedURL ?? settings?.controller_url ?? ''
+  const listenHost = editedHost ?? storedHostLabel
+  const portBase = editedPort ?? String(settings?.port_base ?? '')
   const changed =
     controllerURL !== (settings?.controller_url ?? '') ||
     listenHost.trim() !== storedHostLabel.trim() ||
