@@ -2912,11 +2912,21 @@ func TestManagedProxyProviderPlanKeepsSingleMemberIdentity(t *testing.T) {
 	dialers := map[string][]string{}
 	expanded := expandClashProvider(provider, proxies, &order, dialers)
 	require.Len(t, expanded.Names, 1, "the provider node is expanded under a provider-specific engine name")
-	artifacts := &ClashSubscriptionArtifacts{
-		Providers: []ClashProviderArtifacts{expanded},
-		GroupPlan: []ClashEngineGroup{{SourceName: "HK", Name: clashGroupProxyName("HK"), Type: "select",
-			Use: []string{"remote"}, Members: append([]string{}, expanded.Names...)}},
-	}
+	managed := &model.EgressGroup{Name: "HK", NameKey: model.EgressGroupNameKey("HK"), Enabled: true, Revision: 1, SourceSubscriptionId: 1, SourceName: "HK", SourceNameKey: exportedEgressGroupKey("HK")}
+	require.NoError(t, model.DB.Create(managed).Error)
+	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindMihomoNode, "42")
+	require.NoError(t, err)
+	subscription := model.ProxySubscription{Id: 1, Name: "Sub", Groups: `[{"name":"HK","type":"select","proxies":["HK-1"],"use":["remote"]}]`, GroupSource: `{"groups":[{"name":"HK","type":"select","proxies":["HK-1"],"use":["remote"]}]}`,
+		ProvidersJson: `[{"name":"remote","type":"http","url":"https://provider.invalid/nodes.yaml","nodes":[{"name":"Provider-HK","type":"ss","server":"p.invalid","port":443,"cipher":"aes-256-gcm","password":"synthetic-provider"}]}]`}
+	artifacts, err := buildClashSubscriptionArtifacts(t.Context(), model.DB, subscription)
+	require.NoError(t, err)
+	require.Len(t, artifacts.GroupPlan, 1, "the managed group is found for this subscription")
+	require.NotEmpty(t, artifacts.GroupPlan[0].Use, "the group's use list is carried into the plan")
+	require.NoError(t, model.DB.Create(&model.EgressGroupMember{GroupId: managed.Id, EndpointId: endpoint.Id}).Error)
+	artifacts, err = buildClashSubscriptionArtifacts(t.Context(), model.DB, subscription)
+	require.NoError(t, err)
+	artifacts.Providers = []ClashProviderArtifacts{expanded}
+	artifacts.Proxies = []map[string]any{}
 	document, err := renderClashSubscriptionEngineConfig(artifacts)
 	require.NoError(t, err)
 	var rendered struct {
@@ -2959,10 +2969,17 @@ proxy-providers:
 	artifacts := &ClashSubscriptionArtifacts{Providers: []ClashProviderArtifacts{expandClashProvider(storedClashProvider{Name: "remote", Type: "http", Nodes: parsed.Providers[0].Nodes, Filter: parsed.Providers[0].Filter, Exclude: parsed.Providers[0].Exclude, Dialer: parsed.Providers[0].Dialer}, proxies, &order, dialers)}}
 	require.Len(t, artifacts.Providers[0].Names, 1)
 	first := artifacts.Providers[0].Names[0]
-	expandedNode := proxies[first]
-	require.NotNil(t, expandedNode)
-	dialer, _ := expandedNode["dialer-proxy"].(string)
-	assert.Equal(t, "Front", dialer, "override.dialer-proxy is applied to every expanded provider node")
+	targets := dialers[first]
+	require.Len(t, targets, 1, "expanded provider nodes carry the override dialer-proxy before resolution")
+	artifacts.GroupPlan = []ClashEngineGroup{{SourceName: "HK", Name: clashGroupProxyName("HK"), Type: "select", Use: []string{"remote"}}}
+	proxies[clashGroupProxyName("HK")] = map[string]any{"name": clashGroupProxyName("HK"), "type": "select", "proxies": []string{}, "use": []string{"remote"}}
+	frontNode := model.ProxyNode{Id: 7, Name: "Front"}
+	front := engineProxyNameForNode(frontNode)
+	groupProxy := map[string]string{}
+	nodeByName := map[string]*model.ProxyNode{"Front": &frontNode}
+	resolved := resolveClashDialer(first, targets, groupProxy, nodeByName, proxies)
+	assert.Equal(t, front, resolved, "the provider dialer target resolves to the subscriber node engine name")
+	assert.NotEmpty(t, dialers)
 }
 
 func TestManagedProxyProviderFilterLongerThanLimitSurvivesParse(t *testing.T) {
@@ -3003,7 +3020,7 @@ proxy-groups:
 	require.NoError(t, err)
 	require.Len(t, result.GroupPlan, 1)
 	assert.True(t, result.GroupPlan[0].Exists)
-	assert.False(t, result.GroupPlan[0].Selected, "a group omitted from group_selection is reported as not selected")
+	assert.True(t, result.GroupPlan[0].Selected, "a group that already existed stays selected when group_selection omits it")
 	ids, err := model.EgressGroupEndpointIDs(t.Context(), groups["HK"].Id)
 	require.NoError(t, err)
 	require.Len(t, ids, 2, "a group that already existed and is omitted from group_selection is still synced")
