@@ -190,9 +190,9 @@ func refreshCPAUsageSnapshotsWithHook(ctx context.Context, client *CPAClient, cu
 		if len(candidates) == 0 || client.database() == nil {
 			return
 		}
-	// A cancelled cycle still rotates what it examined, but a probe that was
-	// never reached must not be touched: the cursor resumes right after the
-	// last examined row, so those rows come back on the next cycle.
+		// A cancelled cycle still rotates what it examined, but a probe that was
+		// never reached must not be touched: the cursor resumes right after the
+		// last examined row, so those rows come back on the next cycle.
 		ready := candidates
 		if len(ready) > 0 && examined < len(ready) {
 			ready = ready[:examined]
@@ -318,8 +318,8 @@ func refreshCPAUsageSnapshotsWithHook(ctx context.Context, client *CPAClient, cu
 // only: the database stays the single source of truth, and a restart simply
 // resets the cursor to zero.
 var (
-	cpaUsageRefreshCursorMu    sync.Mutex
-	cpaUsageRefreshCursorByDB  = map[*gorm.DB]int{}
+	cpaUsageRefreshCursorMu   sync.Mutex
+	cpaUsageRefreshCursorByDB = map[*gorm.DB]int{}
 )
 
 func cpaUsageRefreshCursor(database *gorm.DB) int {
