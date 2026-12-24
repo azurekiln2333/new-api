@@ -838,3 +838,11 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - The egress tab scrolls. The master instance sorts first in the instance list and the egress tab.
 - Neither page asks for second verification, except when clear passwords or tokens are shown or exported. The user requested this. Root session, audit and revision checks stay.
 - Subscriptions support front and landing nodes through `dialer-proxy`, proxy groups, and proxy providers. A failed front node must not fall back to a direct connection.
+
+## 2026-12-24: channel check-in and row actions
+
+- Site accounts for check-in are managed on the credentials page. It imports the file exported by `azurekiln-gateway-checkin`, updates duplicates, and binds matching channels automatically (`feat/checkin-accounts-20261224`).
+- Expired site sessions renew with the refresh token or a password login, through the channel's egress policy.
+- Release condition: import, bind, check and check in work end to end, with screenshots reviewed at 1440 and 390 px.
+- Follow-up (`feat/checkin-schedule-20261224`): edit the daily time, time zone and random delay; pause; sign in again with a verification code; bind an account without second verification. Notifications are not included.
+- Other pages with mixed icon and text row actions use the same horizontal icon row (`fix/row-actions-20261224`).
