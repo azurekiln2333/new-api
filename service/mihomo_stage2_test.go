@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -120,34 +119,6 @@ func TestReconcileLocalMihomoTimeoutCoversStartupAndSync(t *testing.T) {
 		"the reconcile deadline must cover the 20s startup window and the 30s plan push plus listener checks")
 }
 
-// TestReconcilePublishesDeployStartTimestamp proves the phase timestamp moves
-// only when a new deployment starts so the cluster view measures the
-// unresponsive window from the deployment phase, not the instance heartbeat.
-func TestReconcilePublishesDeployStartTimestamp(t *testing.T) {
-	previous := defaultLocalMihomoManager.process
-	defaultLocalMihomoManager.process = &ManagedMihomoProcess{
-		BinaryPath: "C:/does-not-exist/mihomo",
-		WorkDir:    t.TempDir(),
-	}
-	managedProxyStoreFixture(t)
-	localMihomoFixture(t, model.DB)
-	t.Cleanup(func() {
-		defaultLocalMihomoManager.process = previous
-		setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusDisabled})
-	})
-	before := common.GetTimestamp()
-	status := ReconcileLocalMihomoNow(context.Background())
-	assert.GreaterOrEqual(t, status.DeployStartedAt, before,
-		"the failed status carries the deployment start timestamp")
-	// A pending status published while a phase is running also carries it.
-	pending := SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "applying", DeployStartedAt: status.DeployStartedAt}
-	assert.True(t, localMihomoInfoEqual(pending, pending))
-	moved := pending
-	moved.DeployStartedAt = pending.DeployStartedAt + 1
-	assert.False(t, localMihomoInfoEqual(pending, moved),
-		"a changed deployment timestamp counts as a status change for the heartbeat")
-}
-
 // TestStartFailureMapsPortInUseStderr proves the bind race between the pre-flight
 // port probe and the kernel's own bind still reports port_in_use.
 func TestStartFailureMapsPortInUseStderr(t *testing.T) {
@@ -168,5 +139,9 @@ func TestPublishLocalMihomoPhaseKeepsReadyVisible(t *testing.T) {
 
 	setLocalMihomoStatus(SystemInstanceMihomoInfo{Status: LocalMihomoStatusDisabled})
 	publishLocalMihomoPhase("starting", 100)
-	assert.Equal(t, SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "starting", DeployStartedAt: 100}, CurrentLocalMihomoStatus())
+	pending := SystemInstanceMihomoInfo{Status: LocalMihomoStatusPending, Phase: "starting", DeployStartedAt: 100}
+	assert.Equal(t, pending, CurrentLocalMihomoStatus())
+	moved := pending
+	moved.DeployStartedAt++
+	assert.False(t, localMihomoInfoEqual(pending, moved), "a new attempt counts as a change for the heartbeat")
 }

@@ -178,7 +178,8 @@ func TestProxyClusterViewReportsMasterLocalAndSkippedNodes(t *testing.T) {
 			Skipped: []service.LocalMihomoReason{{Code: service.LocalMihomoReasonNodeInvalid, Node: "node:7", Port: 17891}}},
 	})
 	require.NoError(t, err)
-	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-a", StartedAt: now, LastSeenAt: now, Info: string(masterInfo)}).Error)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-a", StartedAt: now, LastSeenAt: now, Info: string(statusInfo)}).Error)
+	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "cluster-node-local", StartedAt: now, LastSeenAt: now, Info: string(statusInfo)}).Error)
 	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "zzz-master", StartedAt: now, LastSeenAt: now, Info: string(masterInfo)}).Error)
 	require.NoError(t, model.DB.Create(&model.SystemInstance{NodeName: "gamma-skipped", StartedAt: now, LastSeenAt: now, Info: string(statusInfo)}).Error)
 
