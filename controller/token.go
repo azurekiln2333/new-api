@@ -46,6 +46,8 @@ type tokenRequest struct {
 type tokenResponse struct {
 	*model.Token
 	AutoGroups []string `json:"auto_groups"`
+	// Username is populated only for the explicit all scope, in one batch lookup.
+	Username string `json:"username,omitempty"`
 }
 
 func maxTokenQuota() int {
@@ -81,6 +83,53 @@ func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
 		maskedTokens = append(maskedTokens, buildMaskedTokenResponse(token))
 	}
 	return maskedTokens
+}
+
+// tokenListScope resolves the explicit scope query parameter for token list
+// and search endpoints. The default is always the caller's own tokens, even
+// for administrators; all requires api_token.read and its matching PAT scope.
+func tokenListScope(c *gin.Context) (all bool, ok bool) {
+	value := c.Query("scope")
+	switch value {
+	case "", "own":
+		return false, true
+	case "all":
+		userId := c.GetInt("id")
+		if !common.IsAdminRole(c.GetInt("role")) || !authz.Can(userId, c.GetInt("role"), authz.APITokenRead) {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+			return false, false
+		}
+		if !middleware.RequireAccessTokenScope(c, authz.APITokenRead) {
+			return false, false
+		}
+		return true, true
+	default:
+		common.ApiErrorT(c, "Invalid parameters")
+		return false, false
+	}
+}
+
+func attachTokenOwnerUsernames(c *gin.Context, items []*tokenResponse) {
+	if len(items) == 0 {
+		return
+	}
+	ids := make([]int, 0, len(items))
+	seen := make(map[int]struct{}, len(items))
+	for _, item := range items {
+		if _, ok := seen[item.UserId]; ok {
+			continue
+		}
+		seen[item.UserId] = struct{}{}
+		ids = append(ids, item.UserId)
+	}
+	names, err := model.GetUsernamesByIDs(c.Request.Context(), ids)
+	if err != nil {
+		common.SysError(common.LogText("failed to resolve token owner usernames: %s", err.Error()))
+		names = map[int]string{}
+	}
+	for _, item := range items {
+		item.Username = names[item.UserId]
+	}
 }
 
 func getTokenRequestUserGroup(c *gin.Context) (string, error) {
@@ -135,46 +184,56 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 
 func GetAllTokens(c *gin.Context) {
 	userId := c.GetInt("id")
-	pageInfo := common.GetPageQuery(c)
-	// An administrator tier holding api_token.read lists every user's tokens;
-	// everyone else keeps seeing only their own rows.
-	all := common.IsAdminRole(c.GetInt("role")) && authz.Can(userId, c.GetInt("role"), authz.APITokenRead)
-	if all && !middleware.RequireAccessTokenScope(c, authz.APITokenRead) {
+	all, ok := tokenListScope(c)
+	if !ok {
 		return
 	}
+	pageInfo := common.GetPageQuery(c)
 	tokens, err := model.GetAllUserTokensFor(userId, all, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	total, _ := model.CountUserTokens(userId)
+	var total int64
 	if all {
-		var err error
 		total, err = model.CountAllTokens()
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
+	} else {
+		total, err = model.CountUserTokens(userId)
+	}
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	items := buildMaskedTokenResponses(tokens)
+	if all {
+		attachTokenOwnerUsernames(c, items)
 	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 
 func SearchTokens(c *gin.Context) {
 	userId := c.GetInt("id")
+	all, ok := tokenListScope(c)
+	if !ok {
+		return
+	}
 	keyword := c.Query("keyword")
 	token := c.Query("token")
 
 	pageInfo := common.GetPageQuery(c)
-	all := common.IsAdminRole(c.GetInt("role")) && authz.Can(userId, c.GetInt("role"), authz.APITokenRead)
 	tokens, total, err := model.SearchTokensFor(userId, all, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	items := buildMaskedTokenResponses(tokens)
+	if all {
+		attachTokenOwnerUsernames(c, items)
+	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
+	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
 }
 

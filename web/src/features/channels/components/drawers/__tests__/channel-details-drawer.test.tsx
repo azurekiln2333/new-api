@@ -738,23 +738,6 @@ describe('ChannelDetailsDrawer', () => {
     }
   }
 
-  // The one-time proof the server issues for binding this channel's account.
-  const bindProofToken = 'channel-checkin-bind-proof'
-
-  function verificationProof() {
-    return {
-      data: {
-        success: true,
-        data: {
-          proof_token: bindProofToken,
-          scope: 'admin.account.manage',
-          method: 'session',
-          expires_at: Math.floor(Date.now() / 1000) + 60,
-        },
-      },
-    }
-  }
-
   function httpError(status: number, message: string) {
     return Object.assign(new Error(message), { response: { status } })
   }
@@ -957,7 +940,9 @@ describe('ChannelDetailsDrawer', () => {
       { id: 43, name: 'disabled-site', platform: 'newapi', status: 'disabled' },
     ])
     const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-      if (url === '/api/verify') return verificationProof()
+      if (url === '/api/verify') {
+        throw new Error('bind must not ask for a second verification')
+      }
       bound = true
       summary = checkinSummary({ pending_action: 'check', result: '' })
       return checkinReceipt(summary, true)
@@ -989,12 +974,17 @@ describe('ChannelDetailsDrawer', () => {
       expect(post).toHaveBeenCalledWith(
         '/api/channel/7/checkin/status?account_id=41',
         {},
-        expect.objectContaining({
-          headers: { 'X-Security-Proof': bindProofToken },
+        expect.not.objectContaining({
+          headers: expect.objectContaining({
+            'X-Security-Proof': expect.anything(),
+          }),
         })
       )
     )
-    expect(post).toHaveBeenCalledTimes(2)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(
+      screen.queryByRole('dialog', { name: 'Verify to bind the site account' })
+    ).not.toBeInTheDocument()
     expect(await within(panel).findByText('Check-in pending')).toBeVisible()
 
     // The bound summary (queued) replaced the binder; the actions stay locked
@@ -1006,7 +996,7 @@ describe('ChannelDetailsDrawer', () => {
         ).toHaveLength(2),
       { timeout: 8_000 }
     )
-    expect(post).toHaveBeenCalledTimes(2)
+    expect(post).toHaveBeenCalledTimes(1)
     expect(await within(panel).findByText('Check-in pending')).toBeVisible()
     expect(
       within(panel).getByRole('button', { name: 'Check status' })
@@ -1100,7 +1090,9 @@ describe('ChannelDetailsDrawer', () => {
       { id: 41, name: 'site-account', platform: 'sub2api', status: 'active' },
     ])
     const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-      if (url === '/api/verify') return verificationProof()
+      if (url === '/api/verify') {
+        throw new Error('bind must not ask for a second verification')
+      }
       throw httpError(409, 'Channel check-in binding is invalid')
     })
     renderDrawer({ channel: { ...channel, site_type: 'sub2api' } })
@@ -1129,10 +1121,13 @@ describe('ChannelDetailsDrawer', () => {
     expect(post).toHaveBeenCalledWith(
       '/api/channel/7/checkin/status?account_id=41',
       {},
-      expect.objectContaining({
-        headers: { 'X-Security-Proof': bindProofToken },
+      expect.not.objectContaining({
+        headers: expect.objectContaining({
+          'X-Security-Proof': expect.anything(),
+        }),
       })
     )
+    expect(post).toHaveBeenCalledTimes(1)
     await waitFor(() =>
       expect(
         within(panel).getByText(
@@ -1210,7 +1205,9 @@ describe('ChannelDetailsDrawer', () => {
     mockDetailApi(usageWithModels, () => channel, { status: 409 })
     const calls = mockAccounts([], all.length, { paged })
     const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-      if (url === '/api/verify') return verificationProof()
+      if (url === '/api/verify') {
+        throw new Error('bind must not ask for a second verification')
+      }
       const summary = checkinSummary({ pending_action: 'check', result: '' })
       return checkinReceipt(summary, true)
     })
@@ -1259,8 +1256,10 @@ describe('ChannelDetailsDrawer', () => {
       expect(post).toHaveBeenCalledWith(
         '/api/channel/7/checkin/status?account_id=101',
         {},
-        expect.objectContaining({
-          headers: { 'X-Security-Proof': bindProofToken },
+        expect.not.objectContaining({
+          headers: expect.objectContaining({
+            'X-Security-Proof': expect.anything(),
+          }),
         })
       )
     )
@@ -1829,6 +1828,11 @@ describe('ChannelDetailsDrawer', () => {
         pending: '',
       },
       { result: 'unavailable', label: 'Check-in unavailable', pending: '' },
+      {
+        result: 'unsupported',
+        label: 'Site does not support check-in',
+        pending: '',
+      },
     ] as const
     for (const item of cases) {
       mockDetailApi(

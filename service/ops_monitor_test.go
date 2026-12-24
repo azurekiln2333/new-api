@@ -155,7 +155,11 @@ func TestOpsWindowTotalsErrorCountUsesRequestErrorMonitor(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	totals := readOpsWindowTotals(ctx, f.now-60, f.now)
+	// The monitor stamps occurrences with the wall clock, so the window is
+	// read against the clock at read time. Reusing f.now fails when the
+	// insertion crosses a second boundary.
+	end := time.Now().Unix()
+	totals := readOpsWindowTotals(ctx, end-60, end)
 	assert.EqualValues(t, 1, totals.ConsumeCount)
 	assert.EqualValues(t, 1, totals.ErrorCount, "the recorded failure is the only error")
 
@@ -166,7 +170,7 @@ func TestOpsWindowTotalsErrorCountUsesRequestErrorMonitor(t *testing.T) {
 	assert.EqualValues(t, 1, dashboard.Errors[0].Count)
 
 	rule := model.OpsAlertRule{Kind: model.OpsAlertRuleKindErrorRate, Threshold: 10, WindowSeconds: 300}
-	observed, valid, _ := EvaluateOpsAlertRule(ctx, rule, f.now)
+	observed, valid, _ := EvaluateOpsAlertRule(ctx, rule, end)
 	assert.True(t, valid)
 	assert.InDelta(t, 50.0, observed, 0.001)
 }
@@ -272,7 +276,10 @@ func TestOpsChannelHealthDeduplicatesChannels(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	health := readOpsChannelHealth(ctx, f.now-60, f.now)
+	// The monitor stamps occurrences with the wall clock, so the window is
+	// read against the clock at read time rather than the fixture's f.now.
+	end := time.Now().Unix()
+	health := readOpsChannelHealth(ctx, end-60, end)
 	require.Len(t, health, 1, "one channel id must yield one row")
 	assert.EqualValues(t, 7, health[0].ChannelID)
 	assert.GreaterOrEqual(t, health[0].ErrorCount, int64(1))

@@ -40,13 +40,26 @@ type AccountCredentialImportItem struct {
 
 type AccountCredentialImportResult struct {
 	Created int                           `json:"created"`
+	Updated int                           `json:"updated,omitempty"`
 	Failed  int                           `json:"failed"`
 	Items   []AccountCredentialImportItem `json:"items"`
+	// Errors lists per-account reasons of sources whose whole document is
+	// validated first (gateway-checkin).
+	Errors []AccountGatewayCheckinImportError `json:"errors,omitempty"`
+	// Bound counts channels bound automatically to a unique account of the
+	// imported check-in accounts; Ambiguous counts channels that have several
+	// candidate accounts and are left for the user to choose.
+	Bound     int `json:"bound,omitempty"`
+	Ambiguous int `json:"ambiguous,omitempty"`
 }
 
 func accountCredentialSourceSupported(source string) bool {
-	return slices.Contains([]string{"native-account-json", "cliproxy-auth-files", "cnb2api-panel", "codearts2api", "codebuddy2api", "zcode2api"}, source)
+	return slices.Contains([]string{"native-account-json", "cliproxy-auth-files", "cnb2api-panel", "codearts2api", "codebuddy2api", "zcode2api", AccountGatewayCheckinSource}, source)
 }
+
+// AccountGatewayCheckinSource is the import source of the check-in tool
+// (gateway-checkin) account export.
+const AccountGatewayCheckinSource = "gateway-checkin"
 
 func accountCredentialFileName(source, name string) bool {
 	if name == "" || len(name) > 200 || strings.ContainsAny(name, "/\\:\x00") || name == "." || name == ".." {
@@ -74,6 +87,17 @@ func ExpandAccountCredentialFiles(source string, inputs []AccountCredentialFile)
 	}
 	if len(inputs) == 0 || len(inputs) > 100 {
 		return nil, ErrAccountCredentialFileInvalid
+	}
+	if source == AccountGatewayCheckinSource {
+		// The gateway check-in export is one validated document, not a set of
+		// independent credential files.
+		if len(inputs) != 1 || !strings.HasSuffix(inputs[0].Name, ".json") || len(inputs[0].Data) == 0 || len(inputs[0].Data) > 2<<20 {
+			return nil, ErrAccountCredentialFileInvalid
+		}
+		if _, err := ParseAccountGatewayCheckinExport(inputs[0].Data); err != nil {
+			return nil, err
+		}
+		return []AccountCredentialFile{inputs[0]}, nil
 	}
 	if source == "native-account-json" && len(inputs) != 1 {
 		return nil, ErrAccountCredentialFileInvalid
@@ -146,6 +170,16 @@ func ImportAccountCredentialFiles(ctx context.Context, source string, inputs []A
 	}
 	if _, err := common.SealSecret(nil, "accounts/import-check"); err != nil {
 		return result, err
+	}
+	if source == AccountGatewayCheckinSource {
+		imported, err := ImportAccountGatewayCheckin(ctx, files[0].Data)
+		if err != nil {
+			return result, err
+		}
+		return AccountCredentialImportResult{
+			Created: imported.Created, Updated: imported.Updated, Failed: imported.Failed, Items: []AccountCredentialImportItem{}, Errors: imported.Errors,
+			Bound: imported.Bound, Ambiguous: imported.Ambiguous,
+		}, nil
 	}
 	allRecords := make([]struct {
 		filename string

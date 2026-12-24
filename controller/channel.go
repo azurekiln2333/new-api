@@ -763,14 +763,14 @@ func requestChannelCheckin(c *gin.Context, action string) {
 	// authorized administrator already saved; they never choose the account.
 	// Creating or changing the binding is a sensitive channel change together
 	// with an account selection: the caller needs ChannelSensitiveWrite (and a
-	// token scope carrying it), a live root dashboard session, and a fresh
-	// proof for the exact account being bound, matching the account management
-	// boundary. Rejections write a response and persist nothing.
+	// token scope carrying it) and a live root dashboard session. Binding asks
+	// for no second verification and is audited. Rejections write a response
+	// and persist nothing.
 	actorID, actorRole := c.GetInt("id"), c.GetInt("role")
 	meta := model.CheckinAuditMeta{ActorUserId: actorID, ActorRole: actorRole, AuthMethod: "session"}
 	now := time.Now()
 	bindCtx := c.Request.Context()
-	state, created, err := service.QueueExistingOrBindChannelCheckin(bindCtx, channel, action, input.AccountID, actorID, now, meta, func(accountID int) bool {
+	state, created, err := service.QueueExistingOrBindChannelCheckin(bindCtx, channel, action, input.AccountID, actorID, now, meta, func(int) bool {
 		if !authz.Can(actorID, actorRole, authz.ChannelSensitiveWrite) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
 			return false
@@ -788,12 +788,7 @@ func requestChannelCheckin(c *gin.Context, action string) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
 			return false
 		}
-		context, marshalErr := common.Marshal(service.AccountManageContext{Action: "update", IDs: []int{accountID}})
-		if marshalErr != nil {
-			common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Channel check-in binding is invalid"))
-			return false
-		}
-		return middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) != nil
+		return true
 	})
 	if err != nil {
 		if c.Writer.Written() {
