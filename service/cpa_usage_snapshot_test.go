@@ -602,7 +602,6 @@ func TestCPAUsageRefreshPersistsManagementFailureAndBacksOff(t *testing.T) {
 	refreshed, failed, skipped, err = refreshCPAUsageSnapshots(context.Background(), client, time.Now().Add(-30*time.Minute), 50)
 	require.NoError(t, err)
 	assert.Zero(t, refreshed)
-	t.Logf("DEBUG2 failed=%d skipped=%d calls=%d", failed, skipped, len(upstream.calls()))
 	assert.Zero(t, failed, "the failed row is skipped inside its backoff")
 	assert.Equal(t, 1, skipped, "the failed row is skipped inside its backoff")
 	assert.Len(t, upstream.calls(), callsBefore, "backed-off row is not probed again")
