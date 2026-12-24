@@ -846,8 +846,7 @@ func publishCommittedRequestContentCapacity() error {
 // publishCommittedTotalLogCapacity mirrors publishCommittedRequestContentCapacity
 // for the total log ceiling: an older save that publishes late can never
 // regress the value a newer committed save durably stored. A failed readback
-// leaves the last good local value in place and reports the failure; durable
-// sync repairs it without undoing the committed save.
+// publishes zero, which stops deletion, until durable sync repairs it.
 func publishCommittedTotalLogCapacity() error {
 	totalLogCapacityPublicationMutex.Lock()
 	defer totalLogCapacityPublicationMutex.Unlock()

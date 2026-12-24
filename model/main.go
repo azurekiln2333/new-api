@@ -63,32 +63,6 @@ func initCol() {
 		logGroupCol = "`group`"
 		logKeyCol = "`key`"
 	}
-	registerLogTotalCapacityWriteCallbacks(LOG_DB)
-}
-
-// registerLogTotalCapacityWriteCallbacks nudges the total-capacity sweeper
-// when live log or usage-event rows are inserted, without touching the log
-// write path itself. The gorm callback is cheap (no SQL): it updates the row
-// delta used between cached measurements and signals pressure when the
-// ceiling is crossed.
-func registerLogTotalCapacityWriteCallbacks(db *gorm.DB) {
-	if db == nil || db.Callback() == nil {
-		return
-	}
-	track := func(tx *gorm.DB) {
-		if tx == nil || tx.Statement == nil || tx.Statement.Schema == nil {
-			return
-		}
-		switch tx.Statement.Schema.Name {
-		case "Log":
-			notifyLogTotalCapacityTableWrite(logTotalCapacityTableLogs, max(tx.RowsAffected, 1), 0)
-		case "UsageEvent":
-			notifyLogTotalCapacityTableWrite(logTotalCapacityTableUsageEvents, max(tx.RowsAffected, 1), 0)
-		}
-	}
-	for _, name := range []string{"log_total_capacity_logs", "log_total_capacity_usage_events"} {
-		_ = db.Callback().Create().After("gorm:create").Register(name, track)
-	}
 }
 
 var DB *gorm.DB
@@ -355,6 +329,7 @@ func InitLogDB() (err error) {
 		LOG_DB = DB
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
+		registerLogTotalCapacityWriteCallbacks()
 		if common.IsMasterNode {
 			if err := migrateLOGDB(); err != nil {
 				return err
@@ -371,6 +346,7 @@ func InitLogDB() (err error) {
 			db = db.Debug()
 		}
 		LOG_DB = db
+		registerLogTotalCapacityWriteCallbacks()
 		// If log DB is MySQL, also ensure Chinese-capable charset
 		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
 			if err := checkMySQLChineseSupport(LOG_DB); err != nil {

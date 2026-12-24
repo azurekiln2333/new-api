@@ -1586,9 +1586,7 @@ test.each([0, 3, 5.25, 10])(
     await user.click(screen.getByRole('button', { name: 'Save log settings' }))
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
     expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
-      options: [
-        { key: 'log_setting.total_capacity_bytes', value: gb * 1e9 },
-      ],
+      options: [{ key: 'log_setting.total_capacity_bytes', value: gb * 1e9 }],
     })
     expect(
       screen.getByRole('spinbutton', {
@@ -1634,6 +1632,12 @@ test.each([
       'Total log capacity (GB)',
       'Zero disables the total limit. 1 GB is 1,000,000,000 bytes. When estimated usage is over the limit, the oldest original request content, then usage logs and usage event detail are removed until usage falls below 90% of the limit.',
       'Total log capacity: {{limit}}',
+      'Usage event detail from the last 7 days always stays. A longer usage event retention setting takes precedence.',
+      'Data that must stay takes {{protected}}, more than the {{limit}} limit; nothing more was removed',
+      'Still over the limit; no other data can be removed',
+      '{{rows}} usage logs without matching usage detail stay',
+      'Usage measurement failed at {{time}} for {{table}}; the numbers above are from the last successful measurement',
+      'Usage measurement failed; it is retried within 20 minutes',
       'Target {{percent}}% of the limit',
       'Estimated usage has not been measured yet',
       'Estimated usage: {{used}}',
@@ -1651,8 +1655,6 @@ test.each([
       'Removed oldest data to stay below the limit',
       'Usage could not be estimated for {{table}}; nothing removed',
       'a log table',
-      'The oldest {{rows}} rows cannot be removed yet; cleanup is blocked',
-      'Usage measurement failed; the next check will retry',
       'Stopped at the per-run batch limit; cleanup continues at the next check',
       'Stopped at the per-run time limit; cleanup continues at the next check',
     ]
@@ -1702,6 +1704,8 @@ test.each([
     status: {
       used_bytes: 2000000000,
       disk_bytes: 9000000000,
+      protected_bytes: 6000000000,
+      measurement_failed_at: 0,
       limit_bytes: 5000000000,
       measured_at: 1806451200,
       last_sweep_at: 1806451260,
@@ -1721,6 +1725,8 @@ test.each([
     status: {
       used_bytes: 6000000000,
       disk_bytes: 9000000000,
+      protected_bytes: 6000000000,
+      measurement_failed_at: 0,
       limit_bytes: 5000000000,
       measured_at: 1806451200,
       last_sweep_at: 1806451260,
@@ -1733,13 +1739,62 @@ test.each([
       target_percent: 90,
     },
     limitText: '5 GB',
-    result: 'The oldest 7 rows cannot be removed yet; cleanup is blocked',
+    result: 'Still over the limit; no other data can be removed',
+    detail: '7 usage logs without matching usage detail stay',
+  },
+  {
+    name: 'data that must stay exceeds the limit',
+    status: {
+      used_bytes: 6000000000,
+      disk_bytes: 9000000000,
+      limit_bytes: 5000000000,
+      protected_bytes: 6000000000,
+      measured_at: 1806451200,
+      measurement_failed_at: 0,
+      last_sweep_at: 1806451260,
+      reason: 'protected_over_limit',
+      blocked_rows: 0,
+      deleted_logs: 0,
+      deleted_events: 0,
+      deleted_contents: 0,
+      engine: 'postgres',
+      target_percent: 90,
+    },
+    limitText: '5 GB',
+    result:
+      'Data that must stay takes 6 GB, more than the 5 GB limit; nothing more was removed',
+  },
+  {
+    name: 'failed measurement keeps the last numbers',
+    status: {
+      used_bytes: 6000000000,
+      disk_bytes: 9000000000,
+      limit_bytes: 5000000000,
+      protected_bytes: 0,
+      measured_at: 1806451200,
+      measurement_failed_at: 1806451260,
+      last_sweep_at: 1806451260,
+      reason: 'measurement_failed',
+      blocked_rows: 0,
+      deleted_logs: 0,
+      deleted_events: 0,
+      deleted_contents: 0,
+      engine: 'postgres',
+      target_percent: 90,
+      unmeasured_table: 'usage_events',
+    },
+    limitText: '5 GB',
+    result: 'Usage measurement failed; it is retried within 20 minutes',
+    detail:
+      /^Usage measurement failed at .+ for usage_events; the numbers above are from the last successful measurement$/,
   },
   {
     name: 'unmeasurable table deletes nothing',
     status: {
       used_bytes: null,
       disk_bytes: 9000000000,
+      protected_bytes: 6000000000,
+      measurement_failed_at: 0,
       limit_bytes: 5000000000,
       measured_at: 0,
       last_sweep_at: 1806451260,
@@ -1760,6 +1815,8 @@ test.each([
     status: {
       used_bytes: 2000000000,
       disk_bytes: 9000000000,
+      protected_bytes: 6000000000,
+      measurement_failed_at: 0,
       limit_bytes: 0,
       measured_at: 1806451200,
       last_sweep_at: 1806451260,
@@ -1776,7 +1833,7 @@ test.each([
   },
 ])(
   'total capacity summary shows estimate, disk size and cleanup result: $name',
-  async ({ status, limitText, result }) => {
+  async ({ status, limitText, result, detail }) => {
     vi.mocked(api.get).mockImplementation(async (url) => ({
       data: {
         success: true,
@@ -1822,6 +1879,7 @@ test.each([
     expect(
       screen.getByText(`Last cleanup result: ${result}`, { exact: true })
     ).toBeVisible()
+    if (detail) expect(screen.getByText(detail)).toBeVisible()
     expect(
       screen.getByText(
         'Total capacity counts all log tables shown below. Usage is estimated from row counts and samples. Deleted space is reused by the database instead of shrinking the database file immediately.'
@@ -1854,6 +1912,8 @@ test('total capacity summary reports removed rows after a sweep', async () => {
               total_capacity: {
                 used_bytes: 2000000000,
                 disk_bytes: 8000000000,
+                protected_bytes: 6000000000,
+                measurement_failed_at: 0,
                 limit_bytes: 5000000000,
                 measured_at: 1806451200,
                 last_sweep_at: 1806451260,

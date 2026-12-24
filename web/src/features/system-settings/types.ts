@@ -495,7 +495,9 @@ export type LogTotalCapacityStatus = {
   used_bytes: number | null
   disk_bytes: number | null
   limit_bytes: number
+  protected_bytes: number
   measured_at: number
+  measurement_failed_at: number
   last_sweep_at: number
   reason:
     | 'not_run'
@@ -504,6 +506,7 @@ export type LogTotalCapacityStatus = {
     | 'swept'
     | 'unmeasurable'
     | 'blocked'
+    | 'protected_over_limit'
     | 'measurement_failed'
     | 'batch_limit'
     | 'context_done'

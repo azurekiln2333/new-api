@@ -93,14 +93,20 @@ export function LogStorageSummary() {
         )
         break
       case 'blocked':
+        totalSweep = t('Still over the limit; no other data can be removed')
+        break
+      case 'protected_over_limit':
         totalSweep = t(
-          'The oldest {{rows}} rows cannot be removed yet; cleanup is blocked',
-          { rows: totalCapacity.blocked_rows.toLocaleString(locale) }
+          'Data that must stay takes {{protected}}, more than the {{limit}} limit; nothing more was removed',
+          {
+            protected: formatBytes(totalCapacity.protected_bytes, locale),
+            limit: formatBytes(totalCapacity.limit_bytes, locale),
+          }
         )
         break
       case 'measurement_failed':
         totalSweep = t(
-          'Usage measurement failed; the next check will retry'
+          'Usage measurement failed; it is retried within 20 minutes'
         )
         break
       case 'batch_limit':
@@ -208,12 +214,25 @@ export function LogStorageSummary() {
                     })
                   : t('Usage not estimated yet')}
               </p>
+              {totalCapacity.measurement_failed_at > 0 &&
+                totalCapacity.used_bytes != null && (
+                  <p className='text-amber-700 dark:text-amber-300'>
+                    {t(
+                      'Usage measurement failed at {{time}} for {{table}}; the numbers above are from the last successful measurement',
+                      {
+                        time: formatTimestampToDate(
+                          totalCapacity.measurement_failed_at
+                        ),
+                        table:
+                          totalCapacity.unmeasured_table || t('a log table'),
+                      }
+                    )}
+                  </p>
+                )}
               <p>
                 {totalCapacity.last_sweep_at > 0
                   ? t('Last cleanup check: {{time}}', {
-                      time: formatTimestampToDate(
-                        totalCapacity.last_sweep_at
-                      ),
+                      time: formatTimestampToDate(totalCapacity.last_sweep_at),
                     })
                   : t('No cleanup check yet')}
               </p>
@@ -222,6 +241,13 @@ export function LogStorageSummary() {
                   result: totalSweep,
                 })}
               </p>
+              {totalCapacity.blocked_rows > 0 && (
+                <p>
+                  {t('{{rows}} usage logs without matching usage detail stay', {
+                    rows: totalCapacity.blocked_rows.toLocaleString(locale),
+                  })}
+                </p>
+              )}
               {(totalCapacity.deleted_logs > 0 ||
                 totalCapacity.deleted_events > 0 ||
                 totalCapacity.deleted_contents > 0) && (
@@ -229,15 +255,11 @@ export function LogStorageSummary() {
                   {t(
                     'Last cleanup removed {{logs}} logs, {{events}} usage events and {{contents}} request contents',
                     {
-                      logs: totalCapacity.deleted_logs.toLocaleString(
-                        locale
-                      ),
-                      events: totalCapacity.deleted_events.toLocaleString(
-                        locale
-                      ),
-                      contents: totalCapacity.deleted_contents.toLocaleString(
-                        locale
-                      ),
+                      logs: totalCapacity.deleted_logs.toLocaleString(locale),
+                      events:
+                        totalCapacity.deleted_events.toLocaleString(locale),
+                      contents:
+                        totalCapacity.deleted_contents.toLocaleString(locale),
                     }
                   )}
                 </p>

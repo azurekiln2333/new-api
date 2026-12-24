@@ -11,8 +11,9 @@ import (
 const (
 	logTotalCapacitySweepInterval = 1 * time.Minute
 	logTotalCapacitySweepTimeout  = 5 * time.Minute
-	logTotalCapacitySweepBatch    = 1000
-	logTotalCapacitySweepDebounce = 5 * time.Second
+	// Usage that cannot drop below the limit keeps signalling pressure on every
+	// write; the debounce keeps that from running sweeps back to back.
+	logTotalCapacitySweepDebounce = 30 * time.Second
 	// logTotalCapacityLockType reuses the system task per-type lock so only one
 	// node runs the sweep; the lease is longer than the sweep timeout and is
 	// released when the sweep finishes.
@@ -24,7 +25,7 @@ const (
 // configured total ceiling. Only the master node runs it; live writes nudge
 // the sweeper through model.LogTotalCapacityPressureNotify() so a burst wakes
 // cleanup instead of waiting for the next tick. Each call is bounded by the
-// model's 1000-row batch cap, inter-batch yield and per-run time budget.
+// model's row cap, inter-batch pause and per-run time budget.
 func StartLogTotalCapacityCleanup() {
 	if !common.IsMasterNode {
 		return
@@ -70,7 +71,7 @@ func sweepLogTotalCapacity() {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), logTotalCapacitySweepTimeout)
 	defer cancel()
-	if err := model.MaintainLogTotalCapacity(ctx, common.GetTimestamp(), logTotalCapacitySweepBatch); err != nil {
+	if err := model.MaintainLogTotalCapacity(ctx, common.GetTimestamp(), 0); err != nil {
 		common.SysError(common.LogText("failed to maintain total log capacity: %s", err.Error()))
 	}
 }

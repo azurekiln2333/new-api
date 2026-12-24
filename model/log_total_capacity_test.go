@@ -114,16 +114,6 @@ func openTotalCapacityIsolated(t *testing.T, kind, dsn string) *gorm.DB {
 	return db
 }
 
-func TestLogTotalCapacityConfigValidation(t *testing.T) {
-	assert.EqualValues(t, 0, operation_setting.DefaultLogSetting().TotalCapacityBytes)
-	for _, value := range []string{"0", "1", "9007199254740991"} {
-		require.NoError(t, operation_setting.ValidateLogStorageOption(operation_setting.TotalCapacityBytesOptionKey, value), value)
-	}
-	for _, value := range []string{"-1", "1.5", "9007199254740992", ""} {
-		require.Error(t, operation_setting.ValidateLogStorageOption(operation_setting.TotalCapacityBytesOptionKey, value), value)
-	}
-}
-
 const totalCapacityTestUser = 9001
 
 func seedTotalCapacityLogs(t *testing.T, db *gorm.DB, n int, createdAt int64, size int) {
@@ -158,7 +148,77 @@ func setLogTotalCapacityBytes(t *testing.T, bytes int64) {
 	operation_setting.SetTotalCapacityBytes(bytes)
 }
 
-func TestLogTotalCapacitySweepDatabaseMatrix(t *testing.T) {
+// capacityLinkedUsageLog is a consume log bound to one ready+applied usage
+// event exactly the way the live relay binds it. It is the fixture the
+// deletion proofs accept: its admin_info carries the usage_event_key, the
+// payload digest and the typed facts, while the matching usage_events detail
+// row carries the same numbers.
+type capacityLinkedUsageLog struct {
+	EventKey string
+	Log      *Log
+}
+
+func createCapacityLinkedUsageLog(t *testing.T, db *gorm.DB, sequence, occurredAt int64) capacityLinkedUsageLog {
+	t.Helper()
+	report := createCapacityUsageEvent(t, sequence, occurredAt, UsageEventSourceReady)
+
+	log := &Log{
+		UserId: int(report.Input.UserID), Username: report.Input.Username, CreatedAt: report.Input.OccurredAt,
+		Type: LogTypeConsume, TokenName: report.Input.TokenName, ModelName: report.Input.ModelName,
+		PromptTokens: int(report.Input.PromptTokens), CompletionTokens: int(report.Input.CompletionTokens),
+		Quota: int(report.Input.QuotaMagnitude), ChannelId: int(report.Input.ChannelID),
+		TokenId: int(report.Input.TokenID), Group: report.Input.GroupName, RequestId: report.Input.RequestID,
+		UpstreamRequestId: report.Input.UpstreamRequestID,
+	}
+	other := NewLogOther()
+	other.SetPublic("cache_tokens", report.Input.CacheReadTokens)
+	other.SetPublic("cache_write_tokens", report.Input.CacheWriteTokens)
+	other.SetPublic("usage_semantic", "openai")
+	other.SetAdmin("node_name", report.Input.WriterNode)
+	other.SetAdmin("submit_node_name", report.Input.ExportNode)
+	bound, err := bindUsageSourceReport(log, other, report)
+	require.NoError(t, err)
+	log.Other = bound.JSONString()
+	require.NoError(t, db.Create(log).Error)
+	return capacityLinkedUsageLog{EventKey: report.Input.EventKey, Log: log}
+}
+
+// createCapacityUsageEvent prepares and applies (or leaves pending) one usage
+// event fact with a valid identity and payload digest.
+func createCapacityUsageEvent(t *testing.T, sequence, occurredAt int64, state UsageEventSourceState) *UsageSourceReport {
+	t.Helper()
+	input := usageEventTestInput(sequence)
+	input.Identity, input.CollectionEpoch = UsageEventIdentity{}, ""
+	input.OccurredAt = occurredAt
+	report, err := NewUsageSourceReport(t.Context(), UsageEventSourceRelay, UsageEventKindConsume, input)
+	require.NoError(t, err)
+	require.NoError(t, PrepareUsageSourceReport(t.Context(), report))
+	if state == UsageEventSourceReady {
+		require.NoError(t, ConfirmUsageSourceReport(t.Context(), report, UsageEventSourceReady, ""))
+	}
+	return report
+}
+
+// installCapacityLineage installs the usage read lineage marker the deletion
+// proofs require, with a synthetic but structurally valid lineage.
+func installCapacityLineage(t *testing.T) {
+	t.Helper()
+	require.NoError(t, MigrateUsageEventBackfill(DB))
+	require.NoError(t, installUsageReadLineageTestOnly(t.Context(), UsageReadLineage{
+		IncludeLegacyQuotaData: true, LegacyQuotaDataMaxID: 0,
+		LegacyBaselineDigest:  strings.Repeat("1", usageEventDigestLength),
+		FenceDigest:           strings.Repeat("2", usageEventDigestLength),
+		LegacySourceNamespace: strings.Repeat("3", usageEventUIDLength),
+		LegacyCollectionEpoch: strings.Repeat("4", usageEventUIDLength),
+		LiveSourceNamespace:   UsageLiveSourceNamespace(),
+		LiveCollectionEpoch:   UsageLiveCollectionEpoch(),
+		DashboardEligibility:  UsageEventProjectHours,
+	}))
+}
+
+// runTotalCapacityMatrix runs one case on every configured database.
+func runTotalCapacityMatrix(t *testing.T, run func(t *testing.T, db *gorm.DB)) {
+	t.Helper()
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			if dialect != "sqlite" && os.Getenv(map[string]string{"mysql": "TEST_MYSQL_DSN", "postgres": "TEST_POSTGRES_DSN"}[dialect]) == "" {
@@ -166,170 +226,265 @@ func TestLogTotalCapacitySweepDatabaseMatrix(t *testing.T) {
 			}
 			db := openTotalCapacityTestDB(t, dialect)
 			resetTotalCapacityTestSettings(t)
+			run(t, db)
+		})
+	}
+}
 
-			t.Run("evicts oldest until below ninety percent", func(t *testing.T) {
-				seedTotalCapacityLogs(t, db, 40, 1000, 4000)
-				used, err := MeasureLogStorageBytes(t.Context())
+func measureTotalCapacity(t *testing.T) LogTotalCapacityMeasurement {
+	t.Helper()
+	measurement, err := MeasureLogStorageBytes(t.Context())
+	require.NoError(t, err)
+	require.True(t, measurement.Measured, measurement.UnmeasuredTable)
+	return measurement
+}
+
+func totalCapacityLogExists(t *testing.T, id int) bool {
+	t.Helper()
+	var count int64
+	require.NoError(t, LOG_DB.Model(&Log{}).Where("id = ?", id).Count(&count).Error)
+	return count > 0
+}
+
+func TestLogTotalCapacityConfigValidation(t *testing.T) {
+	assert.EqualValues(t, 0, operation_setting.DefaultLogSetting().TotalCapacityBytes)
+	for _, value := range []string{"0", "1", "9007199254740991"} {
+		require.NoError(t, operation_setting.ValidateLogStorageOption(operation_setting.TotalCapacityBytesOptionKey, value), value)
+	}
+	for _, value := range []string{"-1", "1.5", "9007199254740992", ""} {
+		require.Error(t, operation_setting.ValidateLogStorageOption(operation_setting.TotalCapacityBytesOptionKey, value), value)
+	}
+}
+
+func TestLogTotalCapacitySweepRemovesOnlyTheExcess(t *testing.T) {
+	runTotalCapacityMatrix(t, func(t *testing.T, db *gorm.DB) {
+		require.NoError(t, MigrateAuditLogs())
+		evidence := AuditLog{EventId: "capacity-evidence", ActorRole: common.RoleRootUser, Action: "test.action",
+			Success: true, RequestId: "req-evidence", Content: `{"evidence":"kept"}`}
+		require.NoError(t, db.Create(&evidence).Error)
+		seedTotalCapacityLogs(t, db, 40, 1000, 4000)
+		used := measureTotalCapacity(t).Bytes
+		require.Greater(t, used, int64(40*4000), "the estimate includes the stored payload")
+
+		for _, limit := range []int64{0, used * 10, used * 105 / 100} {
+			setLogTotalCapacityBytes(t, limit)
+			require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0))
+			assert.EqualValues(t, 40, countTotalCapacityLogs(t, db), "nothing goes while usage is within the limit")
+		}
+
+		limit := used * 95 / 100
+		setLogTotalCapacityBytes(t, limit)
+		require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0))
+		remaining := countTotalCapacityLogs(t, db)
+		assert.InDelta(t, 34, remaining, 1, "the sweep stops at ninety percent of the limit")
+		var oldest Log
+		require.NoError(t, db.Where("user_id = ?", totalCapacityTestUser).Order("created_at, id").Take(&oldest).Error)
+		assert.EqualValues(t, 1000+(40-remaining), oldest.CreatedAt, "only the oldest rows are removed")
+		status := GetLogTotalCapacityStatus()
+		assert.Equal(t, LogTotalCapacityReasonSwept, status.Reason)
+		assert.EqualValues(t, 40-remaining, status.DeletedLogs)
+		require.NotNil(t, status.UsedBytes)
+		assert.LessOrEqual(t, *status.UsedBytes, limit)
+
+		// A new process measures again; the estimate must not drift upwards.
+		resetLogTotalCapacityState()
+		require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0))
+		assert.Equal(t, remaining, countTotalCapacityLogs(t, db), "repeated sweeps never remove more")
+
+		var kept AuditLog
+		require.NoError(t, db.Where("event_id = ?", evidence.EventId).Take(&kept).Error)
+		assert.Equal(t, evidence.Content, kept.Content, "audit evidence survives the sweep")
+	})
+}
+
+func TestLogTotalCapacitySweepResumesBelowTheLimit(t *testing.T) {
+	db := openTotalCapacityTestDB(t, "sqlite")
+	resetTotalCapacityTestSettings(t)
+	seedTotalCapacityLogs(t, db, 40, 1000, 4000)
+	setLogTotalCapacityBytes(t, measureTotalCapacity(t).Bytes*99/100)
+	require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 1))
+	assert.EqualValues(t, 39, countTotalCapacityLogs(t, db))
+	assert.Equal(t, LogTotalCapacityReasonBatchLimit, GetLogTotalCapacityStatus().Reason)
+	require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0))
+	assert.Less(t, countTotalCapacityLogs(t, db), int64(38), "an interrupted sweep continues to its target")
+	partial := countTotalCapacityLogs(t, db)
+	setLogTotalCapacityBytes(t, 0)
+	require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0))
+	assert.Equal(t, partial, countTotalCapacityLogs(t, db))
+	assert.Equal(t, LogTotalCapacityReasonUnlimited, GetLogTotalCapacityStatus().Reason)
+}
+
+// TestLogCleanupKeepsUnprovenBillingRows covers both cleanup paths: a billing
+// row goes only while its stored usage detail matches it exactly.
+func TestLogCleanupKeepsUnprovenBillingRows(t *testing.T) {
+	for _, path := range []string{"by age", "by capacity"} {
+		t.Run(path, func(t *testing.T) {
+			runTotalCapacityMatrix(t, func(t *testing.T, db *gorm.DB) {
+				installCapacityLineage(t)
+				hour := usageTestHour(common.GetTimestamp()) - 30*86400
+				// The archived detail and the detail that was never stored leave
+				// identical logs behind, so both must stay.
+				archived := createCapacityLinkedUsageLog(t, db, 4101, hour+10)
+				count, boundary, err := ArchiveUsageEventRetentionBatch(t.Context(), hour+3600, 2000)
 				require.NoError(t, err)
-				require.True(t, used.Measured, "the test stores must be measurable")
-				perRow := used.Bytes / 40
-				require.Greater(t, perRow, int64(4000), "measurement must include the stored payload")
-				limit := perRow * 40 * 90 / 100
-				require.Greater(t, used.Bytes, limit, "fixture must start over the limit")
-				setLogTotalCapacityBytes(t, limit)
+				require.EqualValues(t, 1, count)
+				require.Equal(t, hour+3600, boundary)
+				neverStored := createCapacityLinkedUsageLog(t, db, 4102, hour+20)
+				require.NoError(t, db.Where("event_key = ?", neverStored.EventKey).Delete(&UsageEvent{}).Error)
+				unkeyed := Log{UserId: totalCapacityTestUser, CreatedAt: hour + 30, Type: LogTypeRefund, Username: "capacity-user", Quota: 1}
+				require.NoError(t, db.Create(&unkeyed).Error)
+				mismatched := createCapacityLinkedUsageLog(t, db, 4103, hour+3700)
+				require.NoError(t, db.Model(&Log{}).Where("id = ?", mismatched.Log.Id).Update("quota", mismatched.Log.Quota+1).Error)
+				proven := createCapacityLinkedUsageLog(t, db, 4104, hour+3800)
+				seedTotalCapacityLogs(t, db, 40, hour+7300, 4000)
 
-				require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-				remaining := countTotalCapacityLogs(t, db)
-				assert.Greater(t, remaining, int64(0), "the newest rows stay")
-				assert.Less(t, remaining, int64(40), "the oldest rows go")
-				var oldest Log
-				require.NoError(t, db.Where("user_id = ?", totalCapacityTestUser).Order("created_at, id").Take(&oldest).Error)
-				assert.EqualValues(t, 1000+(40-remaining), oldest.CreatedAt, "only the oldest rows are removed")
-				after, err := MeasureLogStorageBytes(t.Context())
-				require.NoError(t, err)
-				assert.True(t, after.Measured)
-				assert.LessOrEqual(t, after.Bytes, limit, "one pass stops at or below the limit")
-				before := countTotalCapacityLogs(t, db)
-				require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-				assert.Equal(t, before, countTotalCapacityLogs(t, db), "consecutive passes never over-delete")
-			})
-
-			t.Run("zero disables and larger limit deletes nothing", func(t *testing.T) {
-				require.NoError(t, db.Where("user_id = ?", totalCapacityTestUser).Delete(&Log{}).Error)
-				seedTotalCapacityLogs(t, db, 10, 2000, 2000)
-				used, err := MeasureLogStorageBytes(t.Context())
-				require.NoError(t, err)
-				require.True(t, used.Measured)
-				setLogTotalCapacityBytes(t, 0)
-				require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-				assert.EqualValues(t, 10, countTotalCapacityLogs(t, db), "zero deletes nothing")
-				setLogTotalCapacityBytes(t, used.Bytes*10)
-				require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-				assert.EqualValues(t, 10, countTotalCapacityLogs(t, db), "a larger limit deletes nothing")
-			})
-
-			t.Run("keeps audit evidence intact", func(t *testing.T) {
-				require.NoError(t, db.Where("user_id = ?", totalCapacityTestUser).Delete(&Log{}).Error)
-				require.NoError(t, MigrateAuditLogs())
-				evidence := AuditLog{EventId: "audit-evidence-capacity-" + dialect, ActorRole: common.RoleRootUser, Action: "test.action",
-					Success: true, RequestId: "req-evidence", Content: `{"evidence":"kept"}`}
-				require.NoError(t, db.Create(&evidence).Error)
-				seedTotalCapacityLogs(t, db, 20, 1000, 3000)
-				used, err := MeasureLogStorageBytes(t.Context())
-				require.NoError(t, err)
-				require.True(t, used.Measured)
-				setLogTotalCapacityBytes(t, used.Bytes/2)
-				require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-				var kept AuditLog
-				require.NoError(t, db.Where("event_id = ?", evidence.EventId).Take(&kept).Error)
-				assert.Equal(t, evidence.EventId, kept.EventId)
-				assert.Equal(t, evidence.Content, kept.Content)
-				assert.Less(t, countTotalCapacityLogs(t, db), int64(20), "logs are reclaimed while evidence survives")
-				require.NoError(t, db.Where("event_id = ?", evidence.EventId).Delete(&AuditLog{}).Error)
-			})
-
-			t.Run("unmeasurable store deletes nothing", func(t *testing.T) {
-				require.NoError(t, db.Where("user_id = ?", totalCapacityTestUser).Delete(&Log{}).Error)
-				seedTotalCapacityLogs(t, db, 5, 3000, 1000)
-				previous := logTotalCapacityMeasurementRunner
-				logTotalCapacityMeasurementRunner = func(context.Context) (LogTotalCapacityMeasurement, error) {
-					return LogTotalCapacityMeasurement{}, nil
+				if path == "by age" {
+					for {
+						deleted, err := DeleteOldLogBatch(t.Context(), hour+4000, 1)
+						if err != nil {
+							require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
+							break
+						}
+						require.Positive(t, deleted)
+					}
+				} else {
+					setLogTotalCapacityBytes(t, measureTotalCapacity(t).Bytes*8/10)
+					require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0))
+					status := GetLogTotalCapacityStatus()
+					assert.EqualValues(t, 4, status.BlockedRows)
+					assert.Less(t, countTotalCapacityLogs(t, db), int64(41), "rows behind the blocked ones still go")
 				}
-				t.Cleanup(func() { logTotalCapacityMeasurementRunner = previous })
-				setLogTotalCapacityBytes(t, 1)
-				resetLogTotalCapacityState()
-				require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-				assert.EqualValues(t, 5, countTotalCapacityLogs(t, db), "an unmeasurable store never deletes rows")
-				assert.Equal(t, LogTotalCapacityReasonUnmeasurable, GetLogTotalCapacityStatus().Reason)
+				for name, id := range map[string]int{"archived detail": archived.Log.Id, "detail never stored": neverStored.Log.Id,
+					"no event key": unkeyed.Id, "changed amount": mismatched.Log.Id} {
+					assert.True(t, totalCapacityLogExists(t, id), name)
+				}
+				assert.False(t, totalCapacityLogExists(t, proven.Log.Id), "a matching row goes")
 			})
 		})
 	}
 }
 
-func TestLogTotalCapacityConfiguredUpdatesApplyAtNextBatch(t *testing.T) {
-	db := openTotalCapacityTestDB(t, "sqlite")
-	resetTotalCapacityTestSettings(t)
-	seedTotalCapacityLogs(t, db, 30, 1000, 3000)
-	used, err := MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	require.True(t, used.Measured)
-	limit := used.Bytes / 2
-	setLogTotalCapacityBytes(t, limit)
-
-	ctx := t.Context()
-	require.NoError(t, MaintainLogTotalCapacity(ctx, common.GetTimestamp(), 1))
-	t.Logf("status after sweep: %+v", GetLogTotalCapacityStatus())
-	partial := countTotalCapacityLogs(t, db)
-	assert.Less(t, partial, int64(30), "the sweep deletes while over the limit")
-	setLogTotalCapacityBytes(t, 0)
-	require.NoError(t, MaintainLogTotalCapacity(ctx, common.GetTimestamp(), 1))
-	assert.Equal(t, partial, countTotalCapacityLogs(t, db), "a disabled limit stops the next batch immediately")
-	setLogTotalCapacityBytes(t, used.Bytes*100)
-	require.NoError(t, MaintainLogTotalCapacity(ctx, common.GetTimestamp(), 1))
-	assert.Equal(t, partial, countTotalCapacityLogs(t, db), "a larger limit stops the next batch immediately")
+func TestDeleteOldLogBatchWalksPastBlockedPages(t *testing.T) {
+	runTotalCapacityMatrix(t, func(t *testing.T, db *gorm.DB) {
+		blocked := make([]Log, 0, 100)
+		for i := range 100 {
+			blocked = append(blocked, Log{UserId: totalCapacityTestUser, CreatedAt: 1000 + int64(i), Type: LogTypeRefund, Quota: 1})
+		}
+		require.NoError(t, db.Create(&blocked).Error)
+		seedTotalCapacityLogs(t, db, 20, 2000, 200)
+		deleted, err := DeleteOldLogBatch(t.Context(), 3000, 100)
+		require.NoError(t, err)
+		assert.EqualValues(t, 20, deleted, "the deletable rows behind a blocked page are removed")
+		_, err = DeleteOldLogBatch(t.Context(), 3000, 100)
+		require.ErrorIs(t, err, ErrUsageStatisticsNotReady, "only unproven rows remain")
+		assert.EqualValues(t, 100, countTotalCapacityLogs(t, db))
+	})
 }
 
-func TestLogTotalCapacitySkipsProtectedRowsAndContinues(t *testing.T) {
+func TestLogTotalCapacityMovesLogsBeforeTheirUsageDetail(t *testing.T) {
+	runTotalCapacityMatrix(t, func(t *testing.T, db *gorm.DB) {
+		installCapacityLineage(t)
+		now := common.GetTimestamp()
+		oldHour := usageTestHour(now) - 30*86400
+		recentHour := usageTestHour(now) - 2*86400
+		linked := make([]capacityLinkedUsageLog, 0, 6)
+		for i := range int64(6) {
+			linked = append(linked, createCapacityLinkedUsageLog(t, db, 6000+i, oldHour+i*10))
+		}
+		recent := createCapacityLinkedUsageLog(t, db, 6100, recentHour+10)
+		seedTotalCapacityLogs(t, db, 20, oldHour+3600, 3000)
+		filter := LogFilter{StartTimestamp: oldHour, EndTimestamp: now}
+		before, err := SumUsageEventQuota(t.Context(), filter)
+		require.NoError(t, err)
+		require.Positive(t, before.Quota)
+		beforeTokens, err := SumUsageEventTokens(t.Context(), filter)
+		require.NoError(t, err)
+
+		setLogTotalCapacityBytes(t, measureTotalCapacity(t).Bytes*6/10)
+		require.NoError(t, MaintainLogTotalCapacity(t.Context(), now, 0))
+
+		for _, row := range linked {
+			assert.False(t, totalCapacityLogExists(t, row.Log.Id), "a proven log goes before its detail is archived")
+		}
+		var oldDetail, recentDetail int64
+		require.NoError(t, db.Model(&UsageEvent{}).Where("occurred_at < ?", oldHour+3600).Count(&oldDetail).Error)
+		require.NoError(t, db.Model(&UsageEvent{}).Where("event_key = ?", recent.EventKey).Count(&recentDetail).Error)
+		assert.Zero(t, oldDetail, "the detail of the walked hour is archived")
+		assert.EqualValues(t, 1, recentDetail, "the last seven days of usage detail stay")
+		assert.Zero(t, GetLogTotalCapacityStatus().BlockedRows)
+		after, err := SumUsageEventQuota(t.Context(), filter)
+		require.NoError(t, err)
+		afterTokens, err := SumUsageEventTokens(t.Context(), filter)
+		require.NoError(t, err)
+		assert.Equal(t, before.Quota, after.Quota, "usage totals are unchanged")
+		assert.Equal(t, beforeTokens, afterTokens)
+	})
+}
+
+func TestLogTotalCapacityStopsWhenProtectedDataExceedsTheLimit(t *testing.T) {
 	db := openTotalCapacityTestDB(t, "sqlite")
 	resetTotalCapacityTestSettings(t)
-	unprovable := Log{UserId: totalCapacityTestUser, CreatedAt: 1000, Type: LogTypeConsume, Username: "capacity-user",
-		ModelName: "capacity-model", Group: "default", Quota: 3}
-	require.NoError(t, db.Create(&unprovable).Error)
-	seedTotalCapacityLogs(t, db, 20, 1001, 3000)
-	used, err := MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	require.True(t, used.Measured)
-	setLogTotalCapacityBytes(t, used.Bytes*8/10)
-	require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-	var kept int64
-	require.NoError(t, db.Model(&Log{}).Where("id = ?", unprovable.Id).Count(&kept).Error)
-	assert.EqualValues(t, 1, kept, "an unprovable billing row is never deleted")
+	operation_setting.SetUsageEventRetentionDays(0)
+	recentHour := usageTestHour(common.GetTimestamp()) - 6*86400
+	for i := range int64(20) {
+		createCapacityUsageEvent(t, 7000+i, recentHour+i, UsageEventSourceReady)
+	}
+	seedTotalCapacityLogs(t, db, 5, 1000, 1000)
+	measurement := measureTotalCapacity(t)
+	require.Positive(t, measurement.ProtectedBytes)
+	setLogTotalCapacityBytes(t, measurement.ProtectedBytes/2)
+	require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0))
 	status := GetLogTotalCapacityStatus()
-	assert.Greater(t, status.BlockedRows, int64(0), "unprovable rows are counted instead of silently ignored")
-	assert.Equal(t, LogTotalCapacityReasonSwept, status.Reason, "a pass that deleted rows reports swept even with some rows blocked")
-	assert.Less(t, countTotalCapacityLogs(t, db), int64(20), "rows after the protected row are still deleted")
-}
+	assert.Equal(t, LogTotalCapacityReasonProtected, status.Reason)
+	assert.Equal(t, measurement.ProtectedBytes, status.ProtectedBytes)
+	assert.EqualValues(t, 5, countTotalCapacityLogs(t, db), "logs stay when removing them cannot reach the limit")
+	var detail int64
+	require.NoError(t, db.Model(&UsageEvent{}).Count(&detail).Error)
+	assert.EqualValues(t, 20, detail)
 
-func TestLogTotalCapacityKeepsAuditEvidenceIntact(t *testing.T) {
-	db := openTotalCapacityTestDB(t, "sqlite")
-	resetTotalCapacityTestSettings(t)
-	require.NoError(t, MigrateAuditLogs())
-	evidence := AuditLog{EventId: "audit-evidence-capacity", ActorRole: common.RoleRootUser, Action: "test.action",
-		Success: true, RequestId: "req-evidence", Content: `{"evidence":"kept"}`}
-	require.NoError(t, db.Create(&evidence).Error)
-	seedTotalCapacityLogs(t, db, 20, 1000, 3000)
-	used, err := MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	require.True(t, used.Measured)
-	setLogTotalCapacityBytes(t, used.Bytes/2)
-	require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-
-	var kept AuditLog
-	require.NoError(t, db.Where("event_id = ?", evidence.EventId).Take(&kept).Error)
-	assert.Equal(t, evidence.EventId, kept.EventId)
-	assert.Equal(t, evidence.Action, kept.Action)
-	assert.Equal(t, evidence.RequestId, kept.RequestId)
-	var logsLeft int64
-	require.NoError(t, db.Model(&Log{}).Where("user_id = ?", totalCapacityTestUser).Count(&logsLeft).Error)
-	assert.Less(t, logsLeft, int64(20), "logs are reclaimed while the audit evidence survives")
-}
-
-func TestLogTotalCapacityResumesAfterRestart(t *testing.T) {
-	db := openTotalCapacityTestDB(t, "sqlite")
-	resetTotalCapacityTestSettings(t)
-	seedTotalCapacityLogs(t, db, 30, 1000, 3000)
-	used, err := MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	require.True(t, used.Measured)
-	limit := used.Bytes / 2
-	setLogTotalCapacityBytes(t, limit)
-	require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 1))
-	first := countTotalCapacityLogs(t, db)
-	require.Less(t, first, int64(30))
+	// Unproven billing rows count as protected once the walk has passed them.
+	blocked := make([]Log, 0, 40)
+	for i := range 40 {
+		blocked = append(blocked, Log{UserId: totalCapacityTestUser, CreatedAt: 500 + int64(i), Type: LogTypeConsume, Quota: 1, Other: strings.Repeat("b", 4000)})
+	}
+	require.NoError(t, db.Create(&blocked).Error)
+	seedTotalCapacityLogs(t, db, 10, 5000, 1000)
 	resetLogTotalCapacityState()
-	require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-	second := countTotalCapacityLogs(t, db)
-	assert.Less(t, second, first, "a fresh process continues the interrupted sweep")
+	setLogTotalCapacityBytes(t, measureTotalCapacity(t).Bytes/2)
+	require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0))
+	status = GetLogTotalCapacityStatus()
+	assert.Equal(t, LogTotalCapacityReasonProtected, status.Reason)
+	assert.Positive(t, status.BlockedRows, "the walk stops as soon as the blocked rows alone exceed the limit")
+	assert.LessOrEqual(t, status.BlockedRows, int64(40))
+	assert.GreaterOrEqual(t, status.ProtectedBytes, status.LimitBytes)
+	assert.EqualValues(t, 55, countTotalCapacityLogs(t, db), "neither the blocked rows nor the newer logs are removed")
+}
+
+func TestLogTotalCapacityEvictsRequestContentByItsRealSize(t *testing.T) {
+	runTotalCapacityMatrix(t, func(t *testing.T, db *gorm.DB) {
+		details := make([]LogRequestDetail, 0, 20)
+		protections := make([]LogRequestContentProtection, 0, 20)
+		for i := range 20 {
+			ref := common.GetUUID()
+			payload := LogRequestPayload(`{"prompt":"` + strings.Repeat("x", 20_000) + `"}`)
+			details = append(details, LogRequestDetail{Ref: ref, RequestID: "content-" + ref, UserID: totalCapacityTestUser,
+				CreatedAt: 1000 + int64(i), Status: common.RequestContentStatusRecorded, CapturedBytes: len(payload), Payload: payload})
+			protections = append(protections, LogRequestContentProtection{Ref: ref, RequestID: "content-" + ref, UserID: totalCapacityTestUser,
+				CreatedAt: 1000 + int64(i), Phase: requestContentPhaseReady})
+		}
+		require.NoError(t, requestContentStore(db, t.Context()).Create(&details).Error)
+		require.NoError(t, db.Create(&protections).Error)
+		seedTotalCapacityLogs(t, db, 10, 500, 100)
+		setLogTotalCapacityBytes(t, measureTotalCapacity(t).Bytes*95/100)
+		require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0))
+		var remaining []LogRequestDetail
+		require.NoError(t, db.Select("ref", "created_at").Order("created_at").Find(&remaining).Error)
+		assert.InDelta(t, 17, len(remaining), 1, "eviction stops once the freed bytes reach the target")
+		require.NotEmpty(t, remaining)
+		assert.Equal(t, details[20-len(remaining)].Ref, remaining[0].Ref, "the oldest content goes first")
+		assert.EqualValues(t, 10, countTotalCapacityLogs(t, db), "logs stay while request content covers the excess")
+		assert.EqualValues(t, 20-len(remaining), GetLogTotalCapacityStatus().DeletedContents)
+	})
 }
 
 func TestLogTotalCapacityConcurrentNodesDoNotDoubleArchive(t *testing.T) {
@@ -373,73 +528,6 @@ func TestLogTotalCapacityConcurrentNodesDoNotDoubleArchive(t *testing.T) {
 	assert.Equal(t, before.Quota, after.Quota)
 }
 
-func TestLogTotalCapacityArchiveThenDeleteKeepsUsageTotals(t *testing.T) {
-	db := openTotalCapacityTestDB(t, "sqlite")
-	resetTotalCapacityTestSettings(t)
-	now := common.GetTimestamp()
-	hour := usageTestHour(now) - 30*86400
-	require.NoError(t, db.AutoMigrate(&UsageEventArchiveHour{}, &UsageEventArchiveState{}))
-	installCapacityLineage(t)
-	for i := range 6 {
-		at := hour + int64(i)*10
-		input := usageEventTestInput(int64(6000 + i))
-		input.OccurredAt = at
-		input.QuotaMagnitude = 5
-		receipt, err := PrepareUsageEvent(t.Context(), input, UsageEventSourceReady)
-		require.NoError(t, err)
-		require.NoError(t, ApplyUsageEvent(t.Context(), receipt))
-	}
-	seedTotalCapacityLogs(t, db, 20, hour+3600, 3000)
-	// One billing log inside the archived hour: it can only be deleted through
-	// the archived boundary, so it proves logs and detail advance together.
-	inHour := Log{UserId: totalCapacityTestUser, CreatedAt: hour + 100, Type: LogTypeConsume, Username: "capacity-user",
-		ModelName: "capacity-model", Group: "default", Quota: 1}
-	require.NoError(t, db.Create(&inHour).Error)
-	filter := LogFilter{StartTimestamp: hour, EndTimestamp: hour + 3599}
-	before, err := SumUsageEventQuota(t.Context(), filter)
-	require.NoError(t, err)
-	beforeTokens, err := SumUsageEventTokens(t.Context(), filter)
-	require.NoError(t, err)
-
-	used, err := MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	require.True(t, used.Measured)
-	setLogTotalCapacityBytes(t, used.Bytes/2)
-	require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
-
-	var eventsLeft int64
-	require.NoError(t, db.Model(&UsageEvent{}).Where("occurred_at >= ? AND occurred_at < ?", hour, hour+3600).Count(&eventsLeft).Error)
-	assert.Zero(t, eventsLeft, "archived usage detail rows are removed")
-	// Logs inside the archived hour must go in the same sweep that advanced the
-	// boundary, not wait for a later pass: both sides move on one boundary.
-	var logsInArchivedHour int64
-	require.NoError(t, db.Model(&Log{}).Where("created_at >= ? AND created_at < ?", hour, hour+3600).Count(&logsInArchivedHour).Error)
-	assert.Zero(t, logsInArchivedHour, "logs in the archived hour are removed in the same pass")
-	after, err := SumUsageEventQuota(t.Context(), filter)
-	require.NoError(t, err)
-	afterTokens, err := SumUsageEventTokens(t.Context(), filter)
-	require.NoError(t, err)
-	assert.Equal(t, before.Quota, after.Quota, "archiving keeps the quota total unchanged")
-	assert.Equal(t, beforeTokens, afterTokens, "archiving keeps the token total unchanged")
-}
-
-func TestLogTotalCapacityPressureWakesSweeper(t *testing.T) {
-	drainLogTotalCapacityPressure()
-	recordLogTotalCapacityPressure()
-	select {
-	case <-LogTotalCapacityPressureNotify():
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected the pressure channel to wake the sweeper")
-	}
-}
-
-func TestLogTotalCapacityStatusReasons(t *testing.T) {
-	resetTotalCapacityTestSettings(t)
-	status := GetLogTotalCapacityStatus()
-	assert.Equal(t, operation_setting.LogTotalCapacityBytes(), status.LimitBytes)
-	assert.Equal(t, LogTotalCapacityReasonNotRun, status.Reason)
-}
-
 // logTotalCapacitySQLRecorder captures every SQL statement the estimation path
 // issues so the test can prove it never scans a whole log table.
 type logTotalCapacitySQLRecorder struct {
@@ -457,122 +545,100 @@ func (r *logTotalCapacitySQLRecorder) Trace(_ context.Context, _ time.Time, fc f
 	r.statements = append(r.statements, sql)
 }
 
-// TestLogTotalCapacityMeasurementIsBoundedOrStatistical asserts the estimation
-// path only reads statistics or runs a bounded primary-key sample; it must
-// never issue an unconditional full-table SUM over the log tables, and its
-// cached result is reused for ten minutes between measurements.
-func TestLogTotalCapacityMeasurementIsBoundedOrStatistical(t *testing.T) {
-	db := openTotalCapacityTestDB(t, "sqlite")
-	db = db.Session(&gorm.Session{Logger: &logTotalCapacitySQLRecorder{statements: nil}})
-	recorder := db.Logger.(*logTotalCapacitySQLRecorder)
-	DB, LOG_DB = db, db
-	seedTotalCapacityLogs(t, db, 25, 1000, 500)
-	require.NoError(t, db.Create(&UsageEvent{EventKey: strings.Repeat("a", 64), OccurredAt: 1000, SourceState: UsageEventSourceReady,
-		AppliedVersion: UsageEventProjectionVersion, QuotaMagnitude: 1, PromptTokens: 3, CompletionTokens: 5}).Error)
-
-	resetLogTotalCapacityState()
-	measurement, err := MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	require.True(t, measurement.Measured)
-	require.NotEmpty(t, recorder.statements)
-	all := strings.Join(recorder.statements, "\n")
-	for _, forbidden := range []string{"pg_column_size", "SUM(LENGTH", "SUM(OCTET_LENGTH", "SUM(LENGTH(", "table_count", "relbytes"} {
-		assert.NotContains(t, strings.ToUpper(all), strings.ToUpper(forbidden), "measurement must not scan whole tables: %s", forbidden)
-	}
-	assert.Contains(t, all, "LIMIT 1000", "the primary-key sample must be bounded by LIMIT")
-	for _, statement := range recorder.statements {
-		upper := strings.ToUpper(statement)
-		if strings.Contains(upper, "SELECT") && (strings.Contains(upper, "LENGTH(") || strings.Contains(upper, "OCTET_LENGTH(")) {
-			assert.Contains(t, upper, "LIMIT", "a width query must carry LIMIT: %s", statement)
+func TestLogTotalCapacityMeasurementIsBounded(t *testing.T) {
+	runTotalCapacityMatrix(t, func(t *testing.T, db *gorm.DB) {
+		seedTotalCapacityLogs(t, db, 25, 1000, 500)
+		recorder := &logTotalCapacitySQLRecorder{}
+		recorded := db.Session(&gorm.Session{Logger: recorder})
+		DB, LOG_DB = recorded, recorded
+		first := measureTotalCapacity(t)
+		assert.EqualValues(t, 25, first.rows["logs"])
+		for _, statement := range recorder.statements {
+			upper := strings.ToUpper(statement)
+			if strings.Contains(upper, "LENGTH(") {
+				assert.Contains(t, upper, "LIMIT", "a width sample is bounded")
+			}
+			if strings.Contains(upper, "COUNT(*)") && !strings.Contains(upper, "SCHEMA") && !strings.Contains(upper, "SQLITE_MASTER") {
+				assert.Contains(t, upper, "AS BOUNDED", "a row probe is bounded")
+			}
 		}
-	}
-
-	// The cached measurement is reused on the next call; no new SQL runs.
-	recorder.statements = nil
-	cached, err := MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, measurement.Bytes, cached.Bytes)
-	assert.Empty(t, recorder.statements, "a fresh cached estimate must not query the database again")
-	assert.NotNil(t, GetLogTotalCapacityStatus().MeasuredAt == 0 || true)
-
-	// The cache stays valid for at least ten minutes: faking a fresh entry
-	// proves the elapsed check does not re-measure before the TTL.
-	logTotalCapacity.Lock()
-	logTotalCapacity.cache.at = time.Now().Add(-9 * time.Minute)
-	logTotalCapacity.Unlock()
-	recorder.statements = nil
-	_, err = MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	assert.Empty(t, recorder.statements, "the estimate stays cached until the ten minute TTL elapses")
-	logTotalCapacity.Lock()
-	logTotalCapacity.cache.at = time.Now().Add(-11 * time.Minute)
-	logTotalCapacity.Unlock()
-	recorder.statements = nil
-	_, err = MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	assert.NotEmpty(t, recorder.statements, "a stale estimate is measured again")
+		recorder.statements = nil
+		assert.Equal(t, first.Bytes, measureTotalCapacity(t).Bytes)
+		assert.Empty(t, recorder.statements, "a fresh estimate is reused")
+		logTotalCapacity.Lock()
+		logTotalCapacity.cache.at = time.Now().Add(-logTotalCapacityCacheTTL)
+		logTotalCapacity.Unlock()
+		measureTotalCapacity(t)
+		assert.NotEmpty(t, recorder.statements, "a stale estimate is measured again")
+	})
 }
 
-// TestLogTotalCapacityMeasurementBoundedTimeout asserts one measurement cannot
-// run past its five second budget even when the store is slow.
-func TestLogTotalCapacityMeasurementBoundedTimeout(t *testing.T) {
+func TestLogTotalCapacityRowEstimateIgnoresDeletedKeyRanges(t *testing.T) {
+	runTotalCapacityMatrix(t, func(t *testing.T, db *gorm.DB) {
+		require.NoError(t, db.Create(&Log{Id: 1, UserId: totalCapacityTestUser, CreatedAt: 1}).Error)
+		rows := make([]Log, 0, 2000)
+		for i := range 2000 {
+			rows = append(rows, Log{Id: 4_000_001 + i, UserId: totalCapacityTestUser, CreatedAt: 2})
+		}
+		require.NoError(t, db.CreateInBatches(&rows, 500).Error)
+		estimate, err := probeLogTableRows(db, "logs", "id", 1, 4_002_000)
+		require.NoError(t, err)
+		assert.Less(t, estimate, int64(200_000), "a long deleted range is not counted as rows")
+		assert.Positive(t, estimate)
+	})
+}
+
+func TestLogTotalCapacityMeasurementFailureKeepsLastResultAndBacksOff(t *testing.T) {
 	db := openTotalCapacityTestDB(t, "sqlite")
-	_ = db
-	resetLogTotalCapacityState()
+	resetTotalCapacityTestSettings(t)
+	seedTotalCapacityLogs(t, db, 5, 3000, 1000)
+	measured := measureTotalCapacity(t).Bytes
+	measuredAt := GetLogTotalCapacityStatus().MeasuredAt
+	require.Positive(t, measuredAt)
+	setLogTotalCapacityBytes(t, 1)
+	logTotalCapacity.Lock()
+	logTotalCapacity.cache.at = time.Now().Add(-logTotalCapacityCacheTTL)
+	logTotalCapacity.Unlock()
+
 	previous := logTotalCapacityMeasurementRunner
-	logTotalCapacityMeasurementRunner = func(ctx context.Context) (LogTotalCapacityMeasurement, error) {
-		<-ctx.Done()
-		return LogTotalCapacityMeasurement{}, ctx.Err()
-	}
 	t.Cleanup(func() { logTotalCapacityMeasurementRunner = previous })
-	start := time.Now()
-	_, err := MeasureLogStorageBytes(t.Context())
-	require.Error(t, err)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Less(t, time.Since(start), logTotalCapacityMeasureTimeout+time.Second, "the measurement stops at its own five second timeout")
+	attempts := 0
+	logTotalCapacityMeasurementRunner = func(ctx context.Context) (LogTotalCapacityMeasurement, error) {
+		attempts++
+		deadline, ok := ctx.Deadline()
+		assert.True(t, ok, "a measurement always has a deadline")
+		assert.LessOrEqual(t, time.Until(deadline), logTotalCapacityMeasureTimeout)
+		return LogTotalCapacityMeasurement{UnmeasuredTable: "usage_events"}, context.DeadlineExceeded
+	}
+	for failure, delay := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 20 * time.Minute} {
+		require.ErrorIs(t, MaintainLogTotalCapacity(t.Context(), 0, 0), context.DeadlineExceeded)
+		require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 0), "a sweep during the wait does not measure")
+		assert.Equal(t, failure+1, attempts)
+		status := GetLogTotalCapacityStatus()
+		assert.Equal(t, LogTotalCapacityReasonMeasurementFailed, status.Reason)
+		assert.Equal(t, "usage_events", status.UnmeasuredTable)
+		assert.Positive(t, status.MeasurementFailedAt)
+		assert.Equal(t, measuredAt, status.MeasuredAt)
+		require.NotNil(t, status.UsedBytes)
+		assert.Equal(t, measured, *status.UsedBytes, "the last successful estimate stays visible")
+		logTotalCapacity.Lock()
+		assert.WithinDuration(t, time.Now().Add(delay), logTotalCapacity.retryAt, 10*time.Second)
+		logTotalCapacity.retryAt = time.Time{}
+		logTotalCapacity.Unlock()
+	}
+	assert.EqualValues(t, 5, countTotalCapacityLogs(t, db), "nothing is removed without a measurement")
 }
 
-// TestLogTotalCapacityDeltaCorrection asserts the estimate is adjusted between
-// measurements by rows added and deleted instead of re-scanning the tables.
-func TestLogTotalCapacityDeltaCorrection(t *testing.T) {
+func TestLogTotalCapacityCountsEachInsertOnce(t *testing.T) {
 	db := openTotalCapacityTestDB(t, "sqlite")
 	resetTotalCapacityTestSettings(t)
-	seedTotalCapacityLogs(t, db, 20, 1000, 4000)
-	measurement, err := MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	require.True(t, measurement.Measured)
-	base := GetLogTotalCapacityStatus().UsedBytes
-	require.NotNil(t, base)
-	avg := measurement.Bytes / 20
-
-	notifyLogTotalCapacityWrite(5, 0, float64(avg))
-	grown := cachedEstimateLocked()
-	assert.Greater(t, grown, measurement.Bytes, "inserted rows raise the estimate between measurements")
-
-	notifyLogTotalCapacityWrite(0, 8, float64(avg))
-	shrunk := cachedEstimateLocked()
-	assert.Less(t, shrunk, grown, "deleted rows lower the estimate between measurements")
-}
-
-// TestLogTotalCapacityMeasuredTimeAndDiskBytes asserts the status records the
-// measurement timestamp and the database-allocated disk size separately from
-// the live-row estimate.
-func TestLogTotalCapacityMeasuredTimeAndDiskBytes(t *testing.T) {
-	db := openTotalCapacityTestDB(t, "sqlite")
-	resetTotalCapacityTestSettings(t)
-	seedTotalCapacityLogs(t, db, 10, 1000, 3000)
-	measurement, err := MeasureLogStorageBytes(t.Context())
-	require.NoError(t, err)
-	require.True(t, measurement.Measured)
-	setLogTotalCapacityBytes(t, measurement.Bytes*10)
-	now := common.GetTimestamp()
-	require.NoError(t, MaintainLogTotalCapacity(t.Context(), now, 10))
-	status := GetLogTotalCapacityStatus()
-	require.NotNil(t, status.UsedBytes)
-	assert.Equal(t, measurement.Bytes, *status.UsedBytes)
-	assert.Equal(t, now, status.MeasuredAt)
-	assert.Equal(t, now, status.LastSweepAt)
-	assert.Equal(t, LogTotalCapacityReasonBelowLimit, status.Reason)
-	require.NotNil(t, status.DiskBytes, "the database-allocated size is shown alongside the estimate")
-	assert.Greater(t, *status.DiskBytes, int64(0))
+	registerLogTotalCapacityWriteCallbacks()
+	seedTotalCapacityLogs(t, db, 10, 1000, 4000)
+	first := measureTotalCapacity(t).Bytes
+	setLogTotalCapacityBytes(t, first*12/10)
+	seedTotalCapacityLogs(t, db, 1, 2000, 4000)
+	assert.InDelta(t, first*11/10, measureTotalCapacity(t).Bytes, float64(first)/50)
+	assert.Empty(t, LogTotalCapacityPressureNotify())
+	seedTotalCapacityLogs(t, db, 2, 3000, 4000)
+	assert.Len(t, LogTotalCapacityPressureNotify(), 1, "crossing the limit wakes the sweeper")
 }

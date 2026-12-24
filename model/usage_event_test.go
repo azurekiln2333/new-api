@@ -689,22 +689,20 @@ func TestDeleteOldLogBatchRejectsLegacyNodeMutation(t *testing.T) {
 	}).Error)
 
 	require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Update("other", legacyOther("writer-b", "export-a")).Error)
-	deleted, err := DeleteOldLogBatch(t.Context(), log.CreatedAt+1, 10)
-	require.NoError(t, err, "an unprovable billing row is skipped, not a whole-batch error")
-	assert.Zero(t, deleted)
+	_, err = DeleteOldLogBatch(t.Context(), log.CreatedAt+1, 10)
+	require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
 	var count int64
 	require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Count(&count).Error)
 	assert.EqualValues(t, 1, count, "legacy rows with changed writer provenance remain retained")
 
 	require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Update("other", legacyOther("writer-a", "export-b")).Error)
-	deleted, err = DeleteOldLogBatch(t.Context(), log.CreatedAt+1, 10)
-	require.NoError(t, err, "an unprovable billing row is skipped, not a whole-batch error")
-	assert.Zero(t, deleted)
+	_, err = DeleteOldLogBatch(t.Context(), log.CreatedAt+1, 10)
+	require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
 	require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Count(&count).Error)
 	assert.EqualValues(t, 1, count, "legacy rows with changed export provenance remain retained")
 
 	require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Update("other", legacyOther("writer-a", "export-a")).Error)
-	deleted, err = DeleteOldLogBatch(t.Context(), log.CreatedAt+1, 10)
+	deleted, err := DeleteOldLogBatch(t.Context(), log.CreatedAt+1, 10)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, deleted)
 }
@@ -769,7 +767,7 @@ func TestDeleteOldLogBatchRejectsLinkedNodeMutation(t *testing.T) {
 			require.NoError(t, db.Create(log).Error)
 			deleted, err := DeleteOldLogBatch(t.Context(), input.OccurredAt+1, 10)
 			if tc.retain {
-				require.NoError(t, err, "an unprovable billing row is skipped, not a whole-batch error")
+				require.ErrorIs(t, err, ErrUsageStatisticsNotReady)
 				assert.Zero(t, deleted)
 				var count int64
 				require.NoError(t, db.Model(&Log{}).Where("id = ?", log.Id).Count(&count).Error)
