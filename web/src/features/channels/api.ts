@@ -1718,6 +1718,8 @@ export async function fetchModels(
     advanced_custom?: string
     header_override?: string
     proxy?: string
+    egress_node_mode?: 'direct' | 'include' | 'exclude'
+    egress_node_refs?: string[]
   },
   signal?: AbortSignal
 ): Promise<FetchModelsResponse> {

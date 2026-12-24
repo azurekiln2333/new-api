@@ -900,6 +900,8 @@ export function ChannelMutateDrawer({
   const currentAdvancedCustom = formValues.advanced_custom
   const currentHeaderOverride = formValues.header_override
   const currentProxy = formValues.proxy
+  const currentEgressNodeMode = formValues.egress_node_mode
+  const currentEgressNodeRefs = formValues.egress_node_refs
   const currentHttpProtocol = formValues.http_protocol
   const {
     unlocked: doubaoApiEditUnlocked,
@@ -1685,6 +1687,8 @@ export function ChannelMutateDrawer({
         advanced_custom: currentAdvancedCustom,
         header_override: currentHeaderOverride,
         proxy: currentProxy,
+        egress_node_mode: currentEgressNodeMode,
+        egress_node_refs: currentEgressNodeRefs,
       },
     }),
     [
@@ -1698,6 +1702,8 @@ export function ChannelMutateDrawer({
       currentAdvancedCustom,
       currentHeaderOverride,
       currentProxy,
+      currentEgressNodeMode,
+      currentEgressNodeRefs,
     ]
   )
   const savedRequest = useMemo<ChannelModelDiscoveryRequest>(
