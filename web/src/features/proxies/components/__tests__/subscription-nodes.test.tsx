@@ -62,7 +62,9 @@ function renderSubscriptions() {
   clients.push(client)
   const view = render(
     <QueryClientProvider client={client}>
-      <ProxySessionProvider identity={`1:100:${useAuthStore.getState().auth.session?.sid ?? ''}`}>
+      <ProxySessionProvider
+        identity={`1:100:${useAuthStore.getState().auth.session?.sid ?? ''}`}
+      >
         <ProxySubscriptions onOpenEngineSettings={() => {}} />
       </ProxySessionProvider>
     </QueryClientProvider>
@@ -163,7 +165,15 @@ beforeEach(() => {
           success: true,
           data: {
             local_enabled: true,
-            nodes: [{ name: 'local', domain: '', online: true, status: 'ready', applied: 2 }],
+            nodes: [
+              {
+                name: 'local',
+                domain: '',
+                online: true,
+                status: 'ready',
+                applied: 2,
+              },
+            ],
           },
         },
       }
@@ -344,7 +354,10 @@ beforeEach(() => {
       }
     }
     return {
-      data: { success: true, data: { subscription_id: 3, imported: 3, skipped: 0 } },
+      data: {
+        success: true,
+        data: { subscription_id: 3, imported: 3, skipped: 0 },
+      },
     }
   })
 })
@@ -382,7 +395,9 @@ async function verifyPassword(user: ReturnType<typeof userEvent.setup>) {
 test('node rows show group badges, chain hint and detail dialog with internal port', async () => {
   const { user } = renderSubscriptions()
   await user.click(
-    await screen.findByRole('button', { name: 'View nodes Synthetic subscription' })
+    await screen.findByRole('button', {
+      name: 'View nodes Synthetic subscription',
+    })
   )
   const row = await screen.findByTestId('node-row-11')
   expect(within(row).getByText('HK 1')).toBeVisible()
@@ -404,7 +419,9 @@ test('node rows show group badges, chain hint and detail dialog with internal po
 test('sorting toggles column order, sends sort params and persists the choice', async () => {
   const { user } = renderSubscriptions()
   await user.click(
-    await screen.findByRole('button', { name: 'View nodes Synthetic subscription' })
+    await screen.findByRole('button', {
+      name: 'View nodes Synthetic subscription',
+    })
   )
   await screen.findByTestId('node-row-11')
   const getMock = vi.mocked(api.get)
@@ -413,22 +430,30 @@ test('sorting toggles column order, sends sort params and persists the choice', 
       String(url).includes('/api/proxy/subscriptions/3/nodes')
     )
   expect(nodeCalls().at(-1)?.[1]).toEqual(
-    expect.objectContaining({ params: expect.objectContaining({ sort: 'name', order: 'asc' }) })
+    expect.objectContaining({
+      params: expect.objectContaining({ sort: 'name', order: 'asc' }),
+    })
   )
 
   await user.click(screen.getByRole('columnheader', { name: /Latency/ }))
   await waitFor(() =>
     expect(nodeCalls().at(-1)?.[1]).toEqual(
-      expect.objectContaining({ params: expect.objectContaining({ sort: 'latency', order: 'asc' }) })
+      expect.objectContaining({
+        params: expect.objectContaining({ sort: 'latency', order: 'asc' }),
+      })
     )
   )
-  expect(window.localStorage.getItem('proxies.subscription-nodes.sort')).toContain('latency')
+  expect(
+    window.localStorage.getItem('proxies.subscription-nodes.sort')
+  ).toContain('latency')
 })
 
 test('batch enabling sends one request with batch proof and lists per-node failures', async () => {
   const { user } = renderSubscriptions()
   await user.click(
-    await screen.findByRole('button', { name: 'View nodes Synthetic subscription' })
+    await screen.findByRole('button', {
+      name: 'View nodes Synthetic subscription',
+    })
   )
   await screen.findByTestId('node-row-11')
   await user.click(screen.getByLabelText('Select node HK 1'))
@@ -453,14 +478,27 @@ test('batch enabling sends one request with batch proof and lists per-node failu
       expect.objectContaining({ singleUseAuthorization: true })
     )
   )
-  expect(await screen.findByRole('status')).toHaveTextContent('Completed 1 of 2')
-  expect(screen.getByRole('alert')).toHaveTextContent('HK 10: mihomo is not enabled')
+  expect(await screen.findByRole('status')).toHaveTextContent(
+    'Completed 1 of 2'
+  )
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'HK 10: mihomo is not enabled'
+  )
 })
+
+function findMenuItem(name: string): HTMLElement {
+  const items = screen.getAllByRole('menuitem', { name })
+  const last = items.at(-1)
+  if (!last) throw new Error(`menu item ${name} missing`)
+  return last
+}
 
 test('group view lists synced groups and switches the selected member', async () => {
   const { user } = renderSubscriptions()
   await user.click(
-    await screen.findByRole('button', { name: 'View nodes Synthetic subscription' })
+    await screen.findByRole('button', {
+      name: 'View nodes Synthetic subscription',
+    })
   )
   await user.click(await screen.findByRole('button', { name: 'Groups' }))
   expect((await screen.findAllByText('Streaming')).length).toBeGreaterThan(1)
@@ -471,13 +509,30 @@ test('group view lists synced groups and switches the selected member', async ()
     .closest('article')
   if (!streamingCard) throw new Error('Streaming group card missing')
   await user.click(
+    within(streamingCard).getByRole('button', { name: 'Choose' })
+  )
+  expect(findMenuItem('Direct connection')).toBeVisible()
+  await user.click(findMenuItem('Direct connection'))
+  await waitFor(() =>
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/proxy/egress/groups/21/select',
+      { member: 'DIRECT', direct: true },
+      expect.objectContaining({ singleUseAuthorization: false })
+    )
+  )
+  expect(
+    within(streamingCard).getByText((content) =>
+      content.startsWith('Current selection:')
+    )
+  ).toBeVisible()
+
+  await user.click(
     within(streamingCard).getByRole('button', { name: 'Members' })
   )
   const member = await within(streamingCard).findByRole('button', {
     name: 'HK 10',
   })
   await user.click(member)
-
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       '/api/proxy/egress/groups/21/select',
@@ -486,25 +541,16 @@ test('group view lists synced groups and switches the selected member', async ()
     )
   )
 
-  // Group type, current selection and DIRECT label follow the design draft.
+  // Group type and current selection of non-select groups follow the design draft.
   const autoCard = screen
     .getByText('Auto', { selector: 'p' })
     .closest('article')
   if (!autoCard) throw new Error('Auto group card missing')
-  expect(within(autoCard).getByText('Automatic speed test · 3 members')).toBeVisible()
+  expect(
+    within(autoCard).getByText('Automatic speed test · 3 members')
+  ).toBeVisible()
   expect(within(autoCard).getByText('Current selection: HK 10')).toBeVisible()
   expect(within(autoCard).queryByRole('button', { name: 'Choose' })).toBeNull()
-
-  await user.click(within(streamingCard).getByRole('button', { name: 'Choose' }))
-  expect(screen.getByRole('menuitem', { name: 'Direct connection' })).toBeVisible()
-  await user.click(screen.getByRole('menuitem', { name: 'Direct connection' }))
-  await waitFor(() =>
-    expect(api.post).toHaveBeenCalledWith(
-      '/api/proxy/egress/groups/21/select',
-      { member: 'DIRECT', direct: true },
-      expect.objectContaining({ singleUseAuthorization: false })
-    )
-  )
 })
 
 test('import dialog previews nodes and groups and enables all supported nodes', async () => {
@@ -515,7 +561,9 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
   const props = { open: true, onOpenChange: vi.fn(), onImported: vi.fn() }
   render(
     <QueryClientProvider client={client}>
-      <ProxySessionProvider identity={`1:100:${useAuthStore.getState().auth.session?.sid ?? ''}`}>
+      <ProxySessionProvider
+        identity={`1:100:${useAuthStore.getState().auth.session?.sid ?? ''}`}
+      >
         <ClashImportDialog {...props} />
       </ProxySessionProvider>
     </QueryClientProvider>
@@ -543,32 +591,91 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
         },
       }
     }
-    if (path === '/api/proxy/subscriptions/import' && (data as { preview?: boolean }).preview) {
+    if (
+      path === '/api/proxy/subscriptions/import' &&
+      (data as { preview?: boolean }).preview
+    ) {
       return {
         data: {
           success: true,
           data: {
             nodes: 3,
             unsupported: [
-              { name: 'US 2', type: 'trojan', reason: 'This node disabled certificate verification' },
+              {
+                name: 'US 2',
+                type: 'trojan',
+                reason: 'This node disabled certificate verification',
+              },
             ],
             group_plan: [
-              { name: 'Streaming', source_name: 'Streaming', members: 2, exists: false, renamed: false, selected: true },
-              { name: 'Existing', source_name: 'Existing', members: 1, exists: true, renamed: false, selected: false },
+              {
+                name: 'Streaming',
+                source_name: 'Streaming',
+                members: 2,
+                exists: false,
+                renamed: false,
+                selected: true,
+              },
+              {
+                name: 'Existing',
+                source_name: 'Existing',
+                members: 1,
+                exists: true,
+                renamed: false,
+                selected: false,
+              },
             ],
             unsupported_groups: [],
             catalog: {
               nodes: [
-                { name: 'HK 1', type: 'ss', supported: true, groups: ['Streaming'], mihomo_enabled: true },
-                { name: 'Landing', type: 'ss', supported: true, groups: [], mihomo_enabled: true, dialer_proxy: 'Front Group' },
-                { name: 'US 2', type: 'trojan', supported: false, unsupported_reason: 'Node chain has a cycle', groups: [], mihomo_enabled: false },
+                {
+                  name: 'HK 1',
+                  type: 'ss',
+                  supported: true,
+                  groups: ['Streaming'],
+                  mihomo_enabled: true,
+                },
+                {
+                  name: 'Landing',
+                  type: 'ss',
+                  supported: true,
+                  groups: [],
+                  mihomo_enabled: true,
+                  dialer_proxy: 'Front Group',
+                },
+                {
+                  name: 'US 2',
+                  type: 'trojan',
+                  supported: false,
+                  unsupported_reason: 'Node chain has a cycle',
+                  groups: [],
+                  mihomo_enabled: false,
+                },
               ],
               groups: [
-                { name: 'Front Group', type: 'select', kind: 'select', members: ['HK 1'], groups: [], builtins: [], has_cycle: false },
+                {
+                  name: 'Front Group',
+                  type: 'select',
+                  kind: 'select',
+                  members: ['HK 1'],
+                  groups: [],
+                  builtins: [],
+                  has_cycle: false,
+                },
               ],
               providers: [
-                { name: 'Remote', type: 'http', override_dialer_proxy: 'Front Group', need_upload: false },
-                { name: 'Local', type: 'file', path: 'local.yaml', need_upload: true },
+                {
+                  name: 'Remote',
+                  type: 'http',
+                  override_dialer_proxy: 'Front Group',
+                  need_upload: false,
+                },
+                {
+                  name: 'Local',
+                  type: 'file',
+                  path: 'local.yaml',
+                  need_upload: true,
+                },
               ],
             },
           },
@@ -576,7 +683,12 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
       }
     }
     if (path === '/api/proxy/subscriptions/import') {
-      return { data: { success: true, data: { subscription_id: 3, imported: 3, skipped: 0 } } }
+      return {
+        data: {
+          success: true,
+          data: { subscription_id: 3, imported: 3, skipped: 0 },
+        },
+      }
     }
     if (path === '/api/proxy/nodes/batch-enable') {
       return {
@@ -591,18 +703,24 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
 
   expect(await screen.findByText('3 nodes will be imported')).toBeVisible()
   expect(screen.getByText('1 nodes are not supported')).toBeVisible()
-  expect(screen.getByText(/US 2 \(trojan\): Node chain has a cycle/)).toBeVisible()
-  expect(screen.getByText('Chains via front: 1')).toBeVisible()
   expect(
-    screen.getByText(/Landing \(ss\): Via Front Group/)
+    screen.getByText(
+      /US 2 \(trojan\): This node disabled certificate verification/
+    )
   ).toBeVisible()
+  expect(screen.getByText('Chains via front: 1')).toBeVisible()
+  expect(screen.getByText(/Landing \(ss\): Via Front Group/)).toBeVisible()
   expect(screen.getByText('Providers')).toBeVisible()
   expect(screen.getByText(/Remote \(http\): Via Front Group/)).toBeVisible()
   expect(screen.getByText('Needs file upload')).toBeVisible()
   expect(screen.getByLabelText('Create group Streaming')).toBeChecked()
-  expect(screen.queryByLabelText('Create group Existing')).not.toBeInTheDocument()
   expect(
-    screen.getByRole('checkbox', { name: 'Enable all supported nodes after import' })
+    screen.queryByLabelText('Create group Existing')
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('checkbox', {
+      name: 'Enable all supported nodes after import',
+    })
   ).toBeChecked()
 
   await user.click(within(dialog).getByRole('button', { name: 'Import' }))
@@ -610,7 +728,10 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       '/api/proxy/subscriptions/import',
-      expect.objectContaining({ name: 'Synthetic', group_selection: ['Streaming'] }),
+      expect.objectContaining({
+        name: 'Synthetic',
+        group_selection: ['Streaming'],
+      }),
       expect.objectContaining({ singleUseAuthorization: true })
     )
   )
@@ -618,7 +739,9 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       '/api/verify',
-      expect.objectContaining({ context: { action: 'node_enable_batch', ids: [11, 12] } }),
+      expect.objectContaining({
+        context: { action: 'node_enable_batch', ids: [11, 12] },
+      }),
       expect.anything()
     )
   )

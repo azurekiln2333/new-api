@@ -184,11 +184,49 @@ export interface ClashUnsupportedGroup {
   reason: string
 }
 
+export interface ClashNodeCatalogEntry {
+  name: string
+  type: string
+  supported: boolean
+  unsupported_reason?: string
+  groups: string[]
+  mihomo_enabled: boolean
+  dialer_proxy?: string
+  provider?: string
+}
+
+export interface ClashProviderCatalogEntry {
+  name: string
+  type: string
+  override_dialer_proxy?: string
+  filter?: string
+  exclude_filter?: string
+  need_upload: boolean
+}
+
+export interface ClashGroupCatalogEntry {
+  name: string
+  type: string
+  kind: string
+  members: string[]
+  groups: string[]
+  builtins: string[]
+  use?: string[]
+  has_cycle: boolean
+}
+
+export interface ClashSubscriptionCatalog {
+  nodes: ClashNodeCatalogEntry[]
+  groups: ClashGroupCatalogEntry[]
+  providers?: ClashProviderCatalogEntry[]
+}
+
 export interface ClashGroupPreview {
   nodes: number
   unsupported: { name: string; type: string; reason?: string }[]
   group_plan: ClashGroupPlanEntry[]
   unsupported_groups: ClashUnsupportedGroup[]
+  catalog?: ClashSubscriptionCatalog
 }
 
 export interface ClashImportResult {

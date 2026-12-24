@@ -11,7 +11,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { markServerErrorHandled } from '@/lib/handle-server-error'
 
-import { batchSetProxyNodesEnabled, getMihomoSettings, getProxyNodes, importClash, previewClash } from '../api'
+import {
+  batchSetProxyNodesEnabled,
+  getMihomoSettings,
+  getProxyNodes,
+  importClash,
+  previewClash,
+} from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import type { ClashGroupPreview, ClashImportResult } from '../types'
 
@@ -82,7 +88,11 @@ export function ClashImportDialog(props: {
         if (previewVersion.current !== version) return
         setPreview(result)
         setGroupSelection(
-          new Set(result.group_plan.filter((entry) => !entry.exists).map((entry) => entry.source_name))
+          new Set(
+            result.group_plan
+              .filter((entry) => !entry.exists)
+              .map((entry) => entry.source_name)
+          )
         )
       } catch (failure) {
         if (previewVersion.current !== version) return
@@ -119,7 +129,10 @@ export function ClashImportDialog(props: {
       try {
         const selectedGroups = preview
           ? preview.group_plan
-              .filter((entry) => !entry.exists && groupSelection.has(entry.source_name))
+              .filter(
+                (entry) =>
+                  !entry.exists && groupSelection.has(entry.source_name)
+              )
               .map((entry) => entry.source_name)
           : undefined
         imported = await importClash(
@@ -127,7 +140,9 @@ export function ClashImportDialog(props: {
             name: name.trim(),
             source,
             ...(source === 'url' ? { url: url.trim() } : { data: yaml }),
-            ...(preview && selectedGroups ? { group_selection: selectedGroups } : {}),
+            ...(preview && selectedGroups
+              ? { group_selection: selectedGroups }
+              : {}),
           },
           authorized.proof,
           authorized.request.signal
@@ -148,18 +163,30 @@ export function ClashImportDialog(props: {
           } finally {
             settingsRequest.finish()
           }
-          const nodes = await getProxyNodes(imported.subscription_id, 1, undefined, {
-            sort: 'name',
-            order: 'asc',
-          })
+          const nodes = await getProxyNodes(
+            imported.subscription_id,
+            1,
+            undefined,
+            {
+              sort: 'name',
+              order: 'asc',
+            }
+          )
           const ids = engineEnabled
-            ? nodes.items.filter((node) => node.supported).map((node) => node.id)
+            ? nodes.items
+                .filter((node) => node.supported)
+                .map((node) => node.id)
             : []
           if (ids.length > 0) {
             const batch = await session.authorize('node_enable_batch', ids)
             if (batch && session.isCurrent()) {
               try {
-                await batchSetProxyNodesEnabled(ids, true, batch.proof, batch.request.signal)
+                await batchSetProxyNodesEnabled(
+                  ids,
+                  true,
+                  batch.proof,
+                  batch.request.signal
+                )
               } finally {
                 batch.request.finish()
               }
@@ -300,6 +327,29 @@ export function ClashImportDialog(props: {
             <p className='font-medium'>
               {t('{{count}} nodes will be imported', { count: preview.nodes })}
             </p>
+            {preview.catalog &&
+              preview.catalog.nodes.some((node) => node.dialer_proxy) && (
+                <p className='text-muted-foreground text-xs'>
+                  {t('Chains via front: {{count}}', {
+                    count: preview.catalog.nodes.filter(
+                      (node) => node.dialer_proxy
+                    ).length,
+                  })}
+                </p>
+              )}
+            {preview.catalog &&
+              preview.catalog.nodes.some((node) => node.dialer_proxy) && (
+                <ul className='text-xs'>
+                  {preview.catalog.nodes
+                    .filter((node) => node.dialer_proxy)
+                    .map((node) => (
+                      <li key={node.name}>
+                        {node.name} ({node.type}):
+                        {` ${t('Via {{name}}', { name: node.dialer_proxy ?? '' })}`}
+                      </li>
+                    ))}
+                </ul>
+              )}
             {preview.unsupported.length > 0 && (
               <div className='space-y-1'>
                 <p className='text-muted-foreground text-xs'>
@@ -324,7 +374,10 @@ export function ClashImportDialog(props: {
                 </p>
                 <ul className='space-y-1'>
                   {preview.group_plan.map((entry) => (
-                    <li key={entry.source_name} className='flex items-center gap-2'>
+                    <li
+                      key={entry.source_name}
+                      className='flex items-center gap-2'
+                    >
                       {!entry.exists && (
                         <Checkbox
                           checked={groupSelection.has(entry.source_name)}
@@ -364,6 +417,36 @@ export function ClashImportDialog(props: {
                 </ul>
               </div>
             )}
+            {preview.catalog &&
+              (preview.catalog.providers ?? []).length > 0 && (
+                <div className='space-y-1'>
+                  <p className='text-muted-foreground text-xs'>
+                    {t('Providers')}
+                  </p>
+                  <ul className='space-y-1 text-xs'>
+                    {(preview.catalog.providers ?? []).map((provider) => (
+                      <li
+                        key={provider.name}
+                        className='flex flex-wrap items-center gap-2'
+                      >
+                        <span>
+                          {provider.name} ({provider.type})
+                          {provider.override_dialer_proxy
+                            ? `: ${t('Via {{name}}', {
+                                name: provider.override_dialer_proxy,
+                              })}`
+                            : ''}
+                        </span>
+                        {provider.need_upload && (
+                          <span className='text-muted-foreground'>
+                            {t('Needs file upload')}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             {preview.unsupported_groups.length > 0 && (
               <ul className='text-muted-foreground list-inside list-disc text-xs'>
                 {preview.unsupported_groups.map((group) => (
