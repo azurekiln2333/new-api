@@ -10330,5 +10330,7 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
   },
-  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
+  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
+  "Owner": "Owner",
+  "My keys": "My keys"
 }
