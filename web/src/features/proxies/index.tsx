@@ -16,6 +16,7 @@ import { EgressManagement } from './components/egress-panels'
 import { MihomoSettingsDialog } from './components/mihomo-settings-dialog'
 import { ProxyBatchCreateDialog } from './components/proxy-batch-create-dialog'
 import { ProxyCheckDialog } from './components/proxy-check-dialog'
+import { ProxyClusterEngineRow } from './components/proxy-cluster-engine-row'
 import { ProxyDetailsDialog } from './components/proxy-details-dialog'
 import { ProxyImportDialog } from './components/proxy-import-dialog'
 import { ProxyMutateDrawer } from './components/proxy-mutate-drawer'
@@ -265,8 +266,9 @@ function ProxyManagementBody() {
               </TabsContent>
               <TabsContent
                 value='subscriptions'
-                className='min-h-0 overflow-y-auto'
+                className='flex min-h-0 flex-col gap-3 overflow-y-auto'
               >
+                <ProxyClusterEngineRow onOpen={() => setMihomoOpen(true)} />
                 <ProxySubscriptions
                   onOpenEngineSettings={() => setMihomoOpen(true)}
                 />
