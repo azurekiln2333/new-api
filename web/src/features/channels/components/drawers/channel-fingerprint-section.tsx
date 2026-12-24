@@ -30,6 +30,13 @@ import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
+import {
+  FINGERPRINT_BANK_QUERY_KEY,
+  fingerprintBankBuiltAt,
+  fingerprintBankSourceLabel,
+  getFingerprintBankStatus,
+  isFingerprintBankOutdated,
+} from '@/features/service-status/fingerprint-bank-api'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
@@ -105,11 +112,16 @@ function ModelFingerprintRow(props: {
   canOperate: boolean
   canWrite: boolean
   recheckPendingModel: string | null
+  activeBankSHA256: string | null | undefined
   onRecheck: (modelName: string) => void
   onSetMapping: (modelName: string) => void
 }) {
   const { t } = useTranslation()
   const snapshot = props.snapshot
+  const olderBank = isFingerprintBankOutdated(
+    snapshot.bank_sha256 ?? '',
+    props.activeBankSHA256
+  )
   const status = FINGERPRINT_STATUS[snapshot.status]
   const routedMismatch =
     snapshot.is_routed_mismatch &&
@@ -183,6 +195,14 @@ function ModelFingerprintRow(props: {
           <StatusBadge
             label={t(status.label)}
             variant={status.variant}
+            size='sm'
+            copyable={false}
+          />
+        ) : null}
+        {olderBank ? (
+          <StatusBadge
+            label={t('Older bank')}
+            variant='warning'
             size='sm'
             copyable={false}
           />
@@ -312,6 +332,17 @@ export function ChannelFingerprintSection(props: {
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.WRITE
   )
+  const canReadBank = hasPermission(user, 'system_setting', 'read')
+  const bankQuery = useQuery({
+    queryKey: FINGERPRINT_BANK_QUERY_KEY,
+    queryFn: ({ signal }) => getFingerprintBankStatus(signal),
+    enabled: canReadBank,
+    retry: false,
+    refetchOnWindowFocus: false,
+    meta: { errorToast: false },
+  })
+  const activeBank = bankQuery.data
+  const activeBankSHA256 = activeBank?.bank_sha256 || null
 
   const [mappingModel, setMappingModel] = useState<string | null>(null)
   const [removeRequested, setRemoveRequested] = useState(true)
@@ -612,6 +643,9 @@ export function ChannelFingerprintSection(props: {
   }
 
   let body: ReactNode
+  const bankSummary = activeBank
+    ? `${t('Reference bank')}: ${fingerprintBankSourceLabel(activeBank.source, t)} · ${fingerprintBankBuiltAt(activeBank.built_at, t)} · ${t('{{count}} models', { count: formatNumber(activeBank.model_count, locale) })}`
+    : t('Current reference bank is unavailable')
   if (snapshots.isPending) {
     body = <LoadingState message={t('Loading...')} />
   } else if (snapshots.isError) {
@@ -643,6 +677,7 @@ export function ChannelFingerprintSection(props: {
             canOperate={canOperate}
             canWrite={canWrite}
             recheckPendingModel={recheckPendingModel}
+            activeBankSHA256={activeBankSHA256}
             onRecheck={(modelName) => recheck.mutate(modelName)}
             onSetMapping={openMapping}
           />
@@ -665,6 +700,9 @@ export function ChannelFingerprintSection(props: {
       <h3 className='text-muted-foreground text-xs font-semibold tracking-wider uppercase'>
         {t('Model fingerprints')}
       </h3>
+      <p className='text-muted-foreground text-xs [overflow-wrap:anywhere]'>
+        {bankSummary}
+      </p>
       {body}
       <ConfirmDialog
         open={mappingModel !== null}

@@ -185,6 +185,9 @@ func terminalFingerprintSnapshot(job fingerprintTerminal, stored model.ChannelMo
 	result := model.ChannelModelFingerprint{
 		PairKey: stored.PairKey, ChannelID: stored.ChannelID, ModelName: stored.ModelName,
 		RunID: stored.RunID, Status: model.ChannelModelFingerprintInconclusive,
+		// The bank identity is frozen with the measurement: a later update never
+		// rewrites what a stored result was scored against.
+		BankVersion: job.BankVersion, BankSHA256: job.BankSHA256, DetectorSHA256: job.DetectorSHA256,
 	}
 	switch job.State {
 	case "completed":

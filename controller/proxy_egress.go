@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,6 +34,14 @@ type egressEndpointView struct {
 	Region            *string  `json:"region"`
 	LatencyMs         *int64   `json:"latency_ms"`
 	CheckedAt         *int64   `json:"checked_at"`
+	LastCheckedAt     *int64   `json:"last_checked_at"`
+	LastSuccessAt     *int64   `json:"last_success_at"`
+	ProbeState        string   `json:"probe_state"`
+	FailureReason     string   `json:"failure_reason"`
+	FailureDetail     string   `json:"failure_detail"`
+	ObservedBy        string   `json:"observed_by"`
+	IsLocal           bool     `json:"is_local"`
+	InstanceOnline    bool     `json:"instance_online"`
 	BoundChannelCount int64    `json:"bound_channel_count"`
 }
 
@@ -74,14 +83,33 @@ func parseEgressEndpointIDs(raw *[]string) (*[]int, error) {
 }
 
 type egressRuntime struct {
-	Online    bool
-	Eligible  bool
-	Reason    string
-	RelayURL  string
-	ExitIP    *string
-	Region    *string
-	LatencyMs *int64
-	CheckedAt *int64
+	Online         bool
+	Eligible       bool
+	Reason         string
+	RelayURL       string
+	ExitIP         *string
+	Region         *string
+	LatencyMs      *int64
+	CheckedAt      *int64
+	LastCheckedAt  *int64
+	LastSuccessAt  *int64
+	State          string
+	FailureReason  string
+	FailureDetail  string
+	ObservedBy     string
+	IsLocal        bool
+	InstanceOnline bool
+}
+
+func (runtime *egressRuntime) applyProbe(observation service.NodeEgressProbeObservation) {
+	runtime.Eligible, runtime.Reason = observation.Eligible, observation.Reason
+	runtime.LatencyMs, runtime.CheckedAt = observation.LatencyMs, observation.CheckedAt
+	runtime.LastCheckedAt, runtime.LastSuccessAt = observation.CheckedAt, observation.LastSuccessAt
+	runtime.State, runtime.FailureReason, runtime.FailureDetail = observation.State, observation.FailureReason, observation.FailureDetail
+	runtime.ObservedBy = observation.ObservedBy
+	if runtime.State == "" {
+		runtime.State = service.NodeEgressProbeStateUnknown
+	}
 }
 
 func parseEgressGroupID(c *gin.Context) (int, bool) {
@@ -109,15 +137,16 @@ func egressRuntimeByNode(instances []*model.SystemInstance, now int64) map[strin
 		if instance == nil {
 			continue
 		}
-		runtime := egressRuntime{Reason: "unknown"}
-		runtime.Online = instance.LastSeenAt > 0 && now >= instance.LastSeenAt && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
+		runtime := egressRuntime{Reason: "unknown", State: service.NodeEgressProbeStateUnknown}
+		runtime.IsLocal = instance.NodeName == localNodeName
+		runtime.InstanceOnline = instance.LastSeenAt > 0 && instance.LastSeenAt <= now+service.NodeEgressClockSkewSeconds && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
+		runtime.Online = runtime.InstanceOnline
 		domainOrigin := service.NodeRelayDomain(instance.NodeName)
 		if domainOrigin != "" {
 			runtime.RelayURL = domainOrigin
 			domainInfo := &service.SystemInstanceEgressInfo{RelayURL: domainOrigin, Ready: true, ProtocolVersion: service.NodeEgressProtocolVersion}
 			observation := service.NodeEgressProbeState(instance, domainInfo, now)
-			runtime.Eligible, runtime.Reason = observation.Eligible, observation.Reason
-			runtime.LatencyMs, runtime.CheckedAt = observation.LatencyMs, observation.CheckedAt
+			runtime.applyProbe(observation)
 		} else {
 			var info service.SystemInstanceInfo
 			if instance.Info != "" && common.UnmarshalJsonStr(instance.Info, &info) == nil && info.Egress != nil {
@@ -125,29 +154,49 @@ func egressRuntimeByNode(instances []*model.SystemInstance, now int64) map[strin
 				if err == nil {
 					runtime.RelayURL = origin
 					if info.Egress.Ready && info.Egress.ProtocolVersion == service.NodeEgressProtocolVersion {
-						observation := service.NodeEgressProbeState(instance, info.Egress, now)
-						runtime.Eligible, runtime.Reason = observation.Eligible, observation.Reason
-						runtime.LatencyMs, runtime.CheckedAt = observation.LatencyMs, observation.CheckedAt
+						runtime.applyProbe(service.NodeEgressProbeState(instance, info.Egress, now))
 					} else {
-						runtime.Reason = "unhealthy"
+						runtime.Reason = "not_configured"
 					}
 				} else {
-					runtime.Reason = "unhealthy"
+					runtime.Reason = "not_configured"
 				}
 			}
 		}
+		// The local background round records its Redis self check under an empty
+		// relay address. That observation is the display state for a local node
+		// without a relay URL; missing_relay_url only blocks forwarding to it.
+		if runtime.IsLocal && runtime.RelayURL == "" {
+			runtime.applyProbe(service.NodeEgressProbeState(instance, &service.SystemInstanceEgressInfo{}, now))
+		}
 		if !runtime.Online {
 			runtime.Eligible, runtime.Reason = false, "stale"
-		} else if runtime.RelayURL == "" {
-			if instance.NodeName == localNodeName && service.IsLocalNodeSelfEligible(instances, localNodeName, now) {
-				runtime.Eligible, runtime.Reason = true, ""
-			} else {
-				runtime.Eligible, runtime.Reason = false, "missing_relay_url"
-			}
+			runtime.State, runtime.FailureReason, runtime.FailureDetail = service.NodeEgressProbeStateUnknown, "", ""
+		} else if runtime.RelayURL == "" && !runtime.IsLocal {
+			runtime.Eligible, runtime.Reason = false, "missing_relay_url"
+			runtime.State, runtime.FailureReason, runtime.FailureDetail = service.NodeEgressProbeStateUnknown, "", ""
 		}
+		// unavailable_reason stays in the stable #243 set; the detailed probe
+		// category lives in failure_reason / failure_detail. Do not overwrite the
+		// observed failed/syncing/online state here.
+		runtime.Reason = egressStableUnavailableReason(runtime.Reason, runtime.Eligible)
 		result[instance.NodeName] = runtime
 	}
 	return result
+}
+
+// egressStableUnavailableReason maps a detailed probe reason onto the five
+// stable codes the console maps to localized labels.
+func egressStableUnavailableReason(reason string, eligible bool) string {
+	if eligible {
+		return ""
+	}
+	switch reason {
+	case "stale", "disabled", "missing_relay_url", "unhealthy", "unknown":
+		return reason
+	default:
+		return "unhealthy"
+	}
 }
 
 func egressEndpointViewFor(endpoint model.EgressEndpoint, runtimeByNode map[string]egressRuntime, bound int64, groupIDs []int) egressEndpointView {
@@ -160,7 +209,10 @@ func egressEndpointViewFor(endpoint model.EgressEndpoint, runtimeByNode map[stri
 	if !endpoint.Enabled {
 		runtime.Eligible = false
 		runtime.Reason = "disabled"
+		runtime.State = service.NodeEgressProbeStateUnknown
+		runtime.FailureReason, runtime.FailureDetail = "", ""
 	}
+	runtime.Reason = egressStableUnavailableReason(runtime.Reason, runtime.Eligible)
 	groupIDStrings := make([]string, 0, len(groupIDs))
 	for _, groupID := range groupIDs {
 		groupIDStrings = append(groupIDStrings, strconv.Itoa(groupID))
@@ -169,7 +221,10 @@ func egressEndpointViewFor(endpoint model.EgressEndpoint, runtimeByNode map[stri
 		ID: strconv.Itoa(endpoint.Id), Kind: endpoint.Kind, SourceKey: endpoint.SourceKey, Name: endpoint.SourceKey,
 		GroupIDs: groupIDStrings, Enabled: endpoint.Enabled, Online: runtime.Online, Eligible: endpoint.Enabled && runtime.Eligible,
 		UnavailableReason: runtime.Reason, RelayURL: runtime.RelayURL, ExitIP: runtime.ExitIP, Region: runtime.Region,
-		LatencyMs: runtime.LatencyMs, CheckedAt: runtime.CheckedAt, BoundChannelCount: bound,
+		LatencyMs: runtime.LatencyMs, CheckedAt: runtime.CheckedAt, LastCheckedAt: runtime.LastCheckedAt, LastSuccessAt: runtime.LastSuccessAt,
+		ProbeState: runtime.State, FailureReason: runtime.FailureReason, FailureDetail: runtime.FailureDetail,
+		ObservedBy: runtime.ObservedBy, IsLocal: runtime.IsLocal, InstanceOnline: runtime.InstanceOnline,
+		BoundChannelCount: bound,
 	}
 }
 
@@ -192,7 +247,10 @@ func GetEgressEndpoints(c *gin.Context) {
 		groupID = parsed
 	}
 	keyword := strings.TrimSpace(c.Query("keyword"))
-	endpoints, total, err := model.ListEgressEndpoints(c.Request.Context(), kind, groupID, keyword, (page-1)*size, size)
+	// Sort the whole directory by the system-instances order before slicing the
+	// page. Sorting after pagination makes cross-page order follow endpoint IDs
+	// and can interleave non-instance exits into a later page.
+	endpoints, total, err := model.ListEgressEndpoints(c.Request.Context(), kind, groupID, keyword, 0, 0)
 	if err != nil {
 		proxyWriteError(c, err)
 		return
@@ -208,6 +266,32 @@ func GetEgressEndpoints(c *gin.Context) {
 		return
 	}
 	runtimeByNode := egressRuntimeByNode(instances, common.GetTimestamp())
+	instanceOrder := make(map[string]int, len(instances))
+	for index, instance := range instances {
+		if instance != nil {
+			instanceOrder[instance.NodeName] = index
+		}
+	}
+	slices.SortStableFunc(endpoints, func(left, right model.EgressEndpoint) int {
+		leftOrder, leftInstance := instanceOrder[left.SourceKey]
+		rightOrder, rightInstance := instanceOrder[right.SourceKey]
+		if leftInstance == rightInstance {
+			return left.Id - right.Id
+		}
+		if !leftInstance {
+			return 1
+		}
+		if !rightInstance {
+			return -1
+		}
+		return leftOrder - rightOrder
+	})
+	offset := (page - 1) * size
+	if offset >= len(endpoints) {
+		common.ApiSuccess(c, egressPage{Items: []egressEndpointView{}, Total: total, Page: page, PageSize: size})
+		return
+	}
+	endpoints = endpoints[offset:min(offset+size, len(endpoints))]
 	items := make([]egressEndpointView, 0, len(endpoints))
 	for i := range endpoints {
 		groupIDs, err := model.EgressEndpointGroupIDs(c.Request.Context(), endpoints[i].Id)
@@ -375,7 +459,11 @@ func TestEgressEndpoint(c *gin.Context) {
 		proxyWriteError(c, err)
 		return
 	}
-	observation := service.NodeEgressProbeObservation{Reason: "unknown"}
+	observation := service.NodeEgressProbeObservation{Reason: "unknown", State: service.NodeEgressProbeStateUnknown}
+	localNode := false
+	instanceOnline := false
+	now := common.GetTimestamp()
+	localName := common.GetNodeIdentity().Name
 	if !endpoint.Enabled {
 		observation.Reason = "disabled"
 	} else if endpoint.Kind == model.EgressEndpointKindClusterNode {
@@ -383,15 +471,17 @@ func TestEgressEndpoint(c *gin.Context) {
 			if instance.NodeName != endpoint.SourceKey {
 				continue
 			}
+			localNode = instance.NodeName == localName
+			instanceOnline = instance.LastSeenAt > 0 && instance.LastSeenAt <= now+service.NodeEgressClockSkewSeconds && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
 			var info service.SystemInstanceInfo
 			_ = common.UnmarshalJsonStr(instance.Info, &info)
-			if service.NodeRelayDomain(instance.NodeName) == "" && (info.Egress == nil || info.Egress.RelayURL == "") {
-				if localObs, ok := service.LocalEgressSelfProbe(instances, instance); ok {
-					observation = localObs
-					break
-				}
+			egress := info.Egress
+			if localNode && service.NodeRelayDomain(instance.NodeName) == "" && (egress == nil || egress.RelayURL == "") {
+				// One local probe path for both the manual test and the background
+				// round; missing_relay_url only blocks forwarding, never state.
+				egress = &service.SystemInstanceEgressInfo{}
 			}
-			observation = service.ProbeNodeEgress(c.Request.Context(), instance, info.Egress)
+			observation = service.ProbeNodeEgress(c.Request.Context(), instance, egress)
 			break
 		}
 	}
@@ -400,7 +490,10 @@ func TestEgressEndpoint(c *gin.Context) {
 		return
 	}
 	markAuditLogged(c)
-	common.ApiSuccess(c, gin.H{"eligible": observation.Eligible, "latency_ms": observation.LatencyMs, "checked_at": observation.CheckedAt, "unavailable_reason": observation.Reason})
+	common.ApiSuccess(c, gin.H{"eligible": observation.Eligible, "latency_ms": observation.LatencyMs, "checked_at": observation.CheckedAt, "unavailable_reason": egressStableUnavailableReason(observation.Reason, observation.Eligible),
+		"last_checked_at": observation.CheckedAt, "last_success_at": observation.LastSuccessAt, "probe_state": observation.State,
+		"failure_reason": observation.FailureReason, "failure_detail": observation.FailureDetail, "observed_by": observation.ObservedBy,
+		"is_local": localNode, "instance_online": instanceOnline})
 }
 
 func writeEgressGroupResponse(c *gin.Context, group model.EgressGroup) bool {

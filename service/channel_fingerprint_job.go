@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +26,14 @@ func loadFingerprintDetector(ctx context.Context) (*lmfp.Detector, error) {
 		Dir:            common.GetEnvOrDefaultString("FINGERPRINT_DATA_DIR", ""),
 		BankSHA256:     common.GetEnvOrDefaultString("FINGERPRINT_BANK_SHA256", ""),
 		DetectorSHA256: common.GetEnvOrDefaultString("FINGERPRINT_DETECTOR_SHA256", ""),
+	}
+	// An operator-pinned directory keeps absolute priority over a stored bank.
+	if strings.TrimSpace(options.Dir) == "" {
+		if detector, status := loadFingerprintBankDetector(ctx); detector != nil {
+			return detector, nil
+		} else if status.LastError != "" {
+			common.SysError(common.LogText("the stored fingerprint bank could not be loaded, using the built-in bank: %s", status.LastError))
+		}
 	}
 	cache := &fingerprintDetectorCache
 	cache.mu.Lock()
@@ -271,6 +280,11 @@ type fingerprintTerminal struct {
 	// The stored run is closed as configuration_changed so the pair is released
 	// for an immediate retry instead of keeping a running row until its lease.
 	GateClosed bool
+	// BankVersion, BankSHA256 and DetectorSHA256 name the reference bank this run
+	// was scored against, so a stored result keeps its own library identity.
+	BankVersion    string
+	BankSHA256     string
+	DetectorSHA256 string
 }
 
 func (job *FingerprintJob) setTerminal(state, message string, analysis *lmfp.Analysis) {
@@ -306,10 +320,11 @@ func (job *FingerprintJob) setTerminal(state, message string, analysis *lmfp.Ana
 // keep that value after the lock is released without aliasing live state.
 func (job *FingerprintJob) frozenTerminalLocked() fingerprintTerminal {
 	return fingerprintTerminal{
-		State:      job.State,
-		Error:      job.Error,
-		Analysis:   cloneFingerprintAnalysis(job.Analysis),
-		GateClosed: job.gateClosed,
+		State:       job.State,
+		Error:       job.Error,
+		Analysis:    cloneFingerprintAnalysis(job.Analysis),
+		GateClosed:  job.gateClosed,
+		BankVersion: job.DetectorVer, BankSHA256: job.BankSHA256, DetectorSHA256: job.DetectorSHA256,
 	}
 }
 
