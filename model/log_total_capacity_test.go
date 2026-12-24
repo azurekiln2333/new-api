@@ -208,6 +208,26 @@ func TestLogTotalCapacitySweepDatabaseMatrix(t *testing.T) {
 				assert.EqualValues(t, 10, countTotalCapacityLogs(t, db), "a larger limit deletes nothing")
 			})
 
+			t.Run("keeps audit evidence intact", func(t *testing.T) {
+				require.NoError(t, db.Where("user_id = ?", totalCapacityTestUser).Delete(&Log{}).Error)
+				require.NoError(t, MigrateAuditLogs())
+				evidence := AuditLog{EventId: "audit-evidence-capacity-" + dialect, ActorRole: common.RoleRootUser, Action: "test.action",
+					Success: true, RequestId: "req-evidence", Content: `{"evidence":"kept"}`}
+				require.NoError(t, db.Create(&evidence).Error)
+				seedTotalCapacityLogs(t, db, 20, 1000, 3000)
+				used, err := MeasureLogStorageBytes(t.Context())
+				require.NoError(t, err)
+				require.True(t, used.Measured)
+				setLogTotalCapacityBytes(t, used.Bytes/2)
+				require.NoError(t, MaintainLogTotalCapacity(t.Context(), common.GetTimestamp(), 100))
+				var kept AuditLog
+				require.NoError(t, db.Where("event_id = ?", evidence.EventId).Take(&kept).Error)
+				assert.Equal(t, evidence.EventId, kept.EventId)
+				assert.Equal(t, evidence.Content, kept.Content)
+				assert.Less(t, countTotalCapacityLogs(t, db), int64(20), "logs are reclaimed while evidence survives")
+				require.NoError(t, db.Where("event_id = ?", evidence.EventId).Delete(&AuditLog{}).Error)
+			})
+
 			t.Run("unmeasurable store deletes nothing", func(t *testing.T) {
 				require.NoError(t, db.Where("user_id = ?", totalCapacityTestUser).Delete(&Log{}).Error)
 				seedTotalCapacityLogs(t, db, 5, 3000, 1000)
@@ -265,7 +285,7 @@ func TestLogTotalCapacitySkipsProtectedRowsAndContinues(t *testing.T) {
 	assert.EqualValues(t, 1, kept, "an unprovable billing row is never deleted")
 	status := GetLogTotalCapacityStatus()
 	assert.Greater(t, status.BlockedRows, int64(0), "unprovable rows are counted instead of silently ignored")
-	assert.Equal(t, LogTotalCapacityReasonBlocked, status.Reason)
+	assert.Equal(t, LogTotalCapacityReasonSwept, status.Reason, "a pass that deleted rows reports swept even with some rows blocked")
 	assert.Less(t, countTotalCapacityLogs(t, db), int64(20), "rows after the protected row are still deleted")
 }
 

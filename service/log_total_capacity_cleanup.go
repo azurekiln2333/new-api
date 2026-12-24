@@ -13,6 +13,11 @@ const (
 	logTotalCapacitySweepTimeout  = 5 * time.Minute
 	logTotalCapacitySweepBatch    = 1000
 	logTotalCapacitySweepDebounce = 5 * time.Second
+	// logTotalCapacityLockType reuses the system task per-type lock so only one
+	// node runs the sweep; the lease is longer than the sweep timeout and is
+	// released when the sweep finishes.
+	logTotalCapacityLockType  = "log_total_capacity_cleanup"
+	logTotalCapacityLockLease = 10 * time.Minute
 )
 
 // StartLogTotalCapacityCleanup sweeps the combined log tables toward the
@@ -49,6 +54,20 @@ func sweepLogTotalCapacity() {
 	if !common.IsMasterNode {
 		return
 	}
+	lockedBy := common.NodeName
+	acquired, err := model.AcquireSystemTaskTypeLock(logTotalCapacityLockType, lockedBy, common.GetTimestamp()+int64(logTotalCapacityLockLease.Seconds()))
+	if err != nil {
+		common.SysError(common.LogText("failed to acquire total log capacity lock: %s", err.Error()))
+		return
+	}
+	if !acquired {
+		return
+	}
+	defer func() {
+		if err := model.ReleaseSystemTaskTypeLock(logTotalCapacityLockType, lockedBy); err != nil {
+			common.SysError(common.LogText("failed to release total log capacity lock: %s", err.Error()))
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), logTotalCapacitySweepTimeout)
 	defer cancel()
 	if err := model.MaintainLogTotalCapacity(ctx, common.GetTimestamp(), logTotalCapacitySweepBatch); err != nil {

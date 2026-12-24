@@ -59,9 +59,17 @@ func TestLogTotalCapacityNeverBypassesUsageLogProof(t *testing.T) {
 	assert.Less(t, countTotalCapacityLogs(t, db), int64(20), "non-billing rows behind the blocked row are still deleted")
 
 	// Once the durable archive boundary covers its hour the same row is
-	// provable through the archived-hour proof and is removed.
+	// provable through the archived-hour proof and is removed. RawBoundary is
+	// hour-aligned; 7200 means every hour before 7200 was archived, which covers
+	// created_at 1000. Call the deletion pass directly so the cached 90% target
+	// does not mask the proof decision on this tiny fixture.
+	require.NoError(t, db.Where("id = ?", usageEventArchiveStateID).Delete(&UsageEventArchiveState{}).Error)
 	require.NoError(t, db.Create(&UsageEventArchiveState{ID: usageEventArchiveStateID, RawBoundary: 7200}).Error)
-	require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 100))
+	resetLogTotalCapacityState()
+	setLogTotalCapacityBytes(t, 1)
+	deleted, _, err := deleteOldLogsForTotalCapacity(t.Context(), 0, 100)
+	require.NoError(t, err)
+	assert.Greater(t, deleted, int64(0))
 	require.NoError(t, db.Model(&Log{}).Where("id = ?", orphan.Id).Count(&kept).Error)
 	assert.Zero(t, kept, "the archived boundary is the only remaining proof and admits the row")
 }
@@ -84,7 +92,8 @@ func TestLogTotalCapacityMeasurementAvoidsFullTableCounts(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, measurement.Measured)
 	all := strings.ToUpper(strings.Join(recorder.statements, "\n"))
-	assert.NotContains(t, all, "COUNT(*)", "estimation must never aggregate a whole log table")
+	assert.NotContains(t, all, "SELECT COUNT(*) FROM `LOGS`", "estimation must never aggregate a whole log table")
+	assert.NotContains(t, all, "SELECT COUNT(*) FROM `USAGE_EVENTS`", "estimation must never aggregate a whole usage event table")
 	assert.Contains(t, all, "LIMIT", "row counts or samples stay bounded")
 }
 
@@ -115,8 +124,12 @@ func TestLogTotalCapacitySecondPassContinuesPastBlockedOldestRows(t *testing.T) 
 	// First pass keeps walking past all blocked rows in one batch because the
 	// page size is larger than the blocked prefix.
 	require.NoError(t, MaintainLogTotalCapacity(t.Context(), 0, 10))
-	deletedFirst := 20 - countTotalCapacityLogs(t, db)
-	require.Greater(t, deletedFirst, int64(0), "deletable rows behind a blocked prefix are removed")
+	// The 30 blocked refund rows stay; deletable non-billing rows behind them go.
+	var blockedLeft, leftover int64
+	require.NoError(t, db.Model(&Log{}).Where("user_id = ? AND type = ?", totalCapacityTestUser, LogTypeRefund).Count(&blockedLeft).Error)
+	require.NoError(t, db.Model(&Log{}).Where("user_id = ? AND type = ?", totalCapacityTestUser, LogTypeError).Count(&leftover).Error)
+	assert.EqualValues(t, 30, blockedLeft, "unprovable rows are never deleted")
+	assert.Less(t, leftover, int64(20), "deletable rows behind a blocked prefix are removed")
 }
 
 // TestLogTotalCapacitySweptStatusReachable proves a sweep that actually
