@@ -11,6 +11,7 @@ import {
   siteAccountDefaults,
   siteAccountMissingCredential,
   siteAccountPayload,
+  siteAccountSavedSecrets,
   siteAccountSchema,
   type SiteAccountForm,
   type SiteAccountPlatform,
@@ -46,8 +47,11 @@ export function useSiteAccountForm(props: {
   const scope = useAccountRequestScope()
   const [step, setStep] = useState(props.account ? 2 : 0)
   const [seed] = useState(() => props)
+  const editing = Boolean(seed.account)
+  const savedSecrets = siteAccountSavedSecrets(seed.account)
+  const schema = siteAccountSchema(t, { editing, saved: savedSecrets })
   const form = useForm<SiteAccountForm>({
-    resolver: zodResolver(siteAccountSchema(t)),
+    resolver: zodResolver(schema),
     defaultValues: siteAccountDefaults(
       seed.platform,
       seed.account,
@@ -59,12 +63,15 @@ export function useSiteAccountForm(props: {
 
   const mutation = useMutation({
     mutationFn: async () => {
-      const values = siteAccountSchema(t).parse(form.getValues())
+      const values = schema.parse(form.getValues())
       const owner = scope.begin()
       try {
         if (!owner.isCurrent()) return null
         const saved = await saveAccount(
-          siteAccountPayload(values),
+          siteAccountPayload(values, {
+            editing,
+            account: seed.account,
+          }),
           seed.account?.id,
           owner.signal
         )
@@ -111,7 +118,8 @@ export function useSiteAccountForm(props: {
     const missing = siteAccountMissingCredential(
       values.platform,
       values.type,
-      values
+      values,
+      editing ? { editing: true, saved: savedSecrets } : undefined
     )
     if (missing) {
       form.setError(missing as keyof SiteAccountForm, {
@@ -140,7 +148,8 @@ export function useSiteAccountForm(props: {
         const missing = siteAccountMissingCredential(
           form.getValues('platform'),
           form.getValues('type'),
-          form.getValues()
+          form.getValues(),
+          editing ? { editing: true, saved: savedSecrets } : undefined
         )
         if (missing) {
           form.setError(missing as keyof SiteAccountForm, {

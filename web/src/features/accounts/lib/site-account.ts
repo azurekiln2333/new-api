@@ -75,12 +75,29 @@ export function siteAccountFields(
 export function siteAccountMissingCredential(
   platform: SiteAccountPlatform,
   type: string,
-  credentials: Record<string, string | undefined>
+  credentials: Record<string, string | undefined>,
+  options?: { editing?: boolean; saved?: Record<string, string | undefined> }
 ): string | undefined {
   if (!credentials.site_url?.trim()) return 'site_url'
+  // Editing keeps a saved secret when the field is left empty.
+  const saved = options?.editing ? (options.saved ?? {}) : {}
+  const hasSaved = (key: string) => Boolean(saved[key])
   if (type === 'token') {
-    if (!credentials.access_token?.trim()) return 'access_token'
-    if (platform === 'newapi' && !credentials.user_id?.trim()) return 'user_id'
+    if (!credentials.access_token?.trim()) {
+      // Sub2API can refresh with the refresh token alone.
+      if (platform === 'sub2api' && credentials.refresh_token?.trim()) {
+        return undefined
+      }
+      if (hasSaved('access_token')) return undefined
+      return 'access_token'
+    }
+    if (
+      platform === 'newapi' &&
+      !credentials.user_id?.trim() &&
+      !hasSaved('user_id')
+    ) {
+      return 'user_id'
+    }
     return undefined
   }
   const hasPassword = Boolean(credentials.password?.trim())
@@ -88,10 +105,17 @@ export function siteAccountMissingCredential(
     if (platform === 'newapi') return undefined
     // Sub2API signs in with username or email; either one plus the password.
     const identity = credentials.username?.trim() || credentials.email?.trim()
-    return identity ? undefined : 'username'
+    if (identity) return undefined
+    if (hasSaved('username') || hasSaved('email')) return undefined
+    return 'username'
   }
+  if (hasSaved('password')) return undefined
   if (platform === 'newapi' && credentials.access_token?.trim()) {
-    if (!credentials.user_id?.trim()) return 'user_id'
+    if (!credentials.user_id?.trim() && !hasSaved('user_id')) return 'user_id'
+    return undefined
+  }
+  if (platform === 'newapi' && hasSaved('access_token')) {
+    if (!credentials.user_id?.trim() && !hasSaved('user_id')) return 'user_id'
     return undefined
   }
   return 'password'
@@ -123,7 +147,42 @@ export function siteAccountTypeOf(account?: {
   return 'password'
 }
 
-export function siteAccountSchema(t: TFunction) {
+/**
+ * Non-secret identity fields the server needs but cannot echo back. An edit
+ * form cannot fill them, so the payload re-sends the saved values; this list
+ * names the ones the API did not return and the UI must not silently send
+ * empty strings for.
+ */
+export function reportMissingEditableFields(account?: {
+  platform?: string
+  credentials_masked?: Record<string, unknown>
+}): string[] {
+  if (!account) return []
+  const masked = account.credentials_masked ?? {}
+  const missing: string[] = []
+  for (const key of ['username', 'email', 'user_id'] as const) {
+    if (!maskedText(masked, key)) missing.push(key)
+  }
+  return missing
+}
+
+/** The non-secret identity fields the server echoes for the edit form. */
+export function siteAccountIdentityDefaults(account?: {
+  credentials_masked?: Record<string, unknown>
+}): Pick<SiteAccountForm, 'username' | 'email' | 'user_id'> {
+  const masked = account?.credentials_masked
+  return {
+    username: maskedText(masked, 'username'),
+    email: maskedText(masked, 'email'),
+    user_id: maskedText(masked, 'user_id'),
+  }
+}
+
+export function siteAccountSchema(
+  t: TFunction,
+  options?: { editing?: boolean; saved?: Record<string, string | undefined> }
+) {
+  const editing = Boolean(options?.editing)
   return z
     .object({
       name: z.string().trim().min(1, t('Account name is required')).max(100),
@@ -141,14 +200,20 @@ export function siteAccountSchema(t: TFunction) {
       totp: z.string(),
     })
     .superRefine((value, ctx) => {
-      const missing = siteAccountMissingCredential(value.platform, value.type, {
-        site_url: value.site_url,
-        username: value.username,
-        email: value.email,
-        user_id: value.user_id,
-        password: value.password,
-        access_token: value.access_token,
-      })
+      const missing = siteAccountMissingCredential(
+        value.platform,
+        value.type,
+        {
+          site_url: value.site_url,
+          username: value.username,
+          email: value.email,
+          user_id: value.user_id,
+          password: value.password,
+          access_token: value.access_token,
+          refresh_token: value.refresh_token,
+        },
+        editing ? { editing: true, saved: options?.saved } : undefined
+      )
       if (missing) {
         ctx.addIssue({
           code: 'custom',
@@ -189,9 +254,7 @@ export function siteAccountDefaults(
     type: siteAccountTypeOf(account) as SiteAccountForm['type'],
     status: (account?.status as SiteAccountForm['status']) ?? 'active',
     site_url: savedSite.trim() || siteUrl,
-    username: '',
-    email: '',
-    user_id: '',
+    ...siteAccountIdentityDefaults(account),
     password: '',
     access_token: '',
     refresh_token: '',
@@ -199,7 +262,35 @@ export function siteAccountDefaults(
   }
 }
 
-export function siteAccountPayload(values: SiteAccountForm) {
+/**
+ * Editable saved secrets that the server flags as `set`. An edit form cannot
+ * re-enter them, so leaving the input empty keeps the stored value.
+ */
+export function siteAccountSavedSecrets(account?: {
+  type?: string
+  credentials_masked?: Record<string, unknown>
+}): Record<string, string | undefined> {
+  const masked = account?.credentials_masked ?? {}
+  const saved: Record<string, string | undefined> = {}
+  for (const key of [
+    'password',
+    'access_token',
+    'refresh_token',
+    'username',
+    'email',
+    'user_id',
+  ]) {
+    if (masked[key] === 'set' || typeof masked[key] === 'string') {
+      saved[key] = 'set'
+    }
+  }
+  return saved
+}
+
+export function siteAccountPayload(
+  values: SiteAccountForm,
+  options?: { editing?: boolean; account?: { type?: string } }
+) {
   const credentials: Record<string, string> = {}
   for (const key of siteAccountFields(values.platform, values.type)) {
     const value = values[key as keyof SiteAccountForm]
@@ -209,8 +300,18 @@ export function siteAccountPayload(values: SiteAccountForm) {
   // never stores a login password in token mode; the account type names the
   // auth mode it accepts (upstream for password, apikey for token).
   const hasPassword = values.type === 'password' && Boolean(values.password)
-  const type = hasPassword ? 'upstream' : 'apikey'
-  credentials.auth_mode = hasPassword ? 'password' : 'token'
+  let type = hasPassword ? 'upstream' : 'apikey'
+  if (
+    options?.editing &&
+    !values.password &&
+    !values.access_token &&
+    !values.refresh_token
+  ) {
+    // No new secret was entered: keep the saved account type and auth mode.
+    if (options.account?.type === 'upstream') type = 'upstream'
+    else if (options.account?.type === 'apikey') type = 'apikey'
+  }
+  credentials.auth_mode = type === 'upstream' ? 'password' : 'token'
   return {
     name: values.name,
     notes: values.notes,

@@ -51,6 +51,10 @@ export interface CredentialImportResult {
   created: number
   updated?: number
   failed: number
+  /** Channels bound automatically to a unique matching site account. */
+  bound?: number
+  /** Channels with several matching accounts that need manual selection. */
+  ambiguous?: number
   items: CredentialImportItem[]
   errors?: { index: number; account?: string; kind: string; message: string }[]
 }

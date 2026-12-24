@@ -10339,5 +10339,9 @@
   "Account {{index}}: {{message}}": "Account {{index}}: {{message}}",
   "Account {{index}} ({{account}}): {{message}}": "Account {{index}} ({{account}}): {{message}}",
   "Invalid gateway-checkin export file": "Invalid gateway-checkin export file",
-  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
+  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
+  "Auto-bound {{bound}} channels": "Auto-bound {{bound}} channels",
+  "{{ambiguous}} channels need manual selection": "{{ambiguous}} channels need manual selection",
+  "Leave a secret empty to keep its saved value.": "Leave a secret empty to keep its saved value.",
+  "Not returned by the server: {{fields}}": "Not returned by the server: {{fields}}"
 }

@@ -10339,5 +10339,9 @@
   "Account {{index}}: {{message}}": "第 {{index}} 个账号：{{message}}",
   "Account {{index}} ({{account}}): {{message}}": "第 {{index}} 个账号（{{account}}）：{{message}}",
   "Invalid gateway-checkin export file": "签到工具导出文件无效",
-  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化"
+  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化",
+  "Auto-bound {{bound}} channels": "自动绑定 {{bound}} 个渠道",
+  "{{ambiguous}} channels need manual selection": "{{ambiguous}} 个渠道需要手选",
+  "Leave a secret empty to keep its saved value.": "密钥留空则沿用已保存的值。",
+  "Not returned by the server: {{fields}}": "服务端未返回：{{fields}}"
 }

@@ -10339,5 +10339,9 @@
   "Account {{index}}: {{message}}": "アカウント {{index}}：{{message}}",
   "Account {{index}} ({{account}}): {{message}}": "アカウント {{index}}（{{account}}）：{{message}}",
   "Invalid gateway-checkin export file": "チェックインツールのエクスポートファイルが無効です",
-  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
+  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません",
+  "Auto-bound {{bound}} channels": "{{bound}} 件のチャネルを自動連携しました",
+  "{{ambiguous}} channels need manual selection": "{{ambiguous}} 件のチャネルは手動選択が必要です",
+  "Leave a secret empty to keep its saved value.": "シークレットを空欄にすると保存済みの値を保持します。",
+  "Not returned by the server: {{fields}}": "サーバーから返されませんでした：{{fields}}"
 }

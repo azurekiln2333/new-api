@@ -116,6 +116,19 @@ export function AccountsImportCredentialResult(props: {
           })}
         </p>
       ) : null}
+      {typeof props.result.bound === 'number' && props.result.bound > 0 ? (
+        <p className='text-muted-foreground text-sm'>
+          {t('Auto-bound {{bound}} channels', { bound: props.result.bound })}
+        </p>
+      ) : null}
+      {typeof props.result.ambiguous === 'number' &&
+      props.result.ambiguous > 0 ? (
+        <p className='text-muted-foreground text-sm'>
+          {t('{{ambiguous}} channels need manual selection', {
+            ambiguous: props.result.ambiguous,
+          })}
+        </p>
+      ) : null}
       {props.result.items.some((item) => !item.success) ? (
         <ul className='text-destructive list-inside list-disc text-sm'>
           {props.result.items

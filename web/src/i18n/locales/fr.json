@@ -10339,5 +10339,9 @@
   "Account {{index}}: {{message}}": "Compte {{index}} : {{message}}",
   "Account {{index}} ({{account}}): {{message}}": "Compte {{index}} ({{account}}) : {{message}}",
   "Invalid gateway-checkin export file": "Fichier d'export de l'outil de check-in invalide",
-  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit"
+  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit",
+  "Auto-bound {{bound}} channels": "{{bound}} canaux liés automatiquement",
+  "{{ambiguous}} channels need manual selection": "{{ambiguous}} canaux nécessitent une sélection manuelle",
+  "Leave a secret empty to keep its saved value.": "Laissez un secret vide pour conserver sa valeur enregistrée.",
+  "Not returned by the server: {{fields}}": "Non renvoyé par le serveur : {{fields}}"
 }

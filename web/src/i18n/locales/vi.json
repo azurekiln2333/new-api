@@ -10339,5 +10339,9 @@
   "Account {{index}}: {{message}}": "Tài khoản {{index}}: {{message}}",
   "Account {{index}} ({{account}}): {{message}}": "Tài khoản {{index}} ({{account}}): {{message}}",
   "Invalid gateway-checkin export file": "Tệp xuất của công cụ check-in không hợp lệ",
-  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán"
+  "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán",
+  "Auto-bound {{bound}} channels": "Đã tự động liên kết {{bound}} kênh",
+  "{{ambiguous}} channels need manual selection": "{{ambiguous}} kênh cần chọn thủ công",
+  "Leave a secret empty to keep its saved value.": "Để trống secret để giữ giá trị đã lưu.",
+  "Not returned by the server: {{fields}}": "Máy chủ không trả về: {{fields}}"
 }
