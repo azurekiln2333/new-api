@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -43,11 +42,6 @@ type FingerprintBankTaskPayload struct {
 	ActorID        int    `json:"actor_id,omitempty"`
 }
 
-// newFingerprintBankFetcherForUpdate builds the fetcher the background update
-// task uses. Production uses the fixed official sources; tests replace it to
-// point at a local published server.
-var newFingerprintBankFetcherForUpdate = newFingerprintBankFetcher
-
 // fingerprintBankUpdateHandler runs the queued update on the system task
 // runner. The download, checksum and activation are the same code path the
 // synchronous update used; only the caller changed.
@@ -56,6 +50,11 @@ type fingerprintBankUpdateHandler struct{}
 func (fingerprintBankUpdateHandler) Type() string {
 	return model.SystemTaskTypeFingerprintBankUpdate
 }
+
+// newFingerprintBankFetcherForUpdate builds the fetcher the background update
+// task uses. Production uses the fixed official sources; tests in other
+// packages replace it to point at a local published server.
+var newFingerprintBankFetcherForUpdate = newFingerprintBankFetcher
 
 func (fingerprintBankUpdateHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	payload := FingerprintBankTaskPayload{}
@@ -217,10 +216,10 @@ func RecordFingerprintBankTaskAudit(action string, actorID int, params map[strin
 	}
 }
 
-// StubFingerprintBankUpdateFetcherForTest points the background update at the
-// given sources for the rest of the test.
-func StubFingerprintBankUpdateFetcherForTest(t *testing.T, sources []string) {
-	t.Helper()
+// StubFingerprintBankUpdateFetcher points the background update at the given
+// sources and returns a restore function. Callers register it with the
+// testing.T cleanup of their own test package.
+func StubFingerprintBankUpdateFetcher(sources []string) func() {
 	previous := newFingerprintBankFetcherForUpdate
 	newFingerprintBankFetcherForUpdate = func() *fingerprintBankFetcher {
 		return &fingerprintBankFetcher{
@@ -228,5 +227,5 @@ func StubFingerprintBankUpdateFetcherForTest(t *testing.T, sources []string) {
 			sources: sources,
 		}
 	}
-	t.Cleanup(func() { newFingerprintBankFetcherForUpdate = previous })
+	return func() { newFingerprintBankFetcherForUpdate = previous }
 }

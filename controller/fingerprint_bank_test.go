@@ -68,7 +68,8 @@ func TestFingerprintBankUpdateReturnsBeforeTheDownloadFinishes(t *testing.T) {
 	// answers any download. Only the bundle check the request performs itself
 	// is served, from an in-test file-style handler.
 	server := startFingerprintBankBundleServer(t)
-	service.StubFingerprintBankUpdateFetcherForTest(t, []string{server + "/data/"})
+	restore := service.StubFingerprintBankUpdateFetcher([]string{server + "/data/"})
+	t.Cleanup(restore)
 	router := fingerprintBankTestRouter(7, "operator")
 
 	recorder := httptest.NewRecorder()
@@ -109,7 +110,8 @@ func TestFingerprintBankUpdateReturnsBeforeTheDownloadFinishes(t *testing.T) {
 func TestFingerprintBankUpdateSurvivesRequestCancel(t *testing.T) {
 	setupFingerprintBankController(t)
 	server := startFingerprintBankBundleServer(t)
-	service.StubFingerprintBankUpdateFetcherForTest(t, []string{server + "/data/"})
+	restore := service.StubFingerprintBankUpdateFetcher([]string{server + "/data/"})
+	t.Cleanup(restore)
 	router := fingerprintBankTestRouter(7, "operator")
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -132,7 +134,8 @@ func TestFingerprintBankUpdateSurvivesRequestCancel(t *testing.T) {
 // the endpoint: a malformed body is refused before any work is queued.
 func TestFingerprintBankUpdateRejectsInvalidInput(t *testing.T) {
 	setupFingerprintBankController(t)
-	service.StubFingerprintBankUpdateFetcherForTest(t, []string{"http://127.0.0.1:1/"})
+	restore := service.StubFingerprintBankUpdateFetcher([]string{"http://127.0.0.1:1/"})
+	t.Cleanup(restore)
 	router := fingerprintBankTestRouter(7, "operator")
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/api/option/fingerprint_bank/update", bytes.NewReader([]byte(`{bad`))))
