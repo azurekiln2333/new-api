@@ -72,7 +72,18 @@ async function stubBankApi(
   let current: BankStatus = options.initial ?? builtin
   const calls = { check: 0, update: 0, reset: 0 }
   let task: BankTask | null = null
-  let taskPolls = 0
+  // The task stays running until the test calls finish(), independent of how
+  // many times the page polls it (the initial load also polls once).
+  const finish = () => {
+    if (task === null) throw new Error('no bank update task is running')
+    current = official
+    task = {
+      task_id: task.task_id,
+      status: 'succeeded',
+      active: false,
+      bank_status: current,
+    }
+  }
   await page.route('**/api/option/fingerprint_bank**', async (route) => {
     const request = route.request()
     const pathname = new URL(request.url()).pathname
@@ -141,7 +152,6 @@ async function stubBankApi(
       pathname === '/api/option/fingerprint_bank/update' &&
       method === 'GET'
     ) {
-      taskPolls += 1
       if (task === null) {
         await route.fulfill({
           status: 200,
@@ -149,25 +159,6 @@ async function stubBankApi(
           body: JSON.stringify({ success: true, data: null }),
         })
         return
-      }
-      if (!task.active) {
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ success: true, data: task }),
-        })
-        return
-      }
-      // The first poll after the queue still sees it running; the next finds
-      // it finished and the bank switched.
-      if (taskPolls >= 2 && calls.update > 0) {
-        current = official
-        task = {
-          task_id: 'task-1',
-          status: 'succeeded',
-          active: false,
-          bank_status: current,
-        }
       }
       await route.fulfill({
         status: 200,
@@ -195,7 +186,7 @@ async function stubBankApi(
       body: JSON.stringify({ success: false, message: 'not found' }),
     })
   })
-  return calls
+  return { calls, finish }
 }
 
 // The confirm dialog repeats the page trigger's label, so every page-level
@@ -212,7 +203,10 @@ async function layoutBox(locator: Locator, label: string) {
 }
 
 /** Screenshots land in the handoff directory when one is configured. */
-function screenshotPath(testInfo: { outputPath: (name: string) => string }, name: string) {
+function screenshotPath(
+  testInfo: { outputPath: (name: string) => string },
+  name: string
+) {
   const dir = process.env.E2E_FINGERPRINT_BANK_SHOT_DIR
   return dir ? path.join(dir, name) : testInfo.outputPath(name)
 }
@@ -228,7 +222,7 @@ for (const viewport of [
       page,
     }, testInfo) => {
       await loginAsRoot(page)
-      const calls = await stubBankApi(page, { upToDate: false })
+      const { calls, finish } = await stubBankApi(page, { upToDate: false })
       await page.goto('/service-status/fingerprint')
 
       // The header row shows the bank once as a popover trigger, next to the
@@ -239,10 +233,12 @@ for (const viewport of [
       await expect(trigger).toBeEnabled()
       await expect(update).toBeVisible()
       await expect(update).toBeEnabled()
-      await expect(page.getByText(/^Reference bank · Built-in · /)).toHaveCount(0)
-      await expect(page.getByText(builtin.bank_sha256.slice(0, 12))).toHaveCount(
+      await expect(page.getByText(/^Reference bank · Built-in · /)).toHaveCount(
         0
       )
+      await expect(
+        page.getByText(builtin.bank_sha256.slice(0, 12))
+      ).toHaveCount(0)
 
       await trigger.click()
       const popover = page.getByRole('dialog')
@@ -306,18 +302,35 @@ for (const viewport of [
       expect(calls.check).toBe(1)
       // The dialog is gone at once and the button reports the running task.
       await expect(dialog).toHaveCount(0)
-      await expect(pageAction(page, 'Updating…')).toBeDisabled()
+      const updating = pageAction(page, 'Updating…')
+      await expect(updating).toBeVisible()
+      await expect(updating).toBeDisabled()
+      await page.screenshot({
+        path: screenshotPath(
+          testInfo,
+          `fingerprint-bank-updating-${viewport.width}.png`
+        ),
+        fullPage: true,
+      })
 
-      // Leaving the page and coming back still shows the running task and its
-      // finished outcome, because the state lives on the server.
+      // Leaving the page and coming back still shows the running task,
+      // because its state lives on the server.
       await page.goto('/service-status')
       await page.goto('/service-status/fingerprint')
-      await expect(pageAction(page, 'Reference bank: Official')).toBeVisible({
-        timeout: 15_000,
-      })
-      await expect(
-        page.getByText('Fingerprint reference bank updated', { exact: true })
-      ).toBeVisible()
+      await expect(pageAction(page, 'Updating…')).toBeDisabled()
+      await expect(pageAction(page, 'Reference bank: Built-in')).toBeVisible()
+
+      // The test finishes the task; the button recovers, the bank switches and
+      // the updated toast is shown exactly once.
+      finish()
+      await expect(updating).toHaveCount(0)
+      await expect(pageAction(page, 'Update fingerprint bank')).toBeEnabled()
+      await expect(pageAction(page, 'Reference bank: Official')).toBeVisible()
+      const updatedToast = page.getByText(
+        'Fingerprint reference bank updated',
+        { exact: true }
+      )
+      await expect(updatedToast).toHaveCount(1)
 
       await pageAction(page, 'Reference bank: Official').click()
       const officialPopover = page.getByRole('dialog')
@@ -336,12 +349,18 @@ for (const viewport of [
         officialPopover.getByText('80', { exact: true })
       ).toBeVisible()
       await expect(
-        officialPopover.getByRole('button', { name: 'Use built-in bank', exact: true })
+        officialPopover.getByRole('button', {
+          name: 'Use built-in bank',
+          exact: true,
+        })
       ).toBeVisible()
       await page.keyboard.press('Escape')
 
       await page.screenshot({
-        path: screenshotPath(testInfo, `fingerprint-bank-${viewport.width}.png`),
+        path: screenshotPath(
+          testInfo,
+          `fingerprint-bank-${viewport.width}.png`
+        ),
         fullPage: true,
       })
     })
@@ -350,7 +369,7 @@ for (const viewport of [
       page,
     }) => {
       await loginAsRoot(page)
-      const calls = await stubBankApi(page, {
+      const { calls } = await stubBankApi(page, {
         upToDate: true,
         initial: official,
       })
