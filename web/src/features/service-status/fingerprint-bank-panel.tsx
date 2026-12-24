@@ -98,7 +98,7 @@ export function FingerprintBankUpdate() {
   // A task the server reports as running is followed until it reaches a
   // terminal state; the interval only exists while such a task is present.
   const taskActive = taskQuery.data?.active === true
-  const activeTaskId = taskActive ? taskQuery.data?.task_id ?? '' : ''
+  const activeTaskId = taskActive ? (taskQuery.data?.task_id ?? '') : ''
   useEffect(() => {
     if (activeTaskId) observedRunningTaskId.current = activeTaskId
   }, [activeTaskId])
@@ -109,13 +109,19 @@ export function FingerprintBankUpdate() {
     }
     if (pollingTaskId.current === activeTaskId) return
     pollingTaskId.current = activeTaskId
-    const timer = window.setInterval(() => refetchTask.current?.(), UPDATE_TASK_POLL_MS)
+    const timer = window.setInterval(
+      () => refetchTask.current?.(),
+      UPDATE_TASK_POLL_MS
+    )
     return () => window.clearInterval(timer)
   }, [activeTaskId])
-  const taskFinished = taskQuery.data?.active === false && taskQuery.data.status !== 'pending' && taskQuery.data.status !== 'running'
-  const finishedTaskId = taskFinished ? taskQuery.data?.task_id ?? '' : ''
-  const finishedTaskStatus = taskFinished ? taskQuery.data?.status ?? '' : ''
-  const finishedTaskError = taskFinished ? taskQuery.data?.error ?? '' : ''
+  const taskFinished =
+    taskQuery.data?.active === false &&
+    taskQuery.data.status !== 'pending' &&
+    taskQuery.data.status !== 'running'
+  const finishedTaskId = taskFinished ? (taskQuery.data?.task_id ?? '') : ''
+  const finishedTaskStatus = taskFinished ? (taskQuery.data?.status ?? '') : ''
+  const finishedTaskError = taskFinished ? (taskQuery.data?.error ?? '') : ''
   let failureText = ''
   if (finishedTaskStatus === 'failed') {
     failureText = finishedTaskError
@@ -130,7 +136,9 @@ export function FingerprintBankUpdate() {
     announcedTaskId.current = finishedTaskId
     if (finishedTaskStatus === 'succeeded') {
       toast.success(t('Fingerprint reference bank updated'))
-      void queryClient.invalidateQueries({ queryKey: FINGERPRINT_BANK_QUERY_KEY })
+      void queryClient.invalidateQueries({
+        queryKey: FINGERPRINT_BANK_QUERY_KEY,
+      })
       return
     }
     if (failureText) toast.error(failureText)
@@ -146,7 +154,9 @@ export function FingerprintBankUpdate() {
   const checkMutation = useMutation({
     mutationFn: async () => {
       const controller = new AbortController()
-      const timeoutMessage = t('Checking for updates timed out after 15 seconds')
+      const timeoutMessage = t(
+        'Checking for updates timed out after 15 seconds'
+      )
       let timer = 0
       const timeout = new Promise<never>((_, reject) => {
         timer = window.setTimeout(() => {
@@ -187,14 +197,22 @@ export function FingerprintBankUpdate() {
       setPendingCheck(null)
       if (task.task_id) {
         if (task.active) observedRunningTaskId.current = task.task_id
-        queryClient.setQueryData(UPDATE_TASK_QUERY_KEY, (current: FingerprintBankUpdateTask | null | undefined) => {
-          // A poll that already reported the task's outcome wins over the
-          // queue response, which only says the task was created.
-          if (current && current.task_id === task.task_id && current.status !== 'pending' && current.status !== 'running') {
-            return current
+        queryClient.setQueryData(
+          UPDATE_TASK_QUERY_KEY,
+          (current: FingerprintBankUpdateTask | null | undefined) => {
+            // A poll that already reported the task's outcome wins over the
+            // queue response, which only says the task was created.
+            if (
+              current &&
+              current.task_id === task.task_id &&
+              current.status !== 'pending' &&
+              current.status !== 'running'
+            ) {
+              return current
+            }
+            return task
           }
-          return task
-        })
+        )
       }
       void queryClient.invalidateQueries({ queryKey: UPDATE_TASK_QUERY_KEY })
     },
@@ -232,14 +250,14 @@ export function FingerprintBankUpdate() {
     updateMutation.isPending ||
     (updateMutation.isSuccess && !taskTerminal && !announcedTaskId.current)
   const busy =
-    statusQuery.isPending ||
-    checkMutation.isPending ||
-    resetMutation.isPending
+    statusQuery.isPending || checkMutation.isPending || resetMutation.isPending
   const directoryPinned = status?.directory_override === true
   const sourceLabel = status
     ? fingerprintBankSourceLabel(status.source, t)
     : t('Unknown')
-  const builtAt = status ? fingerprintBankBuiltAt(status.built_at, t) : t('Unknown')
+  const builtAt = status
+    ? fingerprintBankBuiltAt(status.built_at, t)
+    : t('Unknown')
   const modelCount = status
     ? formatNumber(status.model_count, locale)
     : t('Unknown')
@@ -266,9 +284,7 @@ export function FingerprintBankUpdate() {
       <div className='flex flex-wrap items-center justify-end gap-2'>
         <Popover>
           <PopoverTrigger
-            render={
-              <Button type='button' size='sm' variant='outline' />
-            }
+            render={<Button type='button' size='sm' variant='outline' />}
           >
             <span className='max-w-48 truncate'>
               {t('Reference bank: {{source}}', { source: sourceLabel })}
@@ -290,10 +306,7 @@ export function FingerprintBankUpdate() {
               <dd className='text-foreground flex min-w-0 items-center gap-1'>
                 {checksum ? (
                   <>
-                    <span
-                      className='font-mono break-all'
-                      title={checksum}
-                    >
+                    <span className='font-mono break-all' title={checksum}>
                       {checksum.slice(0, 12)}
                     </span>
                     <CopyButton value={checksum} size='icon' />
@@ -313,7 +326,9 @@ export function FingerprintBankUpdate() {
                 type='button'
                 size='sm'
                 variant='outline'
-                disabled={updating || busy || directoryPinned || resetMutation.isPending}
+                disabled={
+                  updating || busy || directoryPinned || resetMutation.isPending
+                }
                 onClick={() => setResetOpen(true)}
               >
                 <RotateCcw aria-hidden='true' />

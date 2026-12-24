@@ -226,7 +226,6 @@ it('shows the timeout text itself when the check times out', async () => {
   }
 })
 
-
 function renderSnapshotSection() {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
