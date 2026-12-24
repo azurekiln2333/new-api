@@ -820,3 +820,29 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - 凭证页与 CPA 用量（p4X，PR #249）：单行刷新失败按真实原因处理，不一律停用来源；统计数字覆盖全部凭证，不只当前页。
 - 未保存的渠道绑定节点后获取模型（p5B，`feat/egress-entrytests-channels-20261223`）：节点设置未保存或与已保存的不同，提示先保存且不发请求；直连渠道和表单代理的行为不变。
 - 日夜切换：登录后的页面和公开页可切换。登录页没有切换按钮，是否添加由用户决定。
+
+## 2026-12-24 日志总容量与凭证账号格
+
+- 全部日志总容量上限（p59，`feat/log-total-capacity-20261224`）：「日志维护」加一个 GB 输入框，合计 9 张日志表，超过后滚动清理最旧内容；统计、额度、账单不变，审计证据不删。任务书 `brief-log-total-capacity-20261222.md`。
+- 凭证页账号格（p4X，PR #249）：邮箱只出现一次，平台用图标，文件名移到详情，来源只显示一次。
+- 指纹参考库（p4W，`fix/fingerprint-bank-ui-20261224`）：页头只留来源按钮和更新按钮，详情进弹层；更新在服务端后台执行，弹窗立即关闭。
+- 全站界面排查（p5C）：只出问题清单和截图，不改代码。
+- mihomo 集群引擎（p4Z，`fix/mihomo-engine-20261224`，紧急）：修启动配置错误，用真实 mihomo 测试；启用改为后台执行，逐台显示进度和失败原因；弹窗分页，默认隐藏失联实例。
+- 订阅导入（p4K，`feat/subscription-nodes-20261224`）：YAML 分组生成出口分组，导入后可全部启用，批量启停，按名称自然排序并可切换，节点状态按实例真实上报显示。
+
+## 2026-12-24: credentials and proxies page redesign
+
+- Credentials and proxies are designed as whole pages; screenshots at 1440 and 390 px are reviewed before merge.
+- Row actions match the API keys page: one horizontal row of icon buttons with tooltips, never mixed with text buttons.
+- Egress status uses the heartbeat first, then the instance domain. "Not checked" is no longer shown; offline nodes are hidden by default.
+- The egress tab scrolls. The master instance sorts first in the instance list and the egress tab.
+- Neither page asks for second verification, except when clear passwords or tokens are shown or exported. The user requested this. Root session, audit and revision checks stay.
+- Subscriptions support front and landing nodes through `dialer-proxy`, proxy groups, and proxy providers. A failed front node must not fall back to a direct connection.
+
+## 2026-12-24: channel check-in and row actions
+
+- Site accounts for check-in are managed on the credentials page. It imports the file exported by `azurekiln-gateway-checkin`, updates duplicates, and binds matching channels automatically (`feat/checkin-accounts-20261224`).
+- Expired site sessions renew with the refresh token or a password login, through the channel's egress policy.
+- Release condition: import, bind, check and check in work end to end, with screenshots reviewed at 1440 and 390 px.
+- Follow-up (`feat/checkin-schedule-20261224`): edit the daily time, time zone and random delay; pause; sign in again with a verification code; bind an account without second verification. Notifications are not included.
+- Other pages with mixed icon and text row actions use the same horizontal icon row (`fix/row-actions-20261224`).
