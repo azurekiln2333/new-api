@@ -19,7 +19,6 @@ import { importAccounts } from '../../api'
 import {
   ACCOUNT_CREDENTIAL_SOURCE_OPTIONS,
   credentialExportOperation,
-  credentialImportOperation,
   exportCredentialFiles,
   getCredentialExportFilename,
   getCredentialFileAccept,
@@ -393,10 +392,6 @@ test('multiple credential files use repeated multipart parts without step-up ver
       'Imported 1 credentials; 0 failed'
     )
   )
-  expect(credentialImportOperation()).toEqual({
-    scope: 'admin.account.manage',
-    context: { action: 'import-credentials', ids: [] },
-  })
   expect(post.mock.calls.filter(([url]) => url === '/api/verify')).toHaveLength(
     0
   )

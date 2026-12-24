@@ -2,29 +2,11 @@ import { expect, test, type Page, type Request } from '@playwright/test'
 
 import { loginAsRoot } from './helpers/auth'
 
-async function verifyProxyAction(
-  page: Page,
-  expectInteractive: boolean
-): Promise<void> {
-  const dialog = page.getByRole('dialog', {
-    name: 'Security verification',
-    exact: true,
-  })
-  if (expectInteractive) {
-    await expect(dialog).toBeVisible()
-    await dialog
-      .getByLabel('Password', { exact: true })
-      .and(page.locator('input'))
-      .fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-    await expect(
-      dialog.getByRole('button', { name: 'Verify', exact: true })
-    ).toBeEnabled()
-    await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
-    await expect(dialog).toHaveCount(0)
-    return
-  }
-  // Session reuse returns a fresh per-action proof without another password.
-  await expect(dialog).toHaveCount(0)
+/** Routine proxy changes are saved by the signed-in browser session alone. */
+async function expectNoStepUp(page: Page): Promise<void> {
+  await expect(
+    page.getByRole('dialog', { name: 'Security verification', exact: true })
+  ).toHaveCount(0)
 }
 
 for (const width of [1440, 375]) {
@@ -39,23 +21,17 @@ for (const width of [1440, 375]) {
       // attempt uses its own names and the row selectors stay unambiguous.
       const attempt = test.info().retry
       const name = `synthetic-proxy-${width}-${theme}-r${attempt}`
-      const receivedProofs: { action: string; proof: string }[] = []
+      const stepUpRequests: string[] = []
       let editId = 0
       let proxyCreateId = 0
       page.on('request', (request) => {
-        const url = new URL(request.url())
-        if (!url.pathname.startsWith('/api/proxy')) return
-        const proof = request.headers()['x-security-proof']
-        if (!proof) return
-        const method = request.method()
-        if (method === 'POST' && url.pathname === '/api/proxy/') {
-          receivedProofs.push({ action: 'POST /api/proxy/', proof })
-        } else if (method === 'PUT' && /^\/api\/proxy\/\d+$/.test(url.pathname)) {
-          receivedProofs.push({ action: 'PUT /api/proxy/:id', proof })
-        } else if (method === 'DELETE' && /^\/api\/proxy\/\d+$/.test(url.pathname)) {
-          receivedProofs.push({ action: 'DELETE /api/proxy/:id', proof })
-        } else if (method === 'POST' && url.pathname === '/api/proxy/subscriptions/import') {
-          receivedProofs.push({ action: 'POST /api/proxy/subscriptions/import', proof })
+        const path = new URL(request.url()).pathname
+        if (
+          path === '/api/verify' ||
+          (path.startsWith('/api/proxy') &&
+            request.headers()['x-security-proof'])
+        ) {
+          stepUpRequests.push(`${request.method()} ${path}`)
         }
       })
       page.on('response', (response) => {
@@ -78,7 +54,7 @@ for (const width of [1440, 375]) {
           response.request().method() === 'POST'
       )
       await editor.getByRole('button', { name: 'Save changes', exact: true }).click()
-      await verifyProxyAction(page, true)
+      await expectNoStepUp(page)
       const createdResponse = await created
       expect(createdResponse.ok()).toBe(true)
       const createdBody = (await createdResponse.json()) as { data: { id: number } }
@@ -105,7 +81,7 @@ for (const width of [1440, 375]) {
           response.request().method() === 'PUT'
       )
       await edit.getByRole('button', { name: 'Save changes', exact: true }).click()
-      await verifyProxyAction(page, false)
+      await expectNoStepUp(page)
       expect((await updated).ok()).toBe(true)
       await expect(edit).toHaveCount(0)
       await page.reload()
@@ -164,7 +140,7 @@ for (const width of [1440, 375]) {
           response.request().method() === 'DELETE'
       )
       await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click()
-      await verifyProxyAction(page, false)
+      await expectNoStepUp(page)
       expect((await removed).ok()).toBe(true)
       await expect(page.getByText(`${name}-edited`, { exact: true })).toHaveCount(0)
 
@@ -207,17 +183,10 @@ for (const width of [1440, 375]) {
           response.request().method() === 'POST'
       )
       await importer.getByRole('button', { name: 'Import', exact: true }).click()
-      await verifyProxyAction(page, false)
+      await expectNoStepUp(page)
       expect((await imported).ok()).toBe(true)
       await expect(importer).toHaveCount(0)
-      expect(receivedProofs.map((item) => item.action)).toEqual([
-        'POST /api/proxy/',
-        'PUT /api/proxy/:id',
-        'DELETE /api/proxy/:id',
-        'POST /api/proxy/subscriptions/import',
-      ])
-      expect(receivedProofs.every((item) => item.proof.length > 0)).toBe(true)
-      expect(new Set(receivedProofs.map((item) => item.proof)).size).toBe(4)
+      expect(stepUpRequests).toEqual([])
       await page.reload()
       await page.getByRole('tab', { name: 'Subscriptions', exact: true }).click()
       // Use the names of the current attempt: a previous failed attempt may

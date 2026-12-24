@@ -125,14 +125,6 @@ function resultData<T>(value: Envelope<T>): T {
   return value.data
 }
 
-function proofOptions(proof: string, signal: AbortSignal) {
-  return {
-    signal,
-    singleUseAuthorization: true,
-    headers: { 'X-Security-Proof': proof },
-  }
-}
-
 function requireSuccess(value: Envelope<unknown>): void {
   requireServerSuccess(value)
 }
@@ -196,7 +188,7 @@ function sessionOptions(signal: AbortSignal) {
 
 export async function createEgressGroup(
   input: EgressGroupInput,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<EgressGroup> {
   // The server now authorizes group create/update with the root browser
@@ -215,7 +207,7 @@ export async function updateEgressGroup(
   id: string,
   expected_revision: number,
   input: Partial<EgressGroupInput>,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<EgressGroup> {
   void proof
@@ -230,12 +222,13 @@ export async function updateEgressGroup(
 export async function deleteEgressGroup(
   id: string,
   expected_revision: number,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<void> {
+  void proof
   const response = await api.delete<Envelope<{ deleted: boolean }>>(
     `/api/proxy/egress/groups/${encodeURIComponent(id)}?expected_revision=${expected_revision}`,
-    proofOptions(proof, signal)
+    sessionOptions(signal)
   )
   requireSuccess(response.data)
   if (response.data.data?.deleted !== true) {
@@ -275,8 +268,8 @@ export async function testEgressEndpoint(
   return resultData(response.data)
 }
 
-// Only delete-eGroup still needs a single-use proof; domain edits, endpoint
-// probes and group create/update are authorized by the root browser session.
+// Every egress action is authorized by the root browser session; the action
+// name identifies the request to the session guard.
 export const EGRESS_PROOF_ACTIONS = {
   deleteGroup: 'egress_group_delete',
 } as const

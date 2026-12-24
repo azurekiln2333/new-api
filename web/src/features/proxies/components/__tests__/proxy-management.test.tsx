@@ -328,25 +328,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function verifyProxyAction(
-  user: ReturnType<typeof userEvent.setup>
-): Promise<void> {
-  const verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
-  await user.type(
-    within(verification).getByLabelText('Password', {
-      exact: true,
-      selector: 'input',
-    }),
-    'synthetic-root-password'
-  )
-  await user.click(within(verification).getByRole('button', { name: 'Verify' }))
-  await waitFor(() =>
-    expect(
-      screen.queryByRole('dialog', { name: 'Security verification' })
-    ).not.toBeInTheDocument()
-  )
+function expectNoVerification(): void {
+  expect(
+    screen.queryByRole('dialog', { name: 'Security verification' })
+  ).not.toBeInTheDocument()
+  expect(
+    vi.mocked(api.post).mock.calls.filter(([url]) => url === '/api/verify')
+  ).toHaveLength(0)
 }
 
 test('proxy client preserves CRUD, actions, pagination, subscriptions and mihomo contracts', async () => {
@@ -587,7 +575,7 @@ test('root sees masked proxy details and explicit zero latency', async () => {
   expect(within(details).getByText('0 ms')).toBeVisible()
 })
 
-test('edit retains write-only credentials and uses a single update-bound proof', async () => {
+test('edit retains write-only credentials and saves from the browser session', async () => {
   const user = setup()
   const put = vi.mocked(api.put)
   await screen.findByText('Synthetic proxy')
@@ -596,42 +584,16 @@ test('edit retains write-only credentials and uses a single update-bound proof',
   await user.clear(within(editor).getByLabelText('Name'))
   await user.type(within(editor).getByLabelText('Name'), 'Renamed proxy')
   await user.click(within(editor).getByRole('button', { name: 'Save changes' }))
-  const verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
-  expect(put).not.toHaveBeenCalledWith(
-    '/api/proxy/7',
-    expect.anything(),
-    expect.anything()
-  )
-  await user.type(
-    within(verification).getByLabelText('Password', {
-      exact: true,
-      selector: 'input',
-    }),
-    'synthetic-root-password'
-  )
-  await user.click(within(verification).getByRole('button', { name: 'Verify' }))
   await waitFor(() =>
     expect(put).toHaveBeenCalledWith(
       '/api/proxy/7',
       expect.objectContaining({ name: 'Renamed proxy' }),
-      expect.objectContaining({
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'synthetic-update-proof' },
-      })
+      { signal: expect.any(AbortSignal) }
     )
   )
   expect(put.mock.calls.at(-1)?.[1]).not.toHaveProperty('username')
   expect(put.mock.calls.at(-1)?.[1]).not.toHaveProperty('password')
-  expect(api.post).toHaveBeenCalledWith(
-    '/api/verify',
-    expect.objectContaining({
-      scope: 'proxy.manage',
-      context: { action: 'update', ids: [7] },
-    }),
-    expect.anything()
-  )
+  expectNoVerification()
 })
 
 test('non-root does not fetch inventory and demotion discards a credential draft', async () => {
@@ -717,9 +679,10 @@ test('the engine dialog shows deployment notices only when the server reports a 
   ).toBeVisible()
 })
 
-test('cancelled proof retains the unsaved form and allows a fresh authorization attempt', async () => {
+test('a failed save retains the unsaved form and allows another attempt', async () => {
   const user = setup()
   const put = vi.mocked(api.put)
+  put.mockRejectedValueOnce(new Error('proxy storage unavailable'))
   await screen.findByText('Synthetic proxy')
   await user.click(screen.getByRole('button', { name: 'Edit Synthetic proxy' }))
   const editor = await screen.findByRole('dialog', { name: 'Edit proxy' })
@@ -728,29 +691,16 @@ test('cancelled proof retains the unsaved form and allows a fresh authorization 
     'synthetic-new-secret'
   )
   await user.click(within(editor).getByRole('button', { name: 'Save changes' }))
-  const verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
-  await user.click(within(verification).getByRole('button', { name: 'Cancel' }))
-  expect(put).not.toHaveBeenCalledWith(
-    '/api/proxy/7',
-    expect.anything(),
-    expect.anything()
-  )
-  await waitFor(() =>
-    expect(within(editor).getByLabelText('Proxy password')).toHaveValue(
-      'synthetic-new-secret'
-    )
+  expect(await within(editor).findByRole('alert')).toBeVisible()
+  expect(within(editor).getByLabelText('Proxy password')).toHaveValue(
+    'synthetic-new-secret'
   )
   await user.click(within(editor).getByRole('button', { name: 'Save changes' }))
-  await verifyProxyAction(user)
-  await waitFor(() =>
-    expect(put).toHaveBeenCalledWith(
-      '/api/proxy/7',
-      expect.objectContaining({ password: 'synthetic-new-secret' }),
-      expect.anything()
-    )
-  )
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+  expect(put.mock.calls[1]?.[1]).toMatchObject({
+    password: 'synthetic-new-secret',
+  })
+  expectNoVerification()
 })
 
 test('actor change aborts an in-flight write and ignores its late response', async () => {
@@ -768,7 +718,6 @@ test('actor change aborts an in-flight write and ignores its late response', asy
   await user.click(screen.getByRole('button', { name: 'Edit Synthetic proxy' }))
   const editor = await screen.findByRole('dialog', { name: 'Edit proxy' })
   await user.click(within(editor).getByRole('button', { name: 'Save changes' }))
-  await verifyProxyAction(user)
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
   const signal = vi.mocked(api.put).mock.calls[0][2]?.signal
   act(() => signIn(100, 'proxy-ui-replacement-session'))
@@ -863,20 +812,14 @@ test('enabled mihomo node can be disabled after controller settings are empty', 
   })
   expect(disable).toBeEnabled()
   await user.click(disable)
-  await verifyProxyAction(user)
-  expect(api.post).toHaveBeenCalledWith(
-    '/api/verify',
-    expect.objectContaining({
-      scope: 'proxy.manage',
-      context: { action: 'node_enable', ids: [11] },
-    }),
-    expect.anything()
+  await waitFor(() =>
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/proxy/nodes/11/enable',
+      { enabled: false },
+      { signal: expect.any(AbortSignal) }
+    )
   )
-  expect(api.post).toHaveBeenCalledWith(
-    '/api/proxy/nodes/11/enable',
-    { enabled: false },
-    expect.objectContaining({ singleUseAuthorization: true })
-  )
+  expectNoVerification()
 })
 
 test('node enable failure uses the neutral engine-disabled message instead of a global toast', async () => {
@@ -947,13 +890,12 @@ test('node enable failure uses the neutral engine-disabled message instead of a 
   await user.click(
     await screen.findByRole('button', { name: 'Enable SS synthetic' })
   )
-  await verifyProxyAction(user)
   const error = await screen.findByRole('alert')
   expect(error).toHaveTextContent('Proxy engine is not enabled')
   expect(error).not.toHaveTextContent(/mihomo/i)
 })
 
-test('the engine dialog deploys the managed engine to the cluster with a deploy proof and shows every instance state', async () => {
+test('the engine dialog deploys the managed engine to the cluster from the browser session and shows every instance state', async () => {
   const user = setup()
   await screen.findByText('Synthetic proxy')
   await user.click(
@@ -971,25 +913,14 @@ test('the engine dialog deploys the managed engine to the cluster with a deploy 
   await user.click(
     within(settings).getByRole('button', { name: 'Enable cluster engine' })
   )
-  await verifyProxyAction(user)
   await waitFor(() =>
     expect(api.put).toHaveBeenCalledWith(
       '/api/proxy/cluster/mihomo',
       { enabled: true },
-      expect.objectContaining({
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'synthetic-mihomo_deploy-proof' },
-      })
+      { signal: expect.any(AbortSignal) }
     )
   )
-  expect(api.post).toHaveBeenCalledWith(
-    '/api/verify',
-    expect.objectContaining({
-      scope: 'proxy.manage',
-      context: { action: 'mihomo_deploy', ids: [] },
-    }),
-    expect.anything()
-  )
+  expectNoVerification()
 })
 
 test('a failed cluster engine deployment reports its reason in the dialog', async () => {
@@ -1018,7 +949,6 @@ test('a failed cluster engine deployment reports its reason in the dialog', asyn
       name: 'Enable cluster engine',
     })
   )
-  await verifyProxyAction(user)
   const error = await within(settings).findByRole('alert')
   expect(error).toHaveTextContent('deployment refused')
   expect(

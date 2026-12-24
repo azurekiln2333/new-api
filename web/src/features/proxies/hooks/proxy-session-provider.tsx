@@ -12,6 +12,9 @@ import {
   type ProxySession,
 } from './use-proxy-session'
 
+/** The only proxy action that reveals clear credentials. */
+const DISCLOSURE_ACTION: ProxyAction = 'export'
+
 export function ProxySessionProvider(props: {
   identity: string
   children: ReactNode
@@ -68,6 +71,7 @@ export function ProxySessionProvider(props: {
     ) => {
       if (!isCurrent()) return null
       const request = beginRequest(externalSignal)
+      if (action !== DISCLOSURE_ACTION) return { request }
       const cancelVerification = () => cancel()
       request.signal.addEventListener('abort', cancelVerification, {
         once: true,

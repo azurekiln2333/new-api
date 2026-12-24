@@ -689,7 +689,7 @@ describe('egress wire contract', () => {
     ).rejects.toThrow('invalid domain')
   })
 
-  test('DELETE /groups/:id keeps its single-use proof and requires deleted=true', async () => {
+  test('DELETE /groups/:id sends no proof and requires deleted=true', async () => {
     const del = vi.spyOn(api, 'delete')
     del
       .mockResolvedValueOnce({
@@ -700,20 +700,14 @@ describe('egress wire contract', () => {
       })
     const signal = new AbortController().signal
     await expect(
-      deleteEgressGroup('7', 3, 'proof-delete', signal)
+      deleteEgressGroup('7', 3, undefined, signal)
     ).resolves.toBeUndefined()
     expect(del).toHaveBeenNthCalledWith(
       1,
       '/api/proxy/egress/groups/7?expected_revision=3',
-      {
-        signal,
-        singleUseAuthorization: true,
-        headers: { 'X-Security-Proof': 'proof-delete' },
-      }
+      { signal, singleUseAuthorization: false }
     )
-    await expect(
-      deleteEgressGroup('7', 3, 'proof-delete', signal)
-    ).rejects.toThrow()
+    await expect(deleteEgressGroup('7', 3, undefined, signal)).rejects.toThrow()
   })
 
   test('a partial update omits untouched fields so the server keeps them', async () => {

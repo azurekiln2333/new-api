@@ -25,20 +25,20 @@ var (
 	// These routes are public callbacks or OAuth handshake steps that do not
 	// belong to root-only account management.
 	exemptAccountWriteRoutes = map[string]bool{
-		"POST /api/account/cnb/register": true,
-		"POST /api/account/oauth/start":  true,
-		"POST /api/account/oauth/poll":   true,
+		"POST /api/account/cnb/register":   true,
+		"POST /api/account/oauth/start":    true,
+		"POST /api/account/oauth/poll":     true,
 		"POST /api/account/oauth/complete": true,
 	}
 	// CPA settings and legacy credential routes keep their existing proof
 	// contract outside the source CRUD matrix.
 	exemptCPAWriteRoutes = map[string]bool{
-		"PUT /api/cpa/settings":                                    true,
-		"POST /api/cpa/test":                                       true,
-		"POST /api/cpa/credentials/import":                         true,
-		"POST /api/cpa/credentials/:auth_index/usage":              true,
-		"POST /api/cpa/sources/test":                               true,
-		"POST /api/cpa/sources/:id/credentials/:auth_index/usage":  true,
+		"PUT /api/cpa/settings":                                   true,
+		"POST /api/cpa/test":                                      true,
+		"POST /api/cpa/credentials/import":                        true,
+		"POST /api/cpa/credentials/:auth_index/usage":             true,
+		"POST /api/cpa/sources/test":                              true,
+		"POST /api/cpa/sources/:id/credentials/:auth_index/usage": true,
 	}
 	exemptProxyWriteRoutes = map[string]bool{
 		"POST /api/proxy/:id/test":    true,

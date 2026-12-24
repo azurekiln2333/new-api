@@ -54,11 +54,6 @@ export function AccountsProvider(props: { children: ReactNode }) {
   const value = useMemo<AccountContext>(
     () => ({
       verificationActive: verification.isActive,
-      authorize: (action, ids) =>
-        authorizeOperation({
-          scope: 'admin.account.manage',
-          context: { action, ids: [...ids] },
-        }),
       authorizeOperation,
       cancelVerification,
     }),

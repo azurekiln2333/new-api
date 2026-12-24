@@ -42,7 +42,6 @@ function ProxyManagementBody() {
   } | null>(null)
   const [mihomoOpen, setMihomoOpen] = useState(false)
   const [deleting, setDeleting] = useState<ProxyView | null>(null)
-  const [deleteProofRequested, setDeleteProofRequested] = useState(false)
   const mihomo = useQuery({
     queryKey: [...session.queryKey, 'mihomo-settings'],
     queryFn: async ({ signal }) => {
@@ -60,9 +59,7 @@ function ProxyManagementBody() {
   })
   const remove = useMutation({
     mutationFn: async (proxy: ProxyView) => {
-      setDeleteProofRequested(true)
       const authorized = await session.authorize('delete', [proxy.id])
-      if (session.isCurrent()) setDeleteProofRequested(false)
       if (!authorized) return false
       try {
         if (!session.isCurrent()) return false
@@ -71,9 +68,6 @@ function ProxyManagementBody() {
       } finally {
         authorized.request.finish()
       }
-    },
-    onSettled: () => {
-      if (session.isCurrent()) setDeleteProofRequested(false)
     },
     onSuccess: (removed) => {
       if (!removed || !session.isCurrent()) return
@@ -231,7 +225,7 @@ function ProxyManagementBody() {
         />
       )}
       <ConfirmDialog
-        open={deleting !== null && !deleteProofRequested}
+        open={deleting !== null}
         onOpenChange={(open) => {
           if (!open && !remove.isPending) setDeleting(null)
         }}

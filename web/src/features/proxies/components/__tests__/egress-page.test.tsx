@@ -658,17 +658,15 @@ test('creating and editing a group never asks for a step-up proof', async () => 
     expect.objectContaining({ expected_revision: 3, name: 'Renamed' }),
     expect.objectContaining({ singleUseAuthorization: false })
   )
-  // Create and update are session-scoped; only delete keeps its proof.
   expect(proxySession.authorize).not.toHaveBeenCalled()
 })
 
-test('deleting a group still requires its single-use proof', async () => {
+test('deleting a group never asks for a step-up proof', async () => {
   const user = userEvent.setup()
   mockCatalog()
   const proxySession = session()
   const authorize = vi.mocked(proxySession.authorize)
   authorize.mockResolvedValue({
-    proof: 'proof-delete',
     request: { signal: controller.signal, finish: () => undefined },
   })
   vi.spyOn(api, 'delete').mockResolvedValue({
@@ -691,9 +689,6 @@ test('deleting a group still requires its single-use proof', async () => {
   )
   expect(api.delete).toHaveBeenCalledWith(
     '/api/proxy/egress/groups/7?expected_revision=3',
-    expect.objectContaining({
-      singleUseAuthorization: true,
-      headers: { 'X-Security-Proof': 'proof-delete' },
-    })
+    { signal: controller.signal, singleUseAuthorization: false }
   )
 })
