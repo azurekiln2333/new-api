@@ -10324,5 +10324,17 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
   },
+  "Sub2API site": "Trang Sub2API",
+  "New API site": "Trang New API",
+  "Add site account": "Thêm tài khoản trang",
+  "Import from check-in tool": "Nhập từ công cụ điểm danh",
+  "Site address": "Địa chỉ trang",
+  "TOTP secret": "Mã TOTP",
+  "Check-in tool export (gateway-checkin)": "Xuất công cụ điểm danh (gateway-checkin)",
+  "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "Nhập các tài khoản do công cụ Gateway Check-In xuất ra. Loại trang tương ứng với nền tảng Sub2API hoặc New API.",
+  "Import the check-in tool export. Accounts are validated and written in one pass.": "Nhập tệp xuất của công cụ điểm danh. Tài khoản được xác thực và ghi một lần.",
+  "Invalid check-in export file": "Tệp xuất điểm danh không hợp lệ",
+  "Check-in export has no accounts": "Tệp xuất điểm danh không có tài khoản",
+  "Updated {{updated}} existing": "Đã cập nhật {{updated}} tài khoản hiện có",
   "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán"
 }

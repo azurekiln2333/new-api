@@ -283,13 +283,27 @@ export async function getChannelCheckinAccounts(
   },
   signal?: AbortSignal
 ): Promise<{
-  items: { id: number; name: string; platform: string; status: string }[]
+  items: {
+    id: number
+    name: string
+    platform: string
+    status: string
+    site_url?: string
+    credentials_masked?: Record<string, unknown>
+  }[]
   total: number
 }> {
   const response = await api.get<{
     success: boolean
     data: {
-      items: { id: number; name: string; platform: string; status: string }[]
+      items: {
+        id: number
+        name: string
+        platform: string
+        status: string
+        site_url?: string
+        credentials_masked?: Record<string, unknown>
+      }[]
       total: number
     }
   }>('/api/account/', {

@@ -10324,5 +10324,17 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
   },
+  "Sub2API site": "Sub2API site",
+  "New API site": "New API site",
+  "Add site account": "Add site account",
+  "Import from check-in tool": "Import from check-in tool",
+  "Site address": "Site address",
+  "TOTP secret": "TOTP secret",
+  "Check-in tool export (gateway-checkin)": "Check-in tool export (gateway-checkin)",
+  "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.",
+  "Import the check-in tool export. Accounts are validated and written in one pass.": "Import the check-in tool export. Accounts are validated and written in one pass.",
+  "Invalid check-in export file": "Invalid check-in export file",
+  "Check-in export has no accounts": "Check-in export has no accounts",
+  "Updated {{updated}} existing": "Updated {{updated}} existing",
   "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
 }

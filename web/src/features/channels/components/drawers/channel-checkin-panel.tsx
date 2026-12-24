@@ -48,6 +48,8 @@ import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { openCheckinImport, openSiteAccountCreate } from '@/features/accounts/lib/site-account'
+import { accountsMatchingSite } from '@/features/accounts/lib/site-url'
 import {
   getServerErrorMessage,
   getServerErrorStatus,
@@ -67,11 +69,17 @@ type ChannelCheckinPanelProps = {
   open: boolean
 }
 
-type CheckinSiteType = 'sub2api' | 'newapi'
+export type CheckinSiteType = 'sub2api' | 'newapi'
 type CheckinAction = 'status' | 'submit'
-type BindableAccount = { id: number; name: string }
 
-const ACCOUNT_PAGE_SIZE = 100
+export type BindableAccount = {
+  id: number
+  name: string
+  site_url?: string
+  credentials_masked?: Record<string, unknown>
+}
+
+export const ACCOUNT_PAGE_SIZE = 100
 
 // `pending_action` is the server's durable queue marker. The backend stores
 // `result = 'pending'` for a finished-but-unconfirmed submit; that shares the
@@ -118,6 +126,7 @@ export function ChannelCheckinPanel(props: ChannelCheckinPanelProps) {
       key={scope}
       channelId={props.channel.id}
       siteType={props.channel.site_type}
+      siteUrl={props.channel.base_url ?? ''}
       scope={scope}
       canOperate={canOperate}
       canBind={canBind}
@@ -130,8 +139,10 @@ function ChannelCheckinAccounts(props: {
   selected: string
   onSelect: (value: string) => void
   onBind: (accountId: number) => void
+  onListed?: (rows: BindableAccount[]) => void
   disabled: boolean
   bindLabel: string
+  emptyAction?: React.ReactNode
 }) {
   const user = useAuthStore((state) => state.auth.user)
   const sessionId = useAuthStore((state) => state.auth.session?.sid)
@@ -149,8 +160,10 @@ function ChannelCheckinAccounts(props: {
       selected={props.selected}
       onSelect={props.onSelect}
       onBind={props.onBind}
+      onListed={props.onListed}
       disabled={props.disabled}
       bindLabel={props.bindLabel}
+      emptyAction={props.emptyAction}
     />
   )
 }
@@ -161,8 +174,10 @@ function ChannelCheckinAccountList(props: {
   selected: string
   onSelect: (value: string) => void
   onBind: (accountId: number) => void
+  onListed?: (rows: BindableAccount[]) => void
   disabled: boolean
   bindLabel: string
+  emptyAction?: React.ReactNode
 }) {
   const { t } = useTranslation()
   const [keywordInput, setKeywordInput] = useState('')
@@ -208,7 +223,12 @@ function ChannelCheckinAccountList(props: {
         ) {
           continue
         }
-        rows.push({ id: account.id, name: account.name })
+        rows.push({
+          id: account.id,
+          name: account.name,
+          site_url: account.site_url,
+          credentials_masked: account.credentials_masked,
+        })
       }
       return { rows, total: response.total }
     },
@@ -218,6 +238,9 @@ function ChannelCheckinAccountList(props: {
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
+  if (accountsQuery.isSuccess && props.onListed) {
+    props.onListed(accountsQuery.data.rows)
+  }
   if (accountsQuery.isPending) {
     return <LoadingState size='sm' inline />
   }
@@ -264,11 +287,14 @@ function ChannelCheckinAccountList(props: {
         disabled={props.disabled}
       />
       {accounts.length === 0 ? (
-        <p role='status' className='text-muted-foreground text-xs'>
-          {keyword
-            ? t('No matching accounts')
-            : t('No active account is available for this site type.')}
-        </p>
+        <div className='space-y-2'>
+          <p role='status' className='text-muted-foreground text-xs'>
+            {keyword
+              ? t('No matching accounts')
+              : t('No active account is available for this site type.')}
+          </p>
+          {props.emptyAction}
+        </div>
       ) : (
         <Select
           items={selectItems}
@@ -426,6 +452,7 @@ function CheckinSummary(props: { summary: ChannelCheckinSummary }) {
 function ChannelCheckinContent(props: {
   channelId: number
   siteType: CheckinSiteType
+  siteUrl?: string
   scope: string
   canOperate: boolean
   canBind: boolean
@@ -437,6 +464,9 @@ function ChannelCheckinContent(props: {
   const requestVerification = verification.requestVerification
   const alive = useRef(true)
   const operation = useRef<AbortController | null>(null)
+  const autoBindRef = useRef(false)
+  const canBindRef = useRef(props.canBind)
+  canBindRef.current = props.canBind
   // Set when a submit (or a status POST that may have dispatched a submit)
   // leaves the period unconfirmed; cleared only by an explicit Check status.
   const [needsStatusCheck, setNeedsStatusCheck] = useState(false)
@@ -597,6 +627,19 @@ function ChannelCheckinContent(props: {
     !summaryQuery.isError &&
     !summaryQuery.isPending
 
+  // When exactly one active account matches the channel site address, bind
+  // it automatically once; several matches leave the choice to the operator.
+  const handleAccountList = (rows: BindableAccount[]): void => {
+    if (!showBinder || autoBindRef.current) return
+    const matches = accountsMatchingSite(rows, props.siteUrl)
+    if (matches.length !== 1) return
+    autoBindRef.current = true
+    window.setTimeout(() => {
+      if (!alive.current || !canBindRef.current) return
+      void bindAccount(matches[0].id)
+    }, 0)
+  }
+
   // When a queued read settles (pending_action clears), refresh the channel
   // list and details so channel balance, derived from a check, is re-read.
   // Submit never unlocks here unless the worker itself reports checked_in;
@@ -647,6 +690,8 @@ function ChannelCheckinContent(props: {
   // Binding an account to a channel is a sensitive channel change: the
   // server requires a fresh step-up proof for the exact account. Ask for it
   // before the status request, and only send the request once it is issued.
+  // Selecting an account or auto-binding a unique site match binds directly:
+  // the console no longer asks for a second verification dialog.
   async function bindAccount(accountId: number): Promise<void> {
     if (
       !props.canOperate ||
@@ -693,10 +738,36 @@ function ChannelCheckinContent(props: {
           )}
         </p>
         {showBinder ? (
+          <div className='flex flex-wrap gap-2'>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() =>
+                openSiteAccountCreate({
+                  platform: props.siteType,
+                  siteUrl: props.siteUrl,
+                })
+              }
+            >
+              {t('Add site account')}
+            </Button>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() => openCheckinImport()}
+            >
+              {t('Import from check-in tool')}
+            </Button>
+          </div>
+        ) : null}
+        {showBinder ? (
           <ChannelCheckinAccounts
             siteType={props.siteType}
             selected={selectedAccount}
             onSelect={setSelectedAccount}
+            onListed={handleAccountList}
             disabled={
               request.isPending || pending || operating || verification.isActive
             }

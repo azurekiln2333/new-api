@@ -85,6 +85,13 @@ export function AccountsImportCredentialResult(props: {
           failed: props.result.failed,
         })}
       </p>
+      {props.result.updated ? (
+        <p className='text-muted-foreground text-sm'>
+          {t('Updated {{updated}} existing', {
+            updated: props.result.updated,
+          })}
+        </p>
+      ) : null}
       {props.result.items.some((item) => !item.success) ? (
         <ul className='text-destructive list-inside list-disc text-sm'>
           {props.result.items
@@ -97,6 +104,17 @@ export function AccountsImportCredentialResult(props: {
                 })}
               </li>
             ))}
+        </ul>
+      ) : null}
+      {props.result.errors?.length ? (
+        <ul className='text-destructive list-inside list-disc text-sm'>
+          {props.result.errors.map((error) => (
+            <li key={`${error.index}-${error.account ?? ''}-${error.message}`}>
+              {error.account
+                ? `${error.account}: ${error.message}`
+                : error.message}
+            </li>
+          ))}
         </ul>
       ) : null}
     </div>
@@ -209,12 +227,25 @@ export function AccountsImportDialog(props: { onClose: () => void }) {
     meta: { errorToast: false },
   })
   const isLegacy = source === SUB2API_DATA_SOURCE
+  const isCheckin = source === 'gateway-checkin'
   const resultVisible = legacyResult !== null || credentialResult !== null
   const importLabel = isLegacy ? t('Import') : t('Import credential files')
   const selectedOption = ACCOUNT_CREDENTIAL_SOURCE_OPTIONS.find(
     (option) => option.value === source
   )
   let selectionError: string | null = null
+  let importHint: string = t(
+    'Credentials stay on this page until you submit. Import is additive and does not replace existing accounts.'
+  )
+  if (isLegacy) {
+    importHint = t(
+      'Accounts and proxy backup fields are preserved. Proxy connections are configured separately.'
+    )
+  } else if (source === 'gateway-checkin') {
+    importHint = t(
+      'Import the check-in tool export. Accounts are validated and written in one pass.'
+    )
+  }
   if (isLegacy) {
     if (files.length > 1) {
       selectionError = 'Select a single file for this source.'
@@ -338,7 +369,7 @@ export function AccountsImportDialog(props: { onClose: () => void }) {
               )}
               aria-invalid={Boolean(selectionError)}
               type='file'
-              multiple={Boolean(selectedOption && selectedOption.maxFiles > 1)}
+              multiple={isCheckin ? false : Boolean(selectedOption && selectedOption.maxFiles > 1)}
               accept={
                 source === SUB2API_DATA_SOURCE
                   ? '.json,application/json'
@@ -351,13 +382,7 @@ export function AccountsImportDialog(props: { onClose: () => void }) {
               }}
             />
             <p className='text-muted-foreground text-sm'>
-              {isLegacy
-                ? t(
-                    'Accounts and proxy backup fields are preserved. Proxy connections are configured separately.'
-                  )
-                : t(
-                    'Credentials stay on this page until you submit. Import is additive and does not replace existing accounts.'
-                  )}
+              {importHint}
             </p>
             {files.length > 0 ? (
               <p className='text-muted-foreground text-sm'>

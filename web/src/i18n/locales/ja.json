@@ -10324,5 +10324,17 @@
     "Zhipu V4": "Zhipu V 4",
     "Zoom": "ズーム"
   },
+  "Sub2API site": "Sub2API サイト",
+  "New API site": "New API サイト",
+  "Add site account": "サイトアカウントを追加",
+  "Import from check-in tool": "チェックインツールからインポート",
+  "Site address": "サイトアドレス",
+  "TOTP secret": "TOTP シークレット",
+  "Check-in tool export (gateway-checkin)": "チェックインツールのエクスポート（gateway-checkin）",
+  "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "Gateway Check-In ツールがエクスポートしたアカウントをインポートします。サイト種別は Sub2API または New API プラットフォームに対応します。",
+  "Import the check-in tool export. Accounts are validated and written in one pass.": "チェックインツールのエクスポートをインポートします。アカウントは検証後に一括で書き込まれます。",
+  "Invalid check-in export file": "チェックインのエクスポートファイルが無効です",
+  "Check-in export has no accounts": "チェックインのエクスポートにアカウントがありません",
+  "Updated {{updated}} existing": "既存アカウント {{updated}} 件を更新しました",
   "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
 }

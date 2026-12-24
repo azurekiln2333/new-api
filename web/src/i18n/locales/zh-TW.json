@@ -10324,5 +10324,17 @@
     "Zhipu V4": "智譜 V4",
     "Zoom": "縮放"
   },
+  "Sub2API site": "Sub2API 站點",
+  "New API site": "New API 站點",
+  "Add site account": "新增站點帳號",
+  "Import from check-in tool": "從簽到工具匯入",
+  "Site address": "站點位址",
+  "TOTP secret": "TOTP 金鑰",
+  "Check-in tool export (gateway-checkin)": "簽到工具匯出（gateway-checkin）",
+  "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "匯入簽到工具匯出的帳號。站點類型對應 Sub2API 或 New API 平台。",
+  "Import the check-in tool export. Accounts are validated and written in one pass.": "匯入簽到工具匯出檔案，帳號校驗通過後一次寫入。",
+  "Invalid check-in export file": "簽到匯出檔案無效",
+  "Check-in export has no accounts": "簽到匯出檔案裡沒有帳號",
+  "Updated {{updated}} existing": "更新了 {{updated}} 個既有帳號",
   "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化"
 }

@@ -45,6 +45,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { handleServerError } from '@/lib/handle-server-error'
 
+import type { SiteAccountPlatform } from '../lib/site-account'
 import { saveAccount } from '../api'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import {
@@ -56,6 +57,11 @@ import {
 } from '../lib/account-form'
 import type { Account } from '../types'
 import { CREATABLE_PLATFORMS } from './account-platform'
+import {
+  SiteAccountFormFields,
+  SiteAccountFormFooter,
+  useSiteAccountForm,
+} from './site-account-form'
 
 // Random tokens are drawn from the platform Web Crypto source so a generated
 // registration token is never derived from Math.random.
@@ -72,12 +78,25 @@ function generateRegistrationToken(): string {
 export function AccountsMutateDrawer(props: {
   account?: Account
   onClose: () => void
+  /** Preset platform and site address when opened from the check-in panel. */
+  initialPlatform?: SiteAccountPlatform
+  initialSiteUrl?: string
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const scope = useAccountRequestScope()
   const [step, setStep] = useState(props.account ? 2 : 0)
   const [advanced, setAdvanced] = useState(false)
+  const [siteAccount, setSiteAccount] = useState<SiteAccountPlatform | null>(
+    props.account ? null : (props.initialPlatform ?? null)
+  )
+  const siteProps = {
+    platform: props.initialPlatform ?? 'sub2api',
+    siteUrl: props.initialSiteUrl,
+    account: props.account,
+    onSaved: () => props.onClose(),
+  }
+  const siteForm = useSiteAccountForm(siteProps)
   const form = useForm<AccountForm>({
     resolver: zodResolver(accountFormSchema(t)),
     defaultValues: accountFormDefaults(props.account),
@@ -114,7 +133,11 @@ export function AccountsMutateDrawer(props: {
     priority: t('Priority'),
     rate_multiplier: t('Rate multiplier'),
   }
-  const steps = [t('Platform'), t('Connection method'), t('Account details')]
+  const shownSteps = [t('Platform'), t('Connection method'), t('Account details')]
+  const sitePlatformOptions = [
+    { value: 'sub2api', label: t('Sub2API site') },
+    { value: 'newapi', label: t('New API site') },
+  ]
   const methods = cnb
     ? [{ value: 'apikey', label: t('API Key') }]
     : [
@@ -190,8 +213,10 @@ export function AccountsMutateDrawer(props: {
     },
     onSuccess: (result) => {
       if (!result?.owner.isCurrent()) return
-      form.reset(accountFormDefaults())
       void client.invalidateQueries({ queryKey: scope.queryKey })
+      void client.invalidateQueries({
+        queryKey: ['channel-checkin', 'accounts'],
+      })
       props.onClose()
     },
     retry: false,
@@ -206,6 +231,8 @@ export function AccountsMutateDrawer(props: {
     form.setValue('clear_credentials', [])
     form.clearErrors('credentials')
   }
+  const siteEditing = Boolean(props.account && siteAccount)
+  const siteActive = siteAccount !== null
   async function nextStep(): Promise<void> {
     if (step === 0) {
       if (await form.trigger('platform')) setStep(1)
@@ -251,7 +278,7 @@ export function AccountsMutateDrawer(props: {
               aria-label={t('Account setup steps')}
               className='mt-3 grid grid-cols-3 gap-2 text-xs'
             >
-              {steps.map((label, index) => (
+              {shownSteps.map((label, index) => (
                 <li
                   key={label}
                   aria-current={step === index ? 'step' : undefined}
@@ -267,7 +294,17 @@ export function AccountsMutateDrawer(props: {
             </ol>
           )}
         </SheetHeader>
-        <Form {...form}>
+        {siteActive ? (
+          <div className={sideDrawerFormClassName()}>
+            <SiteAccountFormFields
+              controller={siteForm}
+              editing={siteEditing}
+              masked={props.account?.credentials_masked ?? {}}
+              pending={siteForm.pending}
+            />
+          </div>
+        ) : (
+          <Form {...form}>
           <form
             id='account-form'
             className={sideDrawerFormClassName()}
@@ -309,6 +346,7 @@ export function AccountsMutateDrawer(props: {
                                 value: item.value,
                                 label: item.label,
                               })),
+                              ...sitePlatformOptions,
                               ...(props.account &&
                               !['anthropic', 'openai', 'cnb'].includes(
                                 props.account.platform
@@ -325,9 +363,13 @@ export function AccountsMutateDrawer(props: {
                             onValueChange={(value) => {
                               if (value && value !== field.value) {
                                 field.onChange(value)
-                                changeConnection(
-                                  value === 'cnb' ? 'apikey' : 'oauth'
-                                )
+                                const site =
+                                  value === 'sub2api' || value === 'newapi'
+                                setSiteAccount(site ? value : null)
+                                let nextType = 'oauth'
+                                if (site) nextType = 'password'
+                                else if (value === 'cnb') nextType = 'apikey'
+                                changeConnection(nextType)
                               }
                             }}
                             disabled={!!props.account}
@@ -671,40 +713,52 @@ export function AccountsMutateDrawer(props: {
             </fieldset>
           </form>
         </Form>
+        )}
         <SheetFooter className={sideDrawerFooterClassName()}>
-          <Button
-            variant='outline'
-            disabled={mutation.isPending}
-            onClick={close}
-          >
-            {t('Cancel')}
-          </Button>
-          {!props.account && step > 0 && (
-            <Button
-              variant='outline'
-              disabled={mutation.isPending}
-              onClick={() => setStep(step - 1)}
-            >
-              {t('Previous step')}
-            </Button>
-          )}
-          {!props.account && step < 2 ? (
-            <Button
-              disabled={mutation.isPending}
-              onClick={() => {
-                void nextStep()
-              }}
-            >
-              {t('Next step')}
-            </Button>
+          {siteActive ? (
+            <SiteAccountFormFooter
+              controller={siteForm}
+              editing={siteEditing}
+              pending={siteForm.pending}
+              onClose={close}
+            />
           ) : (
-            <Button
-              type='submit'
-              form='account-form'
-              disabled={mutation.isPending}
-            >
-              {mutation.isPending ? t('Saving...') : t('Save changes')}
-            </Button>
+            <>
+              <Button
+                variant='outline'
+                disabled={mutation.isPending}
+                onClick={close}
+              >
+                {t('Cancel')}
+              </Button>
+              {!props.account && step > 0 && (
+                <Button
+                  variant='outline'
+                  disabled={mutation.isPending}
+                  onClick={() => setStep(step - 1)}
+                >
+                  {t('Previous step')}
+                </Button>
+              )}
+              {!props.account && step < 2 ? (
+                <Button
+                  disabled={mutation.isPending}
+                  onClick={() => {
+                    void nextStep()
+                  }}
+                >
+                  {t('Next step')}
+                </Button>
+              ) : (
+                <Button
+                  type='submit'
+                  form='account-form'
+                  disabled={mutation.isPending}
+                >
+                  {mutation.isPending ? t('Saving...') : t('Save changes')}
+                </Button>
+              )}
+            </>
           )}
         </SheetFooter>
       </SheetContent>

@@ -21,6 +21,7 @@ export const ACCOUNT_CREDENTIAL_IMPORT_SOURCES = [
   'codebuddy2api',
   'zcode2api',
   PLATFORM2API_SNAPSHOT_SOURCE,
+  'gateway-checkin',
 ] as const
 
 export const ACCOUNT_CREDENTIAL_EXPORT_SOURCES = [
@@ -30,6 +31,8 @@ export const ACCOUNT_CREDENTIAL_EXPORT_SOURCES = [
   'codearts2api',
   'codebuddy2api',
   'zcode2api',
+  PLATFORM2API_SNAPSHOT_SOURCE,
+  'gateway-checkin',
 ] as const
 
 type CredentialImportSource = (typeof ACCOUNT_CREDENTIAL_IMPORT_SOURCES)[number]
@@ -46,8 +49,10 @@ export interface CredentialImportItem {
 
 export interface CredentialImportResult {
   created: number
+  updated?: number
   failed: number
   items: CredentialImportItem[]
+  errors?: { index: number; account?: string; kind: string; message: string }[]
 }
 
 export interface CredentialFileResponse {
@@ -114,6 +119,12 @@ export const ACCOUNT_CREDENTIAL_SOURCE_OPTIONS: readonly CredentialSourceOption[
       maxFiles: 100,
       unavailable: true,
     },
+    {
+      value: 'gateway-checkin',
+      label: 'Check-in tool export (gateway-checkin)',
+      accept: '.json,application/json',
+      maxFiles: 1,
+    },
   ]
 
 export const ACCOUNT_CREDENTIAL_EXPORT_OPTIONS: readonly {
@@ -161,6 +172,9 @@ export function getCredentialFileSelectionError(
     return 'Platform2API snapshots are not portable credentials and cannot be imported.'
   }
   if (source === 'native-account-json' && files.length > 1) {
+    return 'Select a single file for this source.'
+  }
+  if (source === 'gateway-checkin' && files.length > 1) {
     return 'Select a single file for this source.'
   }
   if (files.length === 0 || files.length > MAX_PARTS) {
@@ -280,6 +294,10 @@ export function describeCredentialSource(source: string, t: Translate): string {
       return t('Import ZCode account JSON objects or accounts.json arrays.')
     case PLATFORM2API_SNAPSHOT_SOURCE:
       return t('Platform2API exposes no portable credential snapshot format.')
+    case 'gateway-checkin':
+      return t(
+        'Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.'
+      )
     default:
       return ''
   }
@@ -373,6 +391,9 @@ const SAFE_CREDENTIAL_ERRORS = new Set([
   'Set CRYPTO_SECRET or SESSION_SECRET before storing account credentials',
   'Stored secret could not be opened',
   'Unauthorized, insufficient privileges',
+  'Invalid check-in export file',
+  'Check-in export has no accounts',
+  'Invalid gateway-checkin export file',
 ])
 
 export async function getCredentialRequestErrorMessage(
@@ -445,6 +466,7 @@ export function localizeCredentialFileError(
     'Invalid account data',
     'Invalid sub2api account file',
     'Select a sub2api JSON file up to 16 MB',
+    'Select a single file for this source.',
   ])
   return localMessages.has(error.message) ? t(error.message) : null
 }
