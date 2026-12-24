@@ -48,10 +48,13 @@ type ChannelCheckinSiteStatus struct {
 	Eligible      bool
 	Disabled      bool
 	RequiresHuman bool
-	Result        string
-	Balance       *float64
-	BalanceUnit   string
-	NextRunAt     int64
+	// HumanReason names why the site needs a human: code_required,
+	// site_challenge or credentials_invalid. Empty when RequiresHuman is false.
+	HumanReason string
+	Result      string
+	Balance     *float64
+	BalanceUnit string
+	NextRunAt   int64
 }
 
 // ChannelCheckinExecutor is the provider adapter contract used by the runner.

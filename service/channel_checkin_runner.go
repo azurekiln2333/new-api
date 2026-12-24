@@ -33,6 +33,11 @@ type ChannelCheckinSummary struct {
 	ChannelID       int      `json:"channel_id"`
 	AccountID       int      `json:"account_id"`
 	SiteURL         string   `json:"site_url"`
+	DailyTime       string   `json:"daily_time"`
+	TimeZone        string   `json:"time_zone"`
+	JitterMinutes   int      `json:"jitter_minutes"`
+	Paused          bool     `json:"paused"`
+	HumanReason     string   `json:"human_reason"`
 	PendingAction   string   `json:"pending_action"`
 	RequestID       string   `json:"request_id"`
 	Result          string   `json:"result"`
@@ -46,14 +51,55 @@ type ChannelCheckinSummary struct {
 	RetryCount      int      `json:"retry_count"`
 }
 
+// Human-attention reasons surfaced by the summary. Only a requires_human
+// result carries one; every other state reports an empty reason.
+const (
+	ChannelCheckinHumanReasonCodeRequired       = "code_required"
+	ChannelCheckinHumanReasonSiteChallenge      = "site_challenge"
+	ChannelCheckinHumanReasonCredentialsInvalid = "credentials_invalid"
+)
+
 func ChannelCheckinSummaryOf(s model.ChannelCheckinState) ChannelCheckinSummary {
+	humanReason := ""
+	if s.Result == ChannelCheckinResultRequiresHuman {
+		humanReason = s.HumanReason
+		if humanReason != ChannelCheckinHumanReasonSiteChallenge && humanReason != ChannelCheckinHumanReasonCredentialsInvalid {
+			humanReason = ChannelCheckinHumanReasonCodeRequired
+		}
+	}
 	return ChannelCheckinSummary{
 		ChannelID: s.ChannelID, AccountID: s.AccountID, SiteURL: model.CanonicalChannelCheckinSiteURL(s.SiteURL),
+		DailyTime: s.DailyTime, TimeZone: s.TimeZone, JitterMinutes: s.JitterSeconds / 60, Paused: s.Paused,
+		HumanReason:   humanReason,
 		PendingAction: s.PendingAction, RequestID: s.RequestID, Result: s.Result,
 		LastCheckedAt: s.LastCheckedAt, LastConfirmedAt: s.LastConfirmedAt,
 		NextRunAt: s.NextRunAt, ReviewNextRunAt: s.ReviewNextRunAt, ScheduledDay: s.ScheduledDay,
 		Balance: s.Balance, BalanceUnit: s.BalanceUnit, RetryCount: s.RetryCount,
 	}
+}
+
+// channelCheckinHumanReason classifies a requires_human outcome from what the
+// adapter reported: a site-side challenge (Turnstile, captcha, passkey) cannot
+// be answered with a code, a rejected stored credential needs the account
+// edited, and everything else is an unanswered second-factor challenge.
+func channelCheckinHumanReason(cause error) string {
+	switch {
+	case errors.Is(cause, ErrChannelCheckinSiteChallenge):
+		return ChannelCheckinHumanReasonSiteChallenge
+	case errors.Is(cause, ErrChannelCheckinCredential), errors.Is(cause, ErrChannelCheckinCredentialExpired):
+		return ChannelCheckinHumanReasonCredentialsInvalid
+	default:
+		return ChannelCheckinHumanReasonCodeRequired
+	}
+}
+
+// channelCheckinHumanReasonOf prefers the adapter's explicit reason and falls
+// back to the error chain of the failed call.
+func channelCheckinHumanReasonOf(status ChannelCheckinSiteStatus, cause error) string {
+	if status.HumanReason != "" {
+		return status.HumanReason
+	}
+	return channelCheckinHumanReason(cause)
 }
 
 // WithChannelCheckinLease stores the running system task lease on the handler
@@ -325,9 +371,11 @@ func ChannelCheckinDue(state model.ChannelCheckinState, now time.Time) bool {
 }
 
 // ChannelCheckinDueAt is ChannelCheckinDue with an explicit clock. A pending
-// manual action is due at PendingNextRunAt. Without one, an unconfirmed period
-// under read-only review is due at ReviewNextRunAt; otherwise the automatic
-// plan is due from its ScheduledDay and NextRunAt slot in the binding's zone.
+// manual action is due at PendingNextRunAt and still runs while paused. Without
+// one, a paused row is never due: the automatic plan (NextRunAt, and the
+// read-only review slot of an unconfirmed submission) stays disarmed until the
+// plan is resumed and re-armed. Otherwise the automatic plan is due from its
+// ScheduledDay and NextRunAt slot in the binding's zone.
 func ChannelCheckinDueAt(state model.ChannelCheckinState, now time.Time) bool {
 	if state.PendingAction != "" {
 		manualAt := state.PendingNextRunAt
@@ -335,6 +383,9 @@ func ChannelCheckinDueAt(state model.ChannelCheckinState, now time.Time) bool {
 			manualAt = state.NextRunAt
 		}
 		return manualAt > 0 && now.Unix() >= manualAt
+	}
+	if state.Paused {
+		return false
 	}
 	if state.ReviewNextRunAt > 0 {
 		return now.Unix() >= state.ReviewNextRunAt
@@ -390,7 +441,7 @@ func dueChannelCheckins(ctx context.Context, now time.Time, limit int) ([]model.
 	for len(due) < limit {
 		query := model.DB.WithContext(ctx).Model(&model.ChannelCheckinState{}).
 			Where("channel_id > ?", cursor).
-			Where("(pending_action <> '' AND pending_next_run_at > 0 AND pending_next_run_at <= ?) OR (pending_action = '' AND review_next_run_at > 0 AND review_next_run_at <= ?) OR (pending_action = '' AND review_next_run_at = 0 AND next_run_at > 0 AND next_run_at <= ?)", now.Unix(), now.Unix(), now.Unix()).
+			Where("paused = ? OR ((pending_action <> '' AND pending_next_run_at > 0 AND pending_next_run_at <= ?) OR (pending_action = '' AND review_next_run_at > 0 AND review_next_run_at <= ?) OR (pending_action = '' AND review_next_run_at = 0 AND next_run_at > 0 AND next_run_at <= ?))", false, now.Unix(), now.Unix(), now.Unix()).
 			Order("channel_id ASC").Limit(max(limit*2, 64))
 		var page []model.ChannelCheckinState
 		if err := query.Find(&page).Error; err != nil {
@@ -505,7 +556,7 @@ func runChannelCheckinBinding(ctx context.Context, state *model.ChannelCheckinSt
 	status, err := executor.CheckStatus(ctx, target)
 	if err != nil {
 		if errors.Is(err, ErrChannelCheckinCredentialExpired) || errors.Is(err, ErrChannelCheckinCredential) || errors.Is(err, ErrChannelCheckinRequiresHuman) {
-			return settleChannelCheckinResult(ctx, state, ChannelCheckinResultRequiresHuman, nil, "", false, false, false, now, lease, true)
+			return settleChannelCheckinHuman(ctx, state, status, nil, channelCheckinHumanReasonOf(status, err), now, lease)
 		}
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			return ctx.Err()
@@ -513,7 +564,7 @@ func runChannelCheckinBinding(ctx context.Context, state *model.ChannelCheckinSt
 		return settleChannelCheckinFailure(ctx, state, now, lease)
 	}
 	if status.RequiresHuman {
-		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultRequiresHuman, status.Balance, status.BalanceUnit, false, false, false, now, lease, true)
+		return settleChannelCheckinHuman(ctx, state, status, nil, channelCheckinHumanReasonOf(status, nil), now, lease)
 	}
 	if status.Disabled {
 		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultUnavailable, status.Balance, status.BalanceUnit, false, false, false, now, lease, true)
@@ -591,7 +642,7 @@ func runChannelCheckinBinding(ctx context.Context, state *model.ChannelCheckinSt
 		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultCheckedIn, final.Balance, final.BalanceUnit, advance, false, true, now, lease, true)
 	}
 	if errors.Is(submitErr, ErrChannelCheckinRequiresHuman) {
-		return settleChannelCheckinResult(ctx, state, ChannelCheckinResultRequiresHuman, final.Balance, final.BalanceUnit, false, false, false, now, lease, true)
+		return settleChannelCheckinHuman(ctx, state, final, final.Balance, channelCheckinHumanReasonOf(final, submitErr), now, lease)
 	}
 	if errors.Is(submitErr, ErrChannelCheckinAlreadyDone) {
 		// The site has this period confirmed; confirm it again read-only so a
@@ -731,8 +782,25 @@ func settleChannelCheckinFailure(ctx context.Context, state *model.ChannelChecki
 // and clears the review slot. An automatic transient failure retries at 5,
 // 15, 45 minutes. A manual request keeps its pending action with the backoff
 // or is completed.
+// settleChannelCheckinHuman records a requires_human outcome with the reason
+// the summary surfaces so the console can offer the matching recovery step.
+func settleChannelCheckinHuman(ctx context.Context, state *model.ChannelCheckinState, status ChannelCheckinSiteStatus, balance *float64, reason string, now time.Time, lease model.ChannelCheckinTaskLease) error {
+	unit := status.BalanceUnit
+	if balance == nil {
+		balance, unit = status.Balance, status.BalanceUnit
+	}
+	updates := map[string]any{"last_checked_at": now.Unix(), "result": ChannelCheckinResultRequiresHuman, "human_reason": reason}
+	if balance != nil {
+		updates["balance"], updates["balance_unit"] = *balance, unit
+	}
+	if state.PendingAction != "" {
+		updates["pending_action"], updates["request_id"], updates["pending_next_run_at"], updates["retry_count"] = "", "", int64(0), 0
+	}
+	return applyChannelCheckinSettlement(ctx, state, updates, ChannelCheckinResultRequiresHuman, "", now, lease, true)
+}
+
 func settleChannelCheckinResult(ctx context.Context, state *model.ChannelCheckinState, result string, balance *float64, unit string, confirmed bool, terminal bool, rearm bool, now time.Time, lease model.ChannelCheckinTaskLease, audit bool) error {
-	updates := map[string]any{"last_checked_at": now.Unix(), "result": result}
+	updates := map[string]any{"last_checked_at": now.Unix(), "result": result, "human_reason": ""}
 	if balance != nil {
 		updates["balance"] = *balance
 		updates["balance_unit"] = unit
@@ -780,8 +848,10 @@ func settleChannelCheckinResult(ctx context.Context, state *model.ChannelCheckin
 		updates["plan_version"] = next.PlanVersion
 		updates["review_next_run_at"] = int64(0)
 		updates["scheduled_day"], updates["next_run_at"] = "", 0
-		if day, at, err := NextChannelCheckinRun(next, now, rand.Float64); err == nil {
-			updates["scheduled_day"], updates["next_run_at"] = day, at
+		if !state.Paused {
+			if day, at, err := NextChannelCheckinRun(next, now, rand.Float64); err == nil {
+				updates["scheduled_day"], updates["next_run_at"] = day, at
+			}
 		}
 		updates["retry_count"] = 0
 		return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
@@ -797,12 +867,17 @@ func settleChannelCheckinResult(ctx context.Context, state *model.ChannelCheckin
 		return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
 	}
 	// Automatic result without a fresh confirmation: retry at 5, 15, 45
-	// minutes, recalculating the plan across the period boundary.
+	// minutes, recalculating the plan across the period boundary. A paused
+	// plan never re-arms: the outcome is recorded and the plan version is
+	// still bumped so a later resume starts from a fresh slot.
 	retry := state.RetryCount + 1
 	next := *state
 	next.PlanVersion = state.PlanVersion + 1
 	updates["plan_version"] = next.PlanVersion
 	updates["review_next_run_at"] = int64(0)
+	if state.Paused {
+		return applyChannelCheckinSettlement(ctx, state, updates, result, "", now, lease, audit)
+	}
 	if retry <= 3 {
 		nextAt := now.Add(channelCheckinRetryDelay(retry))
 		updates["retry_count"] = retry
@@ -916,6 +991,7 @@ func persistChannelCheckinBalance(ctx context.Context, target ChannelCheckinTarg
 
 // rearmChannelCheckinPlan computes the next daily slot for a confirmed
 // check-in, bumping plan_version so any stale automatic settlement is rejected.
+// A paused plan stays disarmed: only the pause flag and the version move.
 func rearmChannelCheckinPlan(updates map[string]any, state *model.ChannelCheckinState, now time.Time) error {
 	next := *state
 	next.LastConfirmedAt = now.Unix()
@@ -923,6 +999,9 @@ func rearmChannelCheckinPlan(updates map[string]any, state *model.ChannelCheckin
 	next.PlanVersion = state.PlanVersion + 1
 	updates["plan_version"] = next.PlanVersion
 	updates["review_next_run_at"] = int64(0)
+	if state.Paused {
+		return nil
+	}
 	if state.ScheduledDay != "" {
 		day, at, err := NextChannelCheckinRun(next, now, rand.Float64)
 		if err == nil && day != "" && at > now.Unix() {

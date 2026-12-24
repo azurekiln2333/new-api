@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,51 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/go-redis/redis/v8"
 )
+
+// Check-in account credential field names. The account gateway check-in
+// import (service/account_gateway_checkin.go) owns the stored credential
+// object; these constants keep the login/renewal side reading and writing the
+// same fields without depending on that file.
+const (
+	AccountCredentialSiteURL      = "site_url"
+	AccountCredentialUsername     = "username"
+	AccountCredentialEmail        = "email"
+	AccountCredentialUserID       = "user_id"
+	AccountCredentialPassword     = "password"
+	AccountCredentialAccessToken  = "access_token"
+	AccountCredentialRefreshToken = "refresh_token"
+	AccountCredentialTOTP         = "totp"
+	AccountCredentialAuthMode     = "auth_mode"
+)
+
+// normalizeAccountGatewayTOTP normalizes a stored TOTP secret (bare Base32,
+// otpauth URL, or space-grouped Base32) to the upper-case Base32 form used by
+// channelCheckinTOTP. It is a local fallback; the gateway check-in import
+// service owns the canonical normalization and the same rules are applied.
+func normalizeAccountGatewayTOTP(input string) (string, error) {
+	value := strings.TrimSpace(input)
+	if strings.HasPrefix(strings.ToLower(value), "otpauth://") {
+		parsed, err := url.Parse(value)
+		if err != nil {
+			return "", errors.New("invalid totp secret")
+		}
+		value = parsed.Query().Get("secret")
+	}
+	value = strings.ToUpper(strings.Join(strings.Fields(value), ""))
+	value = strings.TrimRight(value, "=")
+	if value == "" || len(value) > 256 {
+		return "", errors.New("invalid totp secret")
+	}
+	for _, char := range value {
+		if (char < 'A' || char > 'Z') && (char < '2' || char > '7') {
+			return "", errors.New("invalid totp secret")
+		}
+	}
+	if _, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(value); err != nil {
+		return "", errors.New("invalid totp secret")
+	}
+	return value, nil
+}
 
 // Check-in account renewal, ported from azurekiln-gateway-checkin
 // server/engine.js ensure() and the newapi/sub2api gateways. The access token
@@ -60,6 +106,9 @@ type channelCheckinSession struct {
 	ExpiresAt    int64  // unix seconds; 0 means unknown
 	IssuedAt     int64
 	Renewed      bool
+	// SuppliedCode is the one-time second-factor code a human submitted for
+	// this login call only. It stays in memory and is never persisted.
+	SuppliedCode string
 }
 
 func (session *channelCheckinSession) wipe() {
@@ -67,6 +116,7 @@ func (session *channelCheckinSession) wipe() {
 	channelCheckinWipeString(&session.RefreshToken)
 	channelCheckinWipeString(&session.Password)
 	channelCheckinWipeString(&session.TOTP)
+	channelCheckinWipeString(&session.SuppliedCode)
 }
 
 // channelCheckinSessionSource is the credential store seam of the adapter.
@@ -597,6 +647,29 @@ func (adapter *channelCheckinSiteAdapter) totpCode(session channelCheckinSession
 	return code
 }
 
+// secondFactorCode answers a site challenge: the stored TOTP secret is used
+// first when one exists; otherwise, and when the human supplied a code, that
+// in-memory code answers. The code never leaves the login request.
+func (adapter *channelCheckinSiteAdapter) secondFactorCode(session channelCheckinSession) string {
+	if session.TOTP != "" {
+		if code := adapter.totpCode(session); code != "" {
+			return code
+		}
+	}
+	return session.SuppliedCode
+}
+
+// channelCheckinLoginChallengeFailed classifies a challenge the site still
+// wants after a second-factor code was submitted. A site-side marker (Turnstile,
+// captcha, passkey) can never be answered with a code; anything else means the
+// submitted code did not satisfy the challenge.
+func channelCheckinLoginChallengeFailed(response channelCheckinHTTPResult) error {
+	if channelCheckinBodyLoginChallenge(response.Body) || channelCheckinBodyNeedsHuman(response.Body) {
+		return channelCheckinSiteChallenge()
+	}
+	return ErrChannelCheckinRequiresHuman
+}
+
 func (adapter *channelCheckinSiteAdapter) loginSub2APISession(ctx context.Context, target ChannelCheckinTarget, session channelCheckinSession) (channelCheckinSession, error) {
 	identity := strings.TrimSpace(session.Email)
 	// sub2api logs in with the email; the gateway's username field carries it.
@@ -624,7 +697,7 @@ func (adapter *channelCheckinSiteAdapter) loginSub2APISession(ctx context.Contex
 	}
 	if requires2FA, _ := channelCheckinOptionalBool(data["requires_2fa"]); requires2FA {
 		tempToken := channelCheckinCredentialToken(data["temp_token"])
-		code := adapter.totpCode(session)
+		code := adapter.secondFactorCode(session)
 		if tempToken == "" {
 			return channelCheckinSession{}, ErrChannelCheckinSiteRequest
 		}
@@ -641,6 +714,9 @@ func (adapter *channelCheckinSiteAdapter) loginSub2APISession(ctx context.Contex
 			return channelCheckinSession{}, err
 		}
 		if err := channelCheckinClassifyLoginResponse(response); err != nil {
+			if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+				return channelCheckinSession{}, channelCheckinLoginChallengeFailed(response)
+			}
 			return channelCheckinSession{}, err
 		}
 		if data, err = parseSub2APIEnvelope(response.Body); err != nil {
@@ -712,9 +788,9 @@ func (adapter *channelCheckinSiteAdapter) loginNewAPISession(ctx context.Context
 		// Only a 2FA method can be completed automatically; a Passkey-only
 		// site needs a human.
 		if !channelCheckinNewAPIHasTOTPMethod(data["methods"]) {
-			return channelCheckinSession{}, ErrChannelCheckinRequiresHuman
+			return channelCheckinSession{}, channelCheckinSiteChallenge()
 		}
-		code := adapter.totpCode(session)
+		code := adapter.secondFactorCode(session)
 		if code == "" {
 			return channelCheckinSession{}, ErrChannelCheckinRequiresHuman
 		}
@@ -722,7 +798,7 @@ func (adapter *channelCheckinSiteAdapter) loginNewAPISession(ctx context.Context
 			return channelCheckinSession{}, err
 		}
 	} else if requires2FA, _ := channelCheckinOptionalBool(data["require_2fa"]); requires2FA {
-		code := adapter.totpCode(session)
+		code := adapter.secondFactorCode(session)
 		if code == "" {
 			return channelCheckinSession{}, ErrChannelCheckinRequiresHuman
 		}
@@ -877,7 +953,14 @@ func (adapter *channelCheckinSiteAdapter) newAPIVerifyFlow(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	return channelCheckinNewAPIChallengeResponse(response)
+	if data, err := channelCheckinNewAPIChallengeResponse(response); err != nil {
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return nil, channelCheckinLoginChallengeFailed(response)
+		}
+		return nil, err
+	} else {
+		return data, nil
+	}
 }
 
 func (adapter *channelCheckinSiteAdapter) newAPILegacy2FA(ctx context.Context, target ChannelCheckinTarget, code string) (map[string]common.RawMessage, error) {
@@ -890,7 +973,14 @@ func (adapter *channelCheckinSiteAdapter) newAPILegacy2FA(ctx context.Context, t
 	if err != nil {
 		return nil, err
 	}
-	return channelCheckinNewAPIChallengeResponse(response)
+	if data, err := channelCheckinNewAPIChallengeResponse(response); err != nil {
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return nil, channelCheckinLoginChallengeFailed(response)
+		}
+		return nil, err
+	} else {
+		return data, nil
+	}
 }
 
 func channelCheckinNewAPIChallengeResponse(response channelCheckinHTTPResult) (map[string]common.RawMessage, error) {
@@ -911,7 +1001,7 @@ func parseNewAPILoginEnvelope(body []byte) (map[string]common.RawMessage, error)
 	}
 	if envelope.Success == nil || !*envelope.Success {
 		if channelCheckinHumanMessage(envelope.Message) {
-			return nil, ErrChannelCheckinRequiresHuman
+			return nil, channelCheckinSiteChallenge()
 		}
 		return nil, errChannelCheckinRenewAuth
 	}
@@ -932,7 +1022,7 @@ func channelCheckinClassifyLoginResponse(response channelCheckinHTTPResult) erro
 		return ErrChannelCheckinSiteRequest
 	}
 	if channelCheckinBodyNeedsHuman(response.Body) || channelCheckinBodyLoginChallenge(response.Body) {
-		return ErrChannelCheckinRequiresHuman
+		return channelCheckinSiteChallenge()
 	}
 	switch response.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest:
@@ -969,7 +1059,7 @@ func parseSub2APIEnvelope(body []byte) (map[string]common.RawMessage, error) {
 	}
 	if !channelCheckinSuccessCode(envelope.Code) {
 		if channelCheckinBodyLoginChallenge(body) {
-			return nil, ErrChannelCheckinRequiresHuman
+			return nil, channelCheckinSiteChallenge()
 		}
 		return nil, errChannelCheckinRenewAuth
 	}

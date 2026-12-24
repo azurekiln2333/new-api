@@ -763,9 +763,9 @@ func requestChannelCheckin(c *gin.Context, action string) {
 	// authorized administrator already saved; they never choose the account.
 	// Creating or changing the binding is a sensitive channel change together
 	// with an account selection: the caller needs ChannelSensitiveWrite (and a
-	// token scope carrying it), a live root dashboard session, and a fresh
-	// proof for the exact account being bound, matching the account management
-	// boundary. Rejections write a response and persist nothing.
+	// token scope carrying it) and a live root dashboard session, matching the
+	// account management boundary. Binding no longer asks for a second-factor
+	// proof. Rejections write a response and persist nothing.
 	actorID, actorRole := c.GetInt("id"), c.GetInt("role")
 	meta := model.CheckinAuditMeta{ActorUserId: actorID, ActorRole: actorRole, AuthMethod: "session"}
 	now := time.Now()
@@ -788,12 +788,7 @@ func requestChannelCheckin(c *gin.Context, action string) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
 			return false
 		}
-		context, marshalErr := common.Marshal(service.AccountManageContext{Action: "update", IDs: []int{accountID}})
-		if marshalErr != nil {
-			common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Channel check-in binding is invalid"))
-			return false
-		}
-		return middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) != nil
+		return true
 	})
 	if err != nil {
 		if c.Writer.Written() {
@@ -824,6 +819,132 @@ func requestChannelCheckin(c *gin.Context, action string) {
 }
 
 const channelCheckinTaskType = "channel_checkin"
+
+// channelCheckinChannel loads the channel named by the :id path and writes
+// the shared error response when it is invalid or missing.
+func channelCheckinChannel(c *gin.Context) (*model.Channel, bool) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		channelCheckinError(c, http.StatusBadRequest, "Invalid channel id")
+		return nil, false
+	}
+	channel, err := model.GetChannelById(id, false)
+	if err != nil || channel == nil {
+		channelCheckinError(c, http.StatusNotFound, "Channel not found")
+		return nil, false
+	}
+	return channel, true
+}
+
+// readChannelCheckinBody reads the bounded JSON body into target. An empty body
+// leaves target untouched; false means a read, size or decode error was written.
+func readChannelCheckinBody(c *gin.Context, target any) bool {
+	if c.Request.Body == nil {
+		return true
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		channelCheckinError(c, http.StatusBadRequest, "Invalid request body")
+		return false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return true
+	}
+	if common.Unmarshal(body, target) != nil {
+		channelCheckinError(c, http.StatusBadRequest, "Invalid request body")
+		return false
+	}
+	return true
+}
+
+// SaveChannelCheckinSchedule replaces the automatic plan of the channel's
+// bound check-in account. All four plan fields are required; an omitted field
+// or an invalid value is a 400 and a channel without a live binding is a 409.
+// The saved plan recomputes the next run with NextChannelCheckinRun; a check-in
+// already running is untouched.
+func SaveChannelCheckinSchedule(c *gin.Context) {
+	channel, ok := channelCheckinChannel(c)
+	if !ok {
+		return
+	}
+	var raw map[string]common.RawMessage
+	if !readChannelCheckinBody(c, &raw) {
+		return
+	}
+	for _, field := range []string{"daily_time", "time_zone", "jitter_minutes", "paused"} {
+		if _, present := raw[field]; !present {
+			channelCheckinError(c, http.StatusBadRequest, "Missing schedule field")
+			return
+		}
+	}
+	var input struct {
+		DailyTime     string `json:"daily_time"`
+		TimeZone      string `json:"time_zone"`
+		JitterMinutes int    `json:"jitter_minutes"`
+		Paused        bool   `json:"paused"`
+	}
+	encoded, marshalErr := common.Marshal(raw)
+	if marshalErr != nil || common.Unmarshal(encoded, &input) != nil {
+		channelCheckinError(c, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	schedule, err := service.ValidateChannelCheckinSchedule(input.DailyTime, input.TimeZone, input.JitterMinutes, input.Paused)
+	if err != nil {
+		channelCheckinError(c, http.StatusBadRequest, "Invalid channel check-in schedule")
+		return
+	}
+	actorID, actorRole := c.GetInt("id"), c.GetInt("role")
+	meta := model.CheckinAuditMeta{ActorUserId: actorID, ActorRole: actorRole, AuthMethod: "session"}
+	state, err := service.SaveChannelCheckinSchedule(c.Request.Context(), channel, schedule, time.Now(), meta)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrChannelCheckinNotConfigured):
+			channelCheckinError(c, http.StatusConflict, "Channel check-in is not configured")
+		default:
+			channelCheckinError(c, http.StatusInternalServerError, "Channel check-in schedule is unavailable")
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": service.ChannelCheckinSummaryOf(state)})
+}
+
+// LoginChannelCheckin re-authenticates the channel's bound check-in account
+// with a one-time second-factor code a human supplied. The code is never
+// stored, logged or audited. The response is the refreshed summary.
+func LoginChannelCheckin(c *gin.Context) {
+	channel, ok := channelCheckinChannel(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		Code string `json:"code"`
+	}
+	if !readChannelCheckinBody(c, &input) {
+		return
+	}
+	actorID, actorRole := c.GetInt("id"), c.GetInt("role")
+	meta := model.CheckinAuditMeta{ActorUserId: actorID, ActorRole: actorRole, AuthMethod: "session"}
+	state, _, err := service.LoginChannelCheckin(c.Request.Context(), channel, time.Now(), input.Code, meta)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrChannelCheckinNotConfigured):
+			channelCheckinError(c, http.StatusConflict, "Channel check-in is not configured")
+		case errors.Is(err, service.ErrChannelCheckinLoginRateLimited):
+			channelCheckinError(c, http.StatusTooManyRequests, "Too many failed attempts, try again later")
+		case errors.Is(err, service.ErrChannelCheckinLoginCodeInvalid):
+			channelCheckinError(c, http.StatusBadRequest, "Invalid verification code")
+		case errors.Is(err, service.ErrChannelCheckinLoginCredentials):
+			channelCheckinError(c, http.StatusBadRequest, "Account credentials are invalid")
+		case errors.Is(err, service.ErrChannelCheckinSiteChallenge):
+			channelCheckinError(c, http.StatusConflict, "Complete the site verification on the site")
+		default:
+			channelCheckinError(c, http.StatusBadGateway, "Channel check-in site request failed")
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": service.ChannelCheckinSummaryOf(state)})
+}
 
 // GetChannelKey 获取渠道密钥（需要通过安全验证中间件）
 // 此函数依赖 SecureVerificationRequired 中间件，确保用户已通过安全验证

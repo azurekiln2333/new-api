@@ -42,14 +42,16 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { AccountsMutateDrawer } from '@/features/accounts/components/accounts-mutate-drawer'
+import { getAccount } from '@/features/accounts/api'
 import {
   CHECKIN_SCHEDULE_DEFAULTS,
   openCheckinImport,
   openSiteAccountCreate,
-  openSiteAccountEdit,
   type SiteAccountPlatform,
 } from '@/features/accounts/lib/site-account'
 import { accountsMatchingSite } from '@/features/accounts/lib/site-url'
+import type { Account } from '@/features/accounts/types'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
@@ -745,6 +747,7 @@ function CheckinHumanReason(props: {
   reason: string
   result: string
   accountId?: number
+  onEditSiteAccount: (accountId?: number) => void
   onLogin: (summary: ChannelCheckinSummary) => void
 }) {
   const { t } = useTranslation()
@@ -860,12 +863,7 @@ function CheckinHumanReason(props: {
             variant='outline'
             size='sm'
             disabled={!props.canOperate || !props.canBind}
-            onClick={() =>
-              openSiteAccountEdit({
-                platform: props.siteType,
-                siteUrl: props.siteUrl,
-              })
-            }
+            onClick={() => props.onEditSiteAccount()}
           >
             {t('Edit site account')}
           </Button>
@@ -885,13 +883,7 @@ function CheckinHumanReason(props: {
         variant='outline'
         size='sm'
         disabled={!props.canOperate || !props.canBind}
-        onClick={() =>
-          openSiteAccountEdit({
-            platform: props.siteType,
-            siteUrl: props.siteUrl,
-            accountId: props.accountId,
-          })
-        }
+        onClick={() => props.onEditSiteAccount(props.accountId)}
       >
         {t('Edit site account')}
       </Button>

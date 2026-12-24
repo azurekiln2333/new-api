@@ -2208,6 +2208,100 @@ describe('ChannelDetailsDrawer', () => {
     }
   })
 
+  it('opens the site account edit drawer from the channel panel without the accounts page mounted', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        result: 'requires_human',
+        human_reason: 'credentials_invalid',
+        account_id: 41,
+      })
+    )
+    const siteAccount = {
+      id: 41,
+      name: 'bound-site-account',
+      platform: 'newapi',
+      type: 'upstream',
+      status: 'active',
+      credentials_masked: {
+        site_url: 'https://site.example.invalid',
+        username: 'bound-user',
+        password: 'set',
+      },
+    }
+    let resolveAccount!: (value: unknown) => void
+    const pending = new Promise((resolve) => {
+      resolveAccount = resolve
+    })
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/account/41') {
+        await pending
+        return { data: { success: true, data: siteAccount } }
+      }
+      throw new Error(`unexpected get: ${url}`)
+    })
+    renderDrawer({
+      channel: {
+        ...channel,
+        site_type: 'newapi',
+        base_url: 'https://site.example.invalid',
+      },
+    })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const user = userEvent.setup()
+    await user.click(
+      within(panel).getByRole('button', { name: 'Edit site account' })
+    )
+    // The account is loaded before the drawer opens: a loading state is shown
+    // while the request is in flight, then the edit form once it resolves.
+    expect(
+      await screen.findByRole('status', { name: 'Loading account' })
+    ).toBeVisible()
+    resolveAccount(undefined)
+    const drawer = await screen.findByRole('dialog', { name: 'Edit account' })
+    expect(await within(drawer).findByLabelText('Site address')).toHaveValue(
+      'https://site.example.invalid'
+    )
+    expect(get).toHaveBeenCalledWith('/api/account/41')
+  })
+
+  it('shows the server reason when the bound site account cannot be loaded for editing', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        result: 'requires_human',
+        human_reason: 'credentials_invalid',
+        account_id: 41,
+      })
+    )
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/account/41') {
+        throw Object.assign(new Error('account not found'), {
+          response: { status: 404 },
+        })
+      }
+      throw new Error(`unexpected get: ${url}`)
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const user = userEvent.setup()
+    await user.click(
+      within(panel).getByRole('button', { name: 'Edit site account' })
+    )
+    expect(
+      await screen.findByText('account not found')
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit account' })
+    ).not.toBeInTheDocument()
+  })
+
   it('shows requires-human and unavailable as states without offering a submit', async () => {
     const summary = checkinSummary({ result: 'requires_human' })
     mockDetailApi(usageWithModels, () => channel, summary)
