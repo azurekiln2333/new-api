@@ -393,13 +393,13 @@ func parseClashProviders(entries []map[string]any, nodeNames, groupNames map[str
 		if value, ok := entry["path"].(string); ok && len(value) <= 1024 && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl) {
 			provider.Path = value
 		}
-		if value, ok := entry["filter"].(string); ok && len(value) <= 1024 {
+		if value, ok := entry["filter"].(string); ok && len(value) <= 4096 {
 			if _, err := regexp.Compile(value); err != nil {
 				return nil, ErrClashSubscriptionInvalid
 			}
 			provider.Filter = value
 		}
-		if value, ok := entry["exclude-filter"].(string); ok && len(value) <= 1024 {
+		if value, ok := entry["exclude-filter"].(string); ok && len(value) <= 4096 {
 			if _, err := regexp.Compile(value); err != nil {
 				return nil, ErrClashSubscriptionInvalid
 			}

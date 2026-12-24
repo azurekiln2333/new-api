@@ -273,7 +273,13 @@ func syncSubscriptionEgressGroupsTx(tx *gorm.DB, subscription *model.ProxySubscr
 		sourceKey := exportedEgressGroupKey(entry.Source)
 		existingGroup, exists := existingBySource[sourceKey]
 		entry.Exists = exists
+		// A group that already exists keeps being synced unless the caller
+		// names a selection that excludes it: omitting a group from an explicit
+		// list does not mean "drop it".
 		entry.Selected = selectAll || selected[entry.Source]
+		if exists && !entry.Selected {
+			entry.Selected = true
+		}
 		if !entry.Selected {
 			plan = append(plan, entry)
 			continue

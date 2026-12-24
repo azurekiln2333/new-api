@@ -231,7 +231,6 @@ func buildClashSubscriptionArtifacts(ctx context.Context, tx *gorm.DB, subscript
 			}
 			if groupUsesProvider(official, group.SourceName, provider.Name) {
 				plan.Use = append(plan.Use, provider.Name)
-				plan.Members = append(plan.Members, provider.Names...)
 			}
 		}
 		if group.Selected != "" && !group.Direct {
@@ -260,6 +259,21 @@ func buildClashSubscriptionArtifacts(ctx context.Context, tx *gorm.DB, subscript
 			}
 		}
 		artifacts.Proxies = append(artifacts.Proxies, definition)
+	}
+	for i := range artifacts.Providers {
+		provider := &artifacts.Providers[i]
+		if provider.DialerProxy == "" || len(provider.Names) == 0 {
+			continue
+		}
+		definition, ok := proxies[provider.Names[0]]
+		if !ok {
+			continue
+		}
+		targets := clashMappingDialers(definition)
+		if len(targets) == 0 {
+			continue
+		}
+		provider.DialerProxy = resolveClashDialer(provider.Names[0], targets, groupProxy, nodeByName, proxies)
 	}
 	return artifacts, nil
 }
