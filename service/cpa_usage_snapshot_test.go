@@ -444,10 +444,16 @@ func TestCPAMultiSourceLegacySnapshotIsNotEmpty(t *testing.T) {
 	second := model.CPASource{Name: "second", BaseURL: upstream.server.URL, SealedKey: sealCPAUsageTestKey(t, key), Enabled: true, Revision: "rev-second", CreatedTime: 1, UpdatedTime: 1}
 	require.NoError(t, database.Create(&first).Error)
 	require.NoError(t, database.Create(&second).Error)
-	require.NoError(t, database.Create(&model.Option{Key: "cpa.settings", Value: `{"revision":"rev-legacy","base_url":"","cache_generation":""}`}).Error)
+	legacyKey, err := common.SealSecret([]byte(key), "options/cpa.management_key")
+	require.NoError(t, err)
+	require.NoError(t, database.Create(&[]model.Option{
+		{Key: "cpa.base_url", Value: upstream.server.URL},
+		{Key: "cpa.management_key", Value: legacyKey},
+		{Key: "cpa.dispatch_state", Value: `{"revision":"rev-legacy"}`},
+	}).Error)
 
 	client := &CPAClient{Database: database}
-	_, err := client.RefreshCredentialUsageWithSnapshot(context.Background(), first.Id, first.Revision, "kimi-row", true)
+	_, err = client.RefreshCredentialUsageWithSnapshot(context.Background(), first.Id, first.Revision, "kimi-row", true)
 	require.NoError(t, err)
 
 	listed, err := client.ListCredentials(context.Background())
@@ -660,4 +666,14 @@ func TestCPAUsageRefreshPullsCredentialsWithoutSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, refreshed, "fresh rows are not pulled again")
 	assert.Len(t, upstream.calls(), 2)
+}
+
+func TestRequestCPAUsageRefreshJoinsTheQueuedRun(t *testing.T) {
+	database := newCPAUsageStore(t)
+	require.NoError(t, database.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}))
+	RequestCPAUsageRefresh(context.Background())
+	RequestCPAUsageRefresh(context.Background())
+	var count int64
+	require.NoError(t, database.Model(&model.SystemTask{}).Where("type = ?", cpaUsageRefreshTaskType).Count(&count).Error)
+	assert.EqualValues(t, 1, count, "saving two sources in a row queues one run")
 }

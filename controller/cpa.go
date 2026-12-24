@@ -269,9 +269,9 @@ func CreateCPASource(c *gin.Context) {
 		writeCPAError(c, err)
 		return
 	}
-	// Pull usage once right away, without waiting for the 30-minute schedule.
+	// Pull usage once right away, without waiting for the schedule.
 	if created.Enabled {
-		service.RefreshCPAUsageForNewSource(model.DB, created.Id)
+		service.RequestCPAUsageRefresh(c.Request.Context())
 	}
 	markAuditLogged(c)
 	common.ApiSuccess(c, created)
@@ -341,7 +341,7 @@ func UpdateCPASource(c *gin.Context) {
 	// Saving starts a new revision that hides the stored usage, so pull it again
 	// instead of leaving the page empty until the next scheduled run.
 	if saved.Enabled {
-		service.RefreshCPAUsageForNewSource(model.DB, id)
+		service.RequestCPAUsageRefresh(c.Request.Context())
 	}
 	markAuditLogged(c)
 	common.ApiSuccess(c, saved)

@@ -75,45 +75,15 @@ func (cpaUsageRefreshHandler) Run(ctx context.Context, task *model.SystemTask, r
 	}
 }
 
-// RefreshCPAUsageForNewSource pulls usage once right after a CPA source is
-// added or re-enabled, without waiting for the 30-minute schedule. It refreshes
-// the newest source first (the one just saved), then continues with any other
-// stale rows the cycle would pick up. It is a no-op on a non-master node or
-// when no source is enabled, so a new source follows the same single-owner rule
-// as the schedule.
-//
-// The call runs on its own goroutine, never on the request path that created
-// the source, and is bounded to 60 seconds. Errors are logged, never returned
-// to the browser request that triggered it.
-func RefreshCPAUsageForNewSource(database *gorm.DB, newestSourceID int) {
-	if !common.IsMasterNode || database == nil || newestSourceID <= 0 {
-		return
+// RequestCPAUsageRefresh asks the system task runner for a refresh cycle now,
+// so a source that was just added, enabled or edited shows usage without
+// waiting for the schedule. It joins a run that is already queued, and the
+// runner owns the work, so it never competes with the browser request that
+// saved the source.
+func RequestCPAUsageRefresh(ctx context.Context) {
+	if _, _, err := EnqueueSystemTask(cpaUsageRefreshTaskType, nil); err != nil {
+		logger.LogWarn(ctx, common.LogText("cpa usage refresh could not be queued: %v", err))
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		client := &CPAClient{Database: database}
-		source, err := model.GetCPASource(ctx, newestSourceID, database)
-		if err != nil || !source.Enabled || source.BaseURL == "" {
-			return
-		}
-		listed, err := client.ListSourceCredentials(ctx, newestSourceID)
-		if err != nil {
-			logger.LogWarn(ctx, common.LogText("cpa usage refresh after new source failed: %v", err))
-			return
-		}
-		for _, credential := range listed.Items {
-			if ctx.Err() != nil {
-				return
-			}
-			if credential.Disabled || !CPAUsageSupported(credential.Provider) {
-				continue
-			}
-			if _, err := client.RefreshCredentialUsageWithSnapshot(ctx, newestSourceID, source.Revision, credential.AuthIndex, true); err != nil {
-				logger.LogWarn(ctx, common.LogText("cpa usage refresh after new source failed: %v", err))
-			}
-		}
-	}()
 }
 
 func init() {
