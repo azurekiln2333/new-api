@@ -264,7 +264,7 @@ for (const width of [1440, 390]) {
         const cpa = body.cpa ?? []
         const items = cpa.map((item) => {
           if (stopped) {
-            return { ...item, kind: 'cpa', success: false, error_class: 'uncertain', message: 'Please try again later.' }
+            return { ...item, kind: 'cpa', success: false, code: 'CPA_OUTCOME_UNKNOWN', error_class: 'uncertain', message: 'Please try again later.' }
           }
           return { ...item, kind: 'cpa', success: true, usage_snapshot: { usage: { fetched_at: 101, five_hour: { utilization, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 73 } }, fetched_at: 101 } }
         })
@@ -283,10 +283,36 @@ for (const width of [1440, 390]) {
       await expect(row.getByText('CPA · Primary CPA', { exact: true })).toBeVisible()
       await expect(row.getByText('Usage has not been fetched', { exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Create account', exact: true })).toBeVisible()
+      // Design 12-24 rule 4: CPA rows are icon-only buttons named by their
+      // aria-label; rule 9: at 390 each row is a single-column card.
+      const claudeRefresh = row.getByRole('button', { name: 'Refresh usage for Synthetic CPA Claude', exact: true })
+      const claudeManage = row.getByRole('button', { name: 'Manage source', exact: true })
+      await expect(claudeRefresh).toHaveAttribute('aria-label', 'Refresh usage for Synthetic CPA Claude')
+      await expect(claudeRefresh).toHaveText('')
+      await expect(claudeManage).toHaveAttribute('aria-label', 'Manage source')
+      await expect(claudeManage).toHaveText('')
+      if (width === 390) {
+        await expect(page.getByRole('columnheader')).toHaveCount(0)
+        const cardBox = (await row.boundingBox())!
+        expect(cardBox.width).toBeLessThanOrEqual(width)
+        expect(cardBox.x).toBeGreaterThanOrEqual(0)
+        expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width)
+        await expect(row.evaluate((element) => element.scrollWidth <= element.clientWidth)).resolves.toBe(true)
+        const actionBoxes = await Promise.all([claudeRefresh, claudeManage].map(async (button) => (await button.boundingBox())!))
+        expect(actionBoxes.every((box) => box.x >= cardBox.x && box.x + box.width <= cardBox.x + cardBox.width)).toBe(true)
+      }
 
       await row.getByRole('button', { name: 'Refresh usage for Synthetic CPA Claude', exact: true }).click()
       await expect(row.getByRole('progressbar', { name: '5h', exact: true })).toHaveAttribute('aria-valuenow', '0')
       await expect(row.getByText('0%', { exact: true })).toBeVisible()
+      if (width === 390) {
+        // Rule 9: the usage meter stays inside the single-column card.
+        const cardBox = (await row.boundingBox())!
+        const barBox = (await row.getByRole('progressbar', { name: '5h', exact: true }).boundingBox())!
+        expect(barBox.width).toBeGreaterThan(0)
+        expect(barBox.x + barBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
+        await expect(page.getByRole('columnheader')).toHaveCount(0)
+      }
 
       // Open CPA sources dialog, add a SECOND CPA source, and test BEFORE saving
       // without step-up. Saving the first management key requires a password
@@ -318,6 +344,8 @@ for (const width of [1440, 390]) {
       const secondRow = page.getByRole(rowRole, { name: /Synthetic CPA Codex/ })
       await expect(secondRow).toBeVisible()
       await expect(secondRow.getByText('CPA · cpa.azurekiln.cn', { exact: true })).toBeVisible()
+      await expect(secondRow.getByRole('button', { name: 'Refresh usage for Synthetic CPA Codex', exact: true })).toHaveAttribute('aria-label', 'Refresh usage for Synthetic CPA Codex')
+      await expect(secondRow.getByRole('button', { name: 'Manage source', exact: true })).toHaveAttribute('aria-label', 'Manage source')
 
       // Trigger unknown outcome on source 1, verify non-blocking alert, and recover via CPA sources dialog without 2FA.
       stopped = true
@@ -426,6 +454,13 @@ test('mixed account pages fill the last local page before continuing with CPA ro
           page: Number(params.get('p') ?? 1),
           page_size: size,
           groups: [],
+          stats: {
+            all: rows.length,
+            normal: rows.filter((row) => row.status === 'active').length,
+            abnormal: rows.filter((row) => row.status === 'error').length,
+            disabled: rows.filter((row) => row.status === 'disabled').length,
+            hidden: 0,
+          },
           errors: [],
         },
       },
@@ -448,6 +483,7 @@ test('mixed account pages fill the last local page before continuing with CPA ro
   const next = page.getByRole('button', { name: 'Go to next page', exact: true })
   const rows = page.getByRole('row', { name: /^(Details #\d+: Local|CPA) row / })
   await expect(page.getByRole('group', { name: 'Account statistics', exact: true }).getByText('41', { exact: true })).toBeVisible()
+  await expect(page.getByText('Statistics cover all matching credentials', { exact: true })).toBeVisible()
   await expect(rows).toHaveCount(20)
   await expect(rows.last()).toHaveAccessibleName('Details #20: Local row 20')
   await next.click()
