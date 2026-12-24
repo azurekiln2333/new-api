@@ -1595,8 +1595,6 @@ func TestScheduledChangedKeyDiscardsAllResults(t *testing.T) {
 	assert.Zero(t, notices.Load())
 }
 
-
-
 func TestScheduledDisableDuringTimerRunsOnNextScan(t *testing.T) {
 	useNodeSync(t)
 	entered, release := make(chan struct{}), make(chan struct{})
