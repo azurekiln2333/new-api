@@ -68,6 +68,29 @@ export function ProxyNodeEnableButton(props: { node: ProxyNode }) {
     settings.isSuccess && settings.data.controller_url.trim() !== ''
   const canDisable = props.node.enabled
   const canEnable = enabled && props.node.supported
+  if (!props.node.enabled && props.node.engine_status === 'failed') {
+    return (
+      <div className='space-y-1 text-end'>
+        <Button
+          size='sm'
+          variant='outline'
+          disabled={mutation.isPending || !props.node.supported}
+          aria-label={t('Retry {{name}}', { name: props.node.name })}
+          onClick={() => {
+            setMutationError(null)
+            mutation.mutate()
+          }}
+        >
+          {t('Retry')}
+        </Button>
+        {mutation.isError && (
+          <span role='alert' className='text-destructive block text-xs'>
+            {mutationError || t('Failed to update node')}
+          </span>
+        )}
+      </div>
+    )
+  }
   return (
     <div className='space-y-1 text-end'>
       <Button
@@ -86,9 +109,9 @@ export function ProxyNodeEnableButton(props: { node: ProxyNode }) {
         {t(props.node.enabled ? 'Disable' : 'Enable')}
       </Button>
       {mutation.isError && (
-        <p role='alert' className='text-destructive text-xs'>
+        <span role='alert' className='text-destructive block text-xs'>
           {mutationError || t('Failed to update node')}
-        </p>
+        </span>
       )}
     </div>
   )

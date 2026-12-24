@@ -10368,5 +10368,18 @@
   "Sort: Name": "Сортировка: название",
   "Sort: Latency": "Сортировка: задержка",
   "Sort: Bound accounts": "Сортировка: привязанные аккаунты",
-  "Connection test failed": "Не удалось выполнить проверку подключения"
+  "Connection test failed": "Не удалось выполнить проверку подключения",
+  "Testing...": "Проверка...",
+  "Via group {{group}} (current {{node}})": "Через группу {{group}} (текущий {{node}})",
+  "Via group {{group}}": "Через группу {{group}}",
+  "Some nodes failed to synchronize: {{names}}": "Не удалось синхронизировать узлы: {{names}}",
+  "Test all finished: {{passed}} passed, {{failed}} failed": "Проверка завершена: успешно {{passed}}, ошибок {{failed}}",
+  "Not enabled yet": "Ещё не включено",
+  "Failed to test proxies": "Не удалось проверить прокси",
+  "Via group {{group}} (current Direct)": "Через группу {{group}} (текущий Direct)",
+  "Retry {{name}}": "Повторить {{name}}",
+  "Sync group {{name}}": "Синхронизировать группу {{name}}",
+  "Failure reason": "Причина сбоя",
+  "Test all": "Проверить все",
+  "Engine settings": "Настройки движка"
 }

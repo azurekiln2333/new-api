@@ -10368,5 +10368,18 @@
   "Sort: Name": "並び替え：名前",
   "Sort: Latency": "並び替え：レイテンシ",
   "Sort: Bound accounts": "並び替え：バインド済みアカウント数",
-  "Connection test failed": "接続テストに失敗しました"
+  "Connection test failed": "接続テストに失敗しました",
+  "Testing...": "テスト中...",
+  "Via group {{group}} (current {{node}})": "グループ {{group}} 経由（現在 {{node}}）",
+  "Via group {{group}}": "グループ {{group}} 経由",
+  "Some nodes failed to synchronize: {{names}}": "一部のノードの同期に失敗しました：{{names}}",
+  "Test all finished: {{passed}} passed, {{failed}} failed": "全テスト完了：{{passed}} 成功、{{failed}} 失敗",
+  "Not enabled yet": "まだ有効化されていません",
+  "Failed to test proxies": "プロキシのテストに失敗しました",
+  "Via group {{group}} (current Direct)": "グループ {{group}} 経由（現在 Direct）",
+  "Retry {{name}}": "{{name}} を再試行",
+  "Sync group {{name}}": "グループ {{name}} を同期",
+  "Failure reason": "失敗理由",
+  "Test all": "すべてテスト",
+  "Engine settings": "エンジン設定"
 }

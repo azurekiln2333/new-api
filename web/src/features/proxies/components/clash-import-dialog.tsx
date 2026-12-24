@@ -11,7 +11,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { markServerErrorHandled } from '@/lib/handle-server-error'
 
-import { batchSetProxyNodesEnabled, getMihomoSettings, getProxyNodes, importClash, previewClash } from '../api'
+import {
+  batchSetProxyNodesEnabled,
+  getMihomoSettings,
+  getProxyNodes,
+  importClash,
+  previewClash,
+} from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import type { ClashGroupPreview, ClashImportResult } from '../types'
 
@@ -81,8 +87,11 @@ export function ClashImportDialog(props: {
         )
         if (previewVersion.current !== version) return
         setPreview(result)
+        // Every planned group (new and already existing) is checked by default so
+        // the preview matches what the import will do; unchecking an existing
+        // group stops it from being synced.
         setGroupSelection(
-          new Set(result.group_plan.filter((entry) => !entry.exists).map((entry) => entry.source_name))
+          new Set(result.group_plan.map((entry) => entry.source_name))
         )
       } catch (failure) {
         if (previewVersion.current !== version) return
@@ -119,7 +128,7 @@ export function ClashImportDialog(props: {
       try {
         const selectedGroups = preview
           ? preview.group_plan
-              .filter((entry) => !entry.exists && groupSelection.has(entry.source_name))
+              .filter((entry) => groupSelection.has(entry.source_name))
               .map((entry) => entry.source_name)
           : undefined
         imported = await importClash(
@@ -127,7 +136,9 @@ export function ClashImportDialog(props: {
             name: name.trim(),
             source,
             ...(source === 'url' ? { url: url.trim() } : { data: yaml }),
-            ...(preview && selectedGroups ? { group_selection: selectedGroups } : {}),
+            ...(preview && selectedGroups
+              ? { group_selection: selectedGroups }
+              : {}),
           },
           authorized.proof,
           authorized.request.signal
@@ -148,18 +159,30 @@ export function ClashImportDialog(props: {
           } finally {
             settingsRequest.finish()
           }
-          const nodes = await getProxyNodes(imported.subscription_id, 1, undefined, {
-            sort: 'name',
-            order: 'asc',
-          })
+          const nodes = await getProxyNodes(
+            imported.subscription_id,
+            1,
+            undefined,
+            {
+              sort: 'name',
+              order: 'asc',
+            }
+          )
           const ids = engineEnabled
-            ? nodes.items.filter((node) => node.supported).map((node) => node.id)
+            ? nodes.items
+                .filter((node) => node.supported)
+                .map((node) => node.id)
             : []
           if (ids.length > 0) {
             const batch = await session.authorize('node_enable_batch', ids)
             if (batch && session.isCurrent()) {
               try {
-                await batchSetProxyNodesEnabled(ids, true, batch.proof, batch.request.signal)
+                await batchSetProxyNodesEnabled(
+                  ids,
+                  true,
+                  batch.proof,
+                  batch.request.signal
+                )
               } finally {
                 batch.request.finish()
               }
@@ -324,23 +347,27 @@ export function ClashImportDialog(props: {
                 </p>
                 <ul className='space-y-1'>
                   {preview.group_plan.map((entry) => (
-                    <li key={entry.source_name} className='flex items-center gap-2'>
-                      {!entry.exists && (
-                        <Checkbox
-                          checked={groupSelection.has(entry.source_name)}
-                          aria-label={t('Create group {{name}}', {
-                            name: entry.name,
-                          })}
-                          onCheckedChange={(value) =>
-                            setGroupSelection((previous) => {
-                              const next = new Set(previous)
-                              if (value === true) next.add(entry.source_name)
-                              else next.delete(entry.source_name)
-                              return next
-                            })
-                          }
-                        />
-                      )}
+                    <li
+                      key={entry.source_name}
+                      className='flex items-center gap-2'
+                    >
+                      <Checkbox
+                        checked={groupSelection.has(entry.source_name)}
+                        aria-label={t(
+                          entry.exists
+                            ? 'Sync group {{name}}'
+                            : 'Create group {{name}}',
+                          { name: entry.name }
+                        )}
+                        onCheckedChange={(value) =>
+                          setGroupSelection((previous) => {
+                            const next = new Set(previous)
+                            if (value === true) next.add(entry.source_name)
+                            else next.delete(entry.source_name)
+                            return next
+                          })
+                        }
+                      />
                       <span className='min-w-0 flex-1 truncate'>
                         {entry.name}
                         {entry.renamed && (

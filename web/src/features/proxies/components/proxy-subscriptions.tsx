@@ -9,19 +9,11 @@ import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import {
   Dialog,
   DialogContent,
@@ -30,9 +22,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { getServerErrorMessage } from '@/lib/server-error-message'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   batchSetProxyNodesEnabled,
@@ -51,6 +51,7 @@ import type { ProxyNode, ProxySubscription } from '../types'
 import { ProxyNodeEnableButton } from './proxy-node-enable-button'
 
 const SORT_STORAGE_KEY = 'proxies.subscription-nodes.sort'
+const NODE_PAGE_SIZE = 100
 type NodeSortKey = 'name' | 'type' | 'status' | 'latency'
 type SortDirection = 'asc' | 'desc'
 
@@ -60,10 +61,13 @@ function readStoredSort(): { key: NodeSortKey; direction: SortDirection } {
     if (raw) {
       const parsed = JSON.parse(raw) as { key?: string; direction?: string }
       const key: NodeSortKey =
-        parsed.key === 'type' || parsed.key === 'status' || parsed.key === 'latency'
+        parsed.key === 'type' ||
+        parsed.key === 'status' ||
+        parsed.key === 'latency'
           ? parsed.key
           : 'name'
-      const direction: SortDirection = parsed.direction === 'desc' ? 'desc' : 'asc'
+      const direction: SortDirection =
+        parsed.direction === 'desc' ? 'desc' : 'asc'
       return { key, direction }
     }
   } catch {
@@ -96,6 +100,30 @@ function engineStatusLabel(
   }
 }
 
+function sortDirectionLabel(
+  sort: { key: NodeSortKey; direction: SortDirection },
+  key: NodeSortKey
+): string {
+  if (sort.key !== key) return ''
+  return sort.direction === 'asc' ? '↑' : '↓'
+}
+function chainDisplayLabel(
+  chainNext: string | undefined,
+  groupsBySourceName: Map<string, { name: string; selected: string }>,
+  t: (key: string, options?: Record<string, unknown>) => string
+): string {
+  if (!chainNext) return ''
+  const group = groupsBySourceName.get(chainNext)
+  if (!group) return t('Via {{name}}', { name: chainNext })
+  if (!group.selected) return t('Via group {{group}}', { group: group.name })
+  if (group.selected === 'DIRECT') {
+    return t('Via group {{group}} (current Direct)', { group: group.name })
+  }
+  return t('Via group {{group}} (current {{node}})', {
+    group: group.name,
+    node: group.selected,
+  })
+}
 export function ProxySubscriptions(props: {
   onOpenEngineSettings?: () => void
 }) {
@@ -189,7 +217,9 @@ function SubscriptionCard(props: {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) ?? 'en'
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [actionNotice, setActionNotice] = useState<string | null>(null)
-  const [failures, setFailures] = useState<{ id: number; name: string; reason: string }[]>([])
+  const [failures, setFailures] = useState<
+    { id: number; name: string; reason: string }[]
+  >([])
   const [filterGroup, setFilterGroup] = useState('')
   const [filterStatus, setFilterStatus] = useState('')
   const [filterType, setFilterType] = useState('')
@@ -227,23 +257,62 @@ function SubscriptionCard(props: {
     },
     enabled: open,
   })
+  // The node list is fetched in full (backend caps page_size at 1000) so filters,
+  // "select all" and "enable all" cover the whole subscription instead of the
+  // current page; pagination is then applied to the filtered result on the client.
+  const [syncBannerOpen, setSyncBannerOpen] = useState(true)
+  const [nodesRefetchToken, setNodesRefetchToken] = useState(0)
   const nodes = useQuery({
     queryKey: [
       ...session.queryKey,
       'subscription-nodes',
       subscription.id,
-      page,
       sort.key,
       sort.direction,
+      nodesRefetchToken,
     ],
     queryFn: async ({ signal }) => {
       const request = session.beginRequest(signal)
       try {
-        const result = await getProxyNodes(
-          subscription.id,
-          page,
-          request.signal,
-          { sort: sort.key, order: sort.direction }
+        const pages: ProxyNode[] = []
+        let total = 0
+        for (let next = 1; ; next++) {
+          const result = await getProxyNodes(
+            subscription.id,
+            next,
+            request.signal,
+            { sort: sort.key, order: sort.direction }
+          )
+          total = result.total
+          pages.push(...result.items)
+          if (result.items.length === 0 || pages.length >= total) break
+        }
+        if (!session.isCurrent()) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        return { items: pages, total, page: 1, page_size: pages.length }
+      } finally {
+        request.finish()
+      }
+    },
+    enabled: open,
+    gcTime: 0,
+  })
+  const allNodes = useMemo(() => nodes.data?.items ?? [], [nodes.data])
+  // Group definitions are needed to tell whether a dialer-proxy target is a
+  // group and, if so, which member is currently selected.
+  const egressGroups = useQuery({
+    queryKey: [
+      ...session.queryKey,
+      'subscription-egress-groups',
+      subscription.id,
+    ],
+    queryFn: async ({ signal }) => {
+      const request = session.beginRequest(signal)
+      try {
+        const result = await getEgressGroups(
+          { p: 1, page_size: 100 },
+          request.signal
         )
         if (!session.isCurrent()) {
           throw new DOMException('Aborted', 'AbortError')
@@ -256,9 +325,19 @@ function SubscriptionCard(props: {
     enabled: open,
     gcTime: 0,
   })
-  const allNodes = useMemo(() => nodes.data?.items ?? [], [nodes.data])
+  const groupsBySourceName = useMemo(() => {
+    const map = new Map<string, { name: string; selected: string }>()
+    for (const group of egressGroups.data?.items ?? []) {
+      if (group.source_subscription_id !== String(subscription.id)) continue
+      map.set(group.source_name || group.name, {
+        name: group.name,
+        selected: group.direct ? 'DIRECT' : group.selected || '',
+      })
+    }
+    return map
+  }, [egressGroups.data, subscription.id])
   const types = useMemo(
-    () => Array.from(new Set(allNodes.map((node) => node.type))).sort(),
+    () => [...new Set(allNodes.map((node) => node.type))].sort(),
     [allNodes]
   )
   const groupOptions = useMemo(() => {
@@ -266,23 +345,48 @@ function SubscriptionCard(props: {
     for (const node of allNodes) {
       for (const name of node.group_names ?? []) names.add(name)
     }
-    return Array.from(names).sort()
+    return [...names].sort()
   }, [allNodes])
-  const visibleNodes = useMemo(
+  const filteredNodes = useMemo(
     () =>
       allNodes.filter((node) => {
-        if (filterType && node.type !== filterType) return false
-        if (filterStatus && (node.engine_status ?? 'disabled') !== filterStatus) return false
-        if (filterGroup && !(node.group_names ?? []).includes(filterGroup)) return false
-        if (keyword.trim() && !node.name.toLowerCase().includes(keyword.trim().toLowerCase()))
+        if (filterType && node.type !== filterType) {
           return false
+        }
+        if (
+          filterStatus &&
+          (node.engine_status ?? 'disabled') !== filterStatus
+        ) {
+          return false
+        }
+        if (filterGroup && !(node.group_names ?? []).includes(filterGroup)) {
+          return false
+        }
+        if (
+          keyword.trim() &&
+          !node.name.toLowerCase().includes(keyword.trim().toLowerCase())
+        ) {
+          return false
+        }
         return true
       }),
     [allNodes, filterType, filterStatus, filterGroup, keyword]
   )
-  const enabledNodes = visibleNodes.filter((node) => node.supported)
+  const visibleNodes = useMemo(
+    () =>
+      filteredNodes.slice((page - 1) * NODE_PAGE_SIZE, page * NODE_PAGE_SIZE),
+    [filteredNodes, page]
+  )
+  const enabledNodes = filteredNodes.filter((node) => node.supported)
+  const headerLabels: Record<NodeSortKey, string> = {
+    name: t('Name'),
+    type: t('Type'),
+    status: t('Status'),
+    latency: t('Latency'),
+  }
   const allSelected =
-    enabledNodes.length > 0 && enabledNodes.every((node) => selected.has(node.id))
+    enabledNodes.length > 0 &&
+    enabledNodes.every((node) => selected.has(node.id))
 
   const toggleSort = (key: NodeSortKey) => {
     setSort((current) =>
@@ -292,6 +396,7 @@ function SubscriptionCard(props: {
     )
     setPage(1)
   }
+  const clearSelection = () => setSelected(new Set())
 
   const refreshAfterMutation = () => {
     void client.invalidateQueries({ queryKey: [...session.queryKey] })
@@ -341,11 +446,26 @@ function SubscriptionCard(props: {
 
   const engineEnabled = settings.data?.controller_url.trim() !== ''
   const engineNodes = cluster.data?.nodes ?? []
-  const engineReadyCount = engineNodes.filter((node) => node.status === 'ready').length
+  const engineReadyCount = engineNodes.filter(
+    (node) => node.status === 'ready'
+  ).length
+  const failedNodes = (nodes.data?.items ?? []).filter(
+    (node) => node.engine_status === 'failed'
+  )
+  const failedNodeNames = failedNodes
+    .slice(0, 3)
+    .map((node) =>
+      node.engine_reason ? `${node.name}: ${node.engine_reason}` : node.name
+    )
+    .join(', ')
 
+  useEffect(() => {
+    setSyncBannerOpen(true)
+  }, [nodes.data])
   const triggerRefresh = () => {
     setActionNotice(null)
     void nodes.refetch()
+    void cluster.refetch()
   }
 
   const [selectedNode, setSelectedNode] = useState<ProxyNode | null>(null)
@@ -392,23 +512,78 @@ function SubscriptionCard(props: {
           </div>
         </div>
         <CollapsibleContent className='space-y-3 border-t p-3'>
-          {engineEnabled === false && (
-            <div
-              role='status'
-              className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-sm'
-            >
-              <span>
-                {t('Nodes need the cluster engine to be enabled before they can be used')}
+          <div className='flex flex-wrap items-center gap-2 rounded-md border p-2 text-sm'>
+            <span className='text-muted-foreground'>
+              {t('Cluster engine ready on {{ready}} of {{total}}', {
+                ready: engineReadyCount,
+                total: engineNodes.length,
+              })}
+            </span>
+            {engineEnabled === false && (
+              <>
+                <span>
+                  {t(
+                    'Nodes need the cluster engine to be enabled before they can be used'
+                  )}
+                </span>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  onClick={props.onOpenEngineSettings}
+                >
+                  {t('Enable engine')}
+                </Button>
+              </>
+            )}
+            {settings.isError && (
+              <span role='alert' className='text-destructive text-xs'>
+                {t('Failed to load engine settings')}
               </span>
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={props.onOpenEngineSettings}
+            )}
+            <Button
+              size='sm'
+              variant='ghost'
+              onClick={() => {
+                void settings.refetch()
+                void cluster.refetch()
+              }}
+            >
+              {t('Retry')}
+            </Button>
+            <Button
+              size='sm'
+              variant='outline'
+              className='ms-auto'
+              onClick={props.onOpenEngineSettings}
+            >
+              {t('Engine settings')}
+            </Button>
+          </div>
+          {engineEnabled === true &&
+            failedNodes.length > 0 &&
+            syncBannerOpen && (
+              <div
+                role='alert'
+                className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-sm'
               >
-                {t('Enable engine')}
-              </Button>
-            </div>
-          )}
+                <span>
+                  {t('Some nodes failed to synchronize: {{names}}', {
+                    names: failedNodeNames,
+                  })}
+                </span>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  onClick={() => {
+                    setSyncBannerOpen(false)
+                    setNodesRefetchToken((value) => value + 1)
+                    void cluster.refetch()
+                  }}
+                >
+                  {t('Retry')}
+                </Button>
+              </div>
+            )}
           {settings.isError && (
             <p role='alert' className='text-destructive text-xs'>
               {t('Failed to load engine settings')}
@@ -426,13 +601,21 @@ function SubscriptionCard(props: {
               label={t('Group')}
               value={filterGroup}
               options={groupOptions}
-              onChange={setFilterGroup}
+              onChange={(value) => {
+                setFilterGroup(value)
+                setPage(1)
+                clearSelection()
+              }}
             />
             <SelectFilter
               label={t('Type')}
               value={filterType}
               options={types}
-              onChange={setFilterType}
+              onChange={(value) => {
+                setFilterType(value)
+                setPage(1)
+                clearSelection()
+              }}
             />
             <SelectFilter
               label={t('Status')}
@@ -444,11 +627,18 @@ function SubscriptionCard(props: {
                 { value: 'disabled', label: t('Not enabled') },
                 { value: 'unavailable', label: t('Engine is not enabled') },
               ]}
-              onChange={setFilterStatus}
+              onChange={(value) => {
+                setFilterStatus(value)
+                setPage(1)
+                clearSelection()
+              }}
             />
             <Input
               value={keyword}
-              onChange={(event) => setKeyword(event.target.value)}
+              onChange={(event) => {
+                setKeyword(event.target.value)
+                setPage(1)
+              }}
               placeholder={t('Search by name')}
               aria-label={t('Filter nodes by name')}
               className='h-8 max-w-[200px] min-w-0 flex-1'
@@ -461,14 +651,14 @@ function SubscriptionCard(props: {
                   </span>
                   <Button
                     size='sm'
-                    onClick={() => void runBatch(Array.from(selected), true)}
+                    onClick={() => void runBatch([...selected], true)}
                   >
                     {t('Enable selected')}
                   </Button>
                   <Button
                     size='sm'
                     variant='outline'
-                    onClick={() => void runBatch(Array.from(selected), false)}
+                    onClick={() => void runBatch([...selected], false)}
                   >
                     {t('Disable selected')}
                   </Button>
@@ -479,7 +669,7 @@ function SubscriptionCard(props: {
                 variant='outline'
                 onClick={() =>
                   void runBatch(
-                    visibleNodes.filter((node) => node.supported).map((node) => node.id),
+                    enabledNodes.map((node) => node.id),
                     true
                   )
                 }
@@ -522,7 +712,10 @@ function SubscriptionCard(props: {
           )}
           {nodes.data && nodes.data.items.length > 0 && (
             <div className='overflow-x-auto rounded-lg border' role='table'>
-              <div role='row' className='text-muted-foreground bg-muted/40 flex items-center gap-2 px-3 py-2 text-xs'>
+              <div
+                role='row'
+                className='text-muted-foreground bg-muted/40 flex items-center gap-2 px-3 py-2 text-xs'
+              >
                 <span className='w-6'>
                   <Checkbox
                     checked={allSelected}
@@ -542,19 +735,11 @@ function SubscriptionCard(props: {
                       key={key}
                       type='button'
                       role='columnheader'
-                      className='flex items-center gap-1 px-1 text-start hover:text-foreground'
+                      className='hover:text-foreground flex items-center gap-1 px-1 text-start'
                       onClick={() => toggleSort(key)}
                     >
-                      {t(
-                        key === 'name'
-                          ? 'Name'
-                          : key === 'type'
-                            ? 'Type'
-                            : key === 'status'
-                              ? 'Status'
-                              : 'Latency'
-                      )}
-                      {sort.key === key ? (sort.direction === 'asc' ? '↑' : '↓') : ''}
+                      {headerLabels[key]}
+                      {sortDirectionLabel(sort, key)}
                     </button>
                   )
                 )}
@@ -582,11 +767,12 @@ function SubscriptionCard(props: {
                   }
                   onDetails={() => setSelectedNode(node)}
                   locale={locale}
+                  groupsBySourceName={groupsBySourceName}
                 />
               ))}
             </div>
           )}
-          {nodes.data && nodes.data.total > 100 && (
+          {filteredNodes.length > NODE_PAGE_SIZE && (
             <div className='flex justify-end gap-2'>
               <Button
                 variant='outline'
@@ -597,25 +783,19 @@ function SubscriptionCard(props: {
               </Button>
               <Button
                 variant='outline'
-                disabled={page * 100 >= nodes.data.total}
+                disabled={page * NODE_PAGE_SIZE >= filteredNodes.length}
                 onClick={() => setPage((value) => value + 1)}
               >
                 {t('Next')}
               </Button>
             </div>
           )}
-          {engineNodes.length > 0 && (
-            <p className='text-muted-foreground text-xs'>
-              {t('Cluster engine ready on {{ready}} of {{total}}', {
-                ready: engineReadyCount,
-                total: engineNodes.length,
-              })}
-            </p>
-          )}
+
           {selectedNode && (
             <NodeDetailsDialog
               node={selectedNode}
               onClose={() => setSelectedNode(null)}
+              groupsBySourceName={groupsBySourceName}
             />
           )}
         </CollapsibleContent>
@@ -636,9 +816,7 @@ function SelectFilter(props: {
       <DropdownMenuTrigger
         render={
           <Button variant='outline' size='sm'>
-            {props.value
-              ? `${props.label}: ${props.value}`
-              : props.label}
+            {props.value ? `${props.label}: ${props.value}` : props.label}
           </Button>
         }
       />
@@ -667,6 +845,7 @@ function NodeRow(props: {
   onSelect: (checked: boolean) => void
   onDetails: () => void
   locale: string
+  groupsBySourceName: Map<string, { name: string; selected: string }>
 }) {
   const { t } = useTranslation()
   const node = props.node
@@ -674,6 +853,12 @@ function NodeRow(props: {
   const visibleGroups = groups.slice(0, 2)
   const extraGroups = groups.length - visibleGroups.length
   const status = engineStatusLabel(node, t)
+  const chainLabel = chainDisplayLabel(
+    node.chain_next,
+    props.groupsBySourceName,
+    t
+  )
+  const canEnable = node.supported && !node.enabled
   return (
     <div
       role='row'
@@ -689,9 +874,14 @@ function NodeRow(props: {
       </span>
       <span className='min-w-0 flex-1'>
         <span className='block truncate font-medium'>{node.name}</span>
-        {node.chain_next && (
+        {chainLabel && (
           <span className='text-muted-foreground block text-xs'>
-            {t('Via {{name}}', { name: node.chain_next })}
+            {chainLabel}
+          </span>
+        )}
+        {canEnable && (
+          <span className='text-muted-foreground block text-xs'>
+            {t('Not enabled yet')}
           </span>
         )}
       </span>
@@ -741,11 +931,18 @@ function GroupView(props: {
   const session = useProxySession()
   const client = useQueryClient()
   const egress = useQuery({
-    queryKey: [...session.queryKey, 'subscription-egress-groups', props.subscriptionId],
+    queryKey: [
+      ...session.queryKey,
+      'subscription-egress-groups',
+      props.subscriptionId,
+    ],
     queryFn: async ({ signal }) => {
       const request = session.beginRequest(signal)
       try {
-        const result = await getEgressGroups({ p: 1, page_size: 100 }, request.signal)
+        const result = await getEgressGroups(
+          { p: 1, page_size: 100 },
+          request.signal
+        )
         if (!session.isCurrent()) {
           throw new DOMException('Aborted', 'AbortError')
         }
@@ -760,7 +957,11 @@ function GroupView(props: {
     (group) => group.source_subscription_id === String(props.subscriptionId)
   )
   const selectMember = useMutation({
-    mutationFn: async (input: { groupId: string; member: string; direct: boolean }) => {
+    mutationFn: async (input: {
+      groupId: string
+      member: string
+      direct: boolean
+    }) => {
       const request = session.beginRequest()
       try {
         await selectEgressGroupMember(
@@ -844,9 +1045,7 @@ function GroupView(props: {
                   </span>
                   <DropdownMenu>
                     <DropdownMenuTrigger
-                      render={
-                        <Button size='sm' variant='outline' />
-                      }
+                      render={<Button size='sm' variant='outline' />}
                     >
                       {t('Choose')}
                     </DropdownMenuTrigger>
@@ -1000,10 +1199,16 @@ function GroupMembers(props: {
 function NodeDetailsDialog(props: {
   node: ProxyNode
   onClose: () => void
+  groupsBySourceName: Map<string, { name: string; selected: string }>
 }) {
   const { t } = useTranslation()
   const node = props.node
   const status = engineStatusLabel(node, t)
+  const chainLabel = chainDisplayLabel(
+    node.chain_next,
+    props.groupsBySourceName,
+    t
+  )
   return (
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
       <DialogContent className='sm:max-w-md'>
@@ -1018,18 +1223,22 @@ function NodeDetailsDialog(props: {
           <dd className='break-all'>
             {node.server}:{node.port}
           </dd>
+          {node.engine_status === 'failed' && node.engine_reason && (
+            <>
+              <dt className='text-muted-foreground'>{t('Failure reason')}</dt>
+              <dd className='text-destructive'>{node.engine_reason}</dd>
+            </>
+          )}
           {node.unsupported_reason && (
             <>
               <dt className='text-muted-foreground'>{t('Reason')}</dt>
               <dd className='text-destructive'>{node.unsupported_reason}</dd>
             </>
           )}
-          {node.chain_next && (
+          {chainLabel && (
             <>
               <dt className='text-muted-foreground'>{t('Chain')}</dt>
-              <dd>
-                {t('Via {{name}}', { name: node.chain_next })}
-              </dd>
+              <dd>{chainLabel}</dd>
             </>
           )}
           {(node.group_names ?? []).length > 0 && (
@@ -1046,9 +1255,7 @@ function NodeDetailsDialog(props: {
           )}
           {node.listener_port != null && (
             <>
-              <dt className='text-muted-foreground'>
-                {t('Internal port')}
-              </dt>
+              <dt className='text-muted-foreground'>{t('Internal port')}</dt>
               <dd className='space-y-1'>
                 <p>{String(node.listener_port)}</p>
                 <p className='text-muted-foreground text-xs'>
@@ -1069,4 +1276,3 @@ function NodeDetailsDialog(props: {
     </Dialog>
   )
 }
-

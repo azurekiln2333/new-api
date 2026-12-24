@@ -10368,5 +10368,18 @@
   "Sort: Name": "Trier : nom",
   "Sort: Latency": "Trier : latence",
   "Sort: Bound accounts": "Trier : comptes liés",
-  "Connection test failed": "Échec du test de connexion"
+  "Connection test failed": "Échec du test de connexion",
+  "Testing...": "Test en cours...",
+  "Via group {{group}} (current {{node}})": "Via le groupe {{group}} (actuel {{node}})",
+  "Via group {{group}}": "Via le groupe {{group}}",
+  "Some nodes failed to synchronize: {{names}}": "Certains nœuds n'ont pas pu être synchronisés : {{names}}",
+  "Test all finished: {{passed}} passed, {{failed}} failed": "Tests terminés : {{passed}} réussis, {{failed}} échoués",
+  "Not enabled yet": "Pas encore activé",
+  "Failed to test proxies": "Échec du test des proxys",
+  "Via group {{group}} (current Direct)": "Via le groupe {{group}} (actuel Direct)",
+  "Retry {{name}}": "Réessayer {{name}}",
+  "Sync group {{name}}": "Synchroniser le groupe {{name}}",
+  "Failure reason": "Raison de l'échec",
+  "Test all": "Tout tester",
+  "Engine settings": "Paramètres du moteur"
 }

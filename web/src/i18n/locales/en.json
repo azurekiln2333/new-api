@@ -10368,5 +10368,18 @@
   "Sort: Name": "Sort: Name",
   "Sort: Latency": "Sort: Latency",
   "Sort: Bound accounts": "Sort: Bound accounts",
-  "Connection test failed": "Connection test failed"
+  "Connection test failed": "Connection test failed",
+  "Testing...": "Testing...",
+  "Via group {{group}} (current {{node}})": "Via group {{group}} (current {{node}})",
+  "Via group {{group}}": "Via group {{group}}",
+  "Some nodes failed to synchronize: {{names}}": "Some nodes failed to synchronize: {{names}}",
+  "Test all finished: {{passed}} passed, {{failed}} failed": "Test all finished: {{passed}} passed, {{failed}} failed",
+  "Not enabled yet": "Not enabled yet",
+  "Failed to test proxies": "Failed to test proxies",
+  "Via group {{group}} (current Direct)": "Via group {{group}} (current Direct)",
+  "Retry {{name}}": "Retry {{name}}",
+  "Sync group {{name}}": "Sync group {{name}}",
+  "Failure reason": "Failure reason",
+  "Test all": "Test all",
+  "Engine settings": "Engine settings"
 }

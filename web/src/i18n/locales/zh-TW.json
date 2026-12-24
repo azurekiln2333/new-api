@@ -10368,5 +10368,18 @@
   "Sort: Name": "排序：名稱",
   "Sort: Latency": "排序：延遲",
   "Sort: Bound accounts": "排序：綁定帳號數",
-  "Connection test failed": "連線測試失敗"
+  "Connection test failed": "連線測試失敗",
+  "Testing...": "測試中...",
+  "Via group {{group}} (current {{node}})": "經群組 {{group}}（目前 {{node}}）",
+  "Via group {{group}}": "經群組 {{group}}",
+  "Some nodes failed to synchronize: {{names}}": "部分節點同步失敗：{{names}}",
+  "Test all finished: {{passed}} passed, {{failed}} failed": "全部測試完成：{{passed}} 成功，{{failed}} 失敗",
+  "Not enabled yet": "尚未啟用",
+  "Failed to test proxies": "測試代理失敗",
+  "Via group {{group}} (current Direct)": "經群組 {{group}}（目前直連）",
+  "Retry {{name}}": "重試 {{name}}",
+  "Sync group {{name}}": "同步群組 {{name}}",
+  "Failure reason": "失敗原因",
+  "Test all": "測試全部",
+  "Engine settings": "引擎設定"
 }
