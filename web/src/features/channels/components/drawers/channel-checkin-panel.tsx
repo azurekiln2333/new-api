@@ -1228,7 +1228,9 @@ function ChannelCheckinContent(props: {
           accountId={summary.account_id}
           onLogin={(next) => {
             client.setQueryData(queryKey, next)
-            setNeedsStatusCheck(true)
+            // The login response is the fresh server summary: a settled
+            // `eligible` or `checked_in` result replaces the previous lock.
+            setNeedsStatusCheck(false)
             void client.invalidateQueries({
               queryKey: channelsQueryKeys.lists(),
             })

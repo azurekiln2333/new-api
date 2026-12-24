@@ -2102,6 +2102,16 @@ describe('ChannelDetailsDrawer', () => {
     expect(
       within(panel).queryByRole('button', { name: 'Sign in again' })
     ).not.toBeInTheDocument()
+    // A successful re-login returns the fresh summary; it must not leave the
+    // previous lock notice up or keep Check in disabled for an eligible day.
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeEnabled()
+    expect(
+      within(panel).queryByText(
+        'Check-in request could not be confirmed. Check status before submitting again.'
+      )
+    ).not.toBeInTheDocument()
   })
 
   it('shows the backend failure reason when the verification code is rejected', async () => {
