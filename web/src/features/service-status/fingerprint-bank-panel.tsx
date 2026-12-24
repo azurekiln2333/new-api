@@ -80,8 +80,6 @@ export function FingerprintBankUpdate() {
     meta: { errorToast: false },
   })
 
-  const pollingTaskId = useRef('')
-  const refetchTask = useRef<(() => void) | null>(null)
   const taskQuery = useQuery({
     queryKey: UPDATE_TASK_QUERY_KEY,
     queryFn: ({ signal }) => getFingerprintBankUpdateTask(signal),
@@ -90,30 +88,16 @@ export function FingerprintBankUpdate() {
     refetchOnWindowFocus: false,
     staleTime: 0,
     gcTime: 0,
+    // A task the server reports as running is followed until it reaches a
+    // terminal state; the query polls only while such a task is present.
+    refetchInterval: (query) =>
+      query.state.data?.active === true ? UPDATE_TASK_POLL_MS : false,
     meta: { errorToast: false },
   })
-  refetchTask.current = () => {
-    void taskQuery.refetch()
-  }
-  // A task the server reports as running is followed until it reaches a
-  // terminal state; the interval only exists while such a task is present.
   const taskActive = taskQuery.data?.active === true
   const activeTaskId = taskActive ? (taskQuery.data?.task_id ?? '') : ''
   useEffect(() => {
     if (activeTaskId) observedRunningTaskId.current = activeTaskId
-  }, [activeTaskId])
-  useEffect(() => {
-    if (!activeTaskId) {
-      pollingTaskId.current = ''
-      return
-    }
-    if (pollingTaskId.current === activeTaskId) return
-    pollingTaskId.current = activeTaskId
-    const timer = window.setInterval(
-      () => refetchTask.current?.(),
-      UPDATE_TASK_POLL_MS
-    )
-    return () => window.clearInterval(timer)
   }, [activeTaskId])
   const taskFinished =
     taskQuery.data?.active === false &&

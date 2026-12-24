@@ -153,6 +153,73 @@ function renderPanelWithClient(queryClient: QueryClient) {
   )
 }
 
+it('keeps polling after a running task is re-read and stops once it finishes', async () => {
+  getFingerprintBankStatus.mockResolvedValue(builtinStatus)
+  getFingerprintBankUpdateTask
+    .mockResolvedValueOnce(activeTask)
+    .mockResolvedValueOnce(activeTask)
+    .mockResolvedValue(summaryTask('succeeded', officialStatus))
+  renderPanel()
+  expect(
+    await screen.findByRole('button', { name: 'Updating…' })
+  ).toBeDisabled()
+  // Two polls of the same running task: the first refresh must not stop the
+  // interval for the next one.
+  await waitFor(
+    () =>
+      expect(
+        getFingerprintBankUpdateTask.mock.calls.length
+      ).toBeGreaterThanOrEqual(3),
+    { timeout: 8000 }
+  )
+  await waitFor(
+    () =>
+      expect(toast.success).toHaveBeenCalledWith(
+        'Fingerprint reference bank updated'
+      ),
+    { timeout: 8000 }
+  )
+  const callsAfterFinish = getFingerprintBankUpdateTask.mock.calls.length
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 3200))
+  })
+  expect(getFingerprintBankUpdateTask.mock.calls.length).toBe(callsAfterFinish)
+})
+
+it('keeps polling while the same running task stays active across re-renders', async () => {
+  getFingerprintBankStatus.mockResolvedValue(builtinStatus)
+  let polls = 0
+  getFingerprintBankUpdateTask.mockImplementation(() => {
+    polls += 1
+    if (polls <= 4) return Promise.resolve(activeTask)
+    return Promise.resolve(summaryTask('succeeded', officialStatus))
+  })
+  renderPanel()
+  expect(
+    await screen.findByRole('button', { name: 'Updating…' })
+  ).toBeDisabled()
+  // The status query resolving forces a re-render while the same task id is
+  // still active; the poll must keep running afterwards.
+  await waitFor(() => expect(getFingerprintBankStatus).toHaveBeenCalled())
+  await waitFor(
+    () =>
+      expect(
+        getFingerprintBankUpdateTask.mock.calls.length
+      ).toBeGreaterThanOrEqual(5),
+    { timeout: 10000 }
+  )
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      'Fingerprint reference bank updated'
+    )
+  )
+  const callsAfterFinish = getFingerprintBankUpdateTask.mock.calls.length
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 3200))
+  })
+  expect(getFingerprintBankUpdateTask.mock.calls.length).toBe(callsAfterFinish)
+})
+
 it('does not toast a failed task that finished before this page mounted but still shows its reason', async () => {
   getFingerprintBankStatus.mockResolvedValue(builtinStatus)
   getFingerprintBankUpdateTask.mockResolvedValue({
