@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/egresstest"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -45,7 +47,7 @@ func channelEgressEntryStreamReply(*http.Request) string {
 // entry (controller.TestChannel's attempt) through a healthy bound node.
 func TestChannelDiagnosticSingleLeavesFromBoundNode(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{Models: channelEgressEntryModel})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true, Models: channelEgressEntryModel})
 	fixture.SetReplyFunc(channelEgressEntryReply)
 
 	stored, err := model.GetChannelById(fixture.Channel.Id, true)
@@ -60,7 +62,7 @@ func TestChannelDiagnosticSingleLeavesFromBoundNode(t *testing.T) {
 // (performChannelTests) through a healthy bound node.
 func TestChannelDiagnosticBatchLeavesFromBoundNode(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{Models: channelEgressEntryModel})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true, Models: channelEgressEntryModel})
 	fixture.SetReplyFunc(channelEgressEntryReply)
 
 	stored, err := model.GetChannelById(fixture.Channel.Id, true)
@@ -74,7 +76,7 @@ func TestChannelDiagnosticBatchLeavesFromBoundNode(t *testing.T) {
 // test entry (testChannelForHealthCheck) through a healthy bound node.
 func TestChannelDiagnosticScheduledLeavesFromBoundNode(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{Models: channelEgressEntryModel})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true, Models: channelEgressEntryModel})
 	fixture.SetReplyFunc(channelEgressEntryReply)
 
 	stored, err := model.GetChannelById(fixture.Channel.Id, true)
@@ -88,7 +90,7 @@ func TestChannelDiagnosticScheduledLeavesFromBoundNode(t *testing.T) {
 // (channelTestSpec.keyIndex on a multi-key channel) through a healthy bound node.
 func TestChannelDiagnosticPerKeyLeavesFromBoundNode(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{Models: channelEgressEntryModel, MultiKey: true})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true, Models: channelEgressEntryModel, MultiKey: true})
 	fixture.SetReplyFunc(channelEgressEntryReply)
 
 	stored, err := model.GetChannelById(fixture.Channel.Id, true)
@@ -105,7 +107,7 @@ func TestChannelDiagnosticPerKeyLeavesFromBoundNode(t *testing.T) {
 // entry (no named model, all configured models) through a healthy bound node.
 func TestChannelDiagnosticPerModelLeavesFromBoundNode(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{Models: channelEgressEntryModel})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true, Models: channelEgressEntryModel})
 	fixture.SetReplyFunc(channelEgressEntryReply)
 
 	stored, err := model.GetChannelById(fixture.Channel.Id, true)
@@ -123,7 +125,7 @@ func TestChannelDiagnosticStreamingLeavesFromBoundNode(t *testing.T) {
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
 	userID := setupChannelDiagnosticRequests(t)
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{Models: channelEgressEntryModel})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true, Models: channelEgressEntryModel})
 	fixture.SetReplyFunc(func(request *http.Request) string { return channelEgressEntryStreamReply(request) })
 
 	stored, err := model.GetChannelById(fixture.Channel.Id, true)
@@ -141,7 +143,7 @@ func TestChannelDiagnosticStreamingLeavesFromBoundNode(t *testing.T) {
 func TestPlaygroundLeavesFromBoundNode(t *testing.T) {
 	rootID := setupPlaygroundEgressFixture(t)
 	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{
-		Models: channelEgressEntryModel, ChannelName: "pg-egress-bound", Key: "egress-bound-key",
+		KeepDatabase: true, Models: channelEgressEntryModel, ChannelName: "pg-egress-bound", Key: "egress-bound-key",
 	})
 	fixture.SetReplyFunc(channelEgressEntryReply)
 
@@ -172,7 +174,7 @@ func TestPlaygroundLeavesFromBoundNode(t *testing.T) {
 func TestChannelModelDiscoveryLeavesFromBoundNode(t *testing.T) {
 	setupChannelCreateTest(t)
 	service.InitHttpClient()
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true})
 	fixture.SetReply(`{"data":[{"id":"gpt-4o"}]}`)
 
 	recorder := httptest.NewRecorder()
@@ -191,7 +193,7 @@ func TestChannelModelDiscoveryLeavesFromBoundNode(t *testing.T) {
 func TestChannelBalanceLeavesFromBoundNode(t *testing.T) {
 	setupChannelCreateTest(t)
 	service.InitHttpClient()
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true})
 	fixture.SetReplyFunc(func(req *http.Request) string {
 		if strings.Contains(req.URL.Path, "billing/subscription") {
 			return `{"hard_limit_usd":12.5,"has_payment_method":true}`
@@ -214,7 +216,8 @@ func TestCodexWhamUsageLeavesFromBoundNode(t *testing.T) {
 	service.InitHttpClient()
 	key := `{"access_token":"access-token","account_id":"account-one"}`
 	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{
-		ChannelType: constant.ChannelTypeCodex, BaseURL: "https://chatgpt.com", Key: key,
+		KeepDatabase: true,
+		ChannelType:  constant.ChannelTypeCodex, BaseURL: "https://chatgpt.com", Key: key,
 	})
 	fixture.SetReply(`{"remaining":2}`)
 
@@ -234,7 +237,8 @@ func TestPricingSyncLeavesFromBoundNode(t *testing.T) {
 	setupChannelCreateTest(t)
 	service.InitHttpClient()
 	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{
-		ChannelType: constant.ChannelTypeOpenRouter, BaseURL: "https://openrouter.ai", Key: "ratio-key",
+		KeepDatabase: true,
+		ChannelType:  constant.ChannelTypeOpenRouter, BaseURL: "https://openrouter.ai", Key: "ratio-key",
 	})
 	fixture.SetReply(`{"data":[{"id":"vendor/model","pricing":{"prompt":"0.000001","completion":"0.000002"}}]}`)
 
@@ -264,4 +268,66 @@ func setupPlaygroundEgressFixture(t *testing.T) int {
 	operation_setting.SelfUseModeEnabled = true
 	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = previousSelfUse })
 	return rootID
+}
+
+// TestPlaygroundRefusesBoundChannelWithoutEgressPath proves the real Playground
+// caller resolves its relay client through the channel egress entry point: a
+// channel bound to an egress node that cannot be reached fails closed with
+// node_egress_unavailable and never calls the configured upstream directly.
+func TestPlaygroundRefusesBoundChannelWithoutEgressPath(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	require.NoError(t, i18n.Init())
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", rootID).Updates(map[string]any{"quota": 1000000, "group": "default"}).Error)
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"direct"}}]}`))
+	}))
+	t.Cleanup(upstream.Close)
+	settingText := `{"egress_node_mode":"","egress_node_refs":[]}`
+	channel := &model.Channel{Name: "pg-egress-bound", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Group: "default", Models: "pg-egress-bound", Key: "egress-bound-key", BaseURL: &upstream.URL, Setting: &settingText}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSubscription{}))
+	previousSelfUse := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = true
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = previousSelfUse })
+	identity := newChannelBrowserIdentity(t, rootID)
+	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "pg-egress-node")
+	require.NoError(t, err)
+	updatePayload, err := common.Marshal(map[string]any{"id": channel.Id, "name": "pg-egress-bound",
+		"setting": fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":["member:%d"]}`, endpoint.Id)})
+	require.NoError(t, err)
+	updated := putUpdateChannelWithIdentity(t, rootID, common.RoleRootUser, &identity, false, string(updatePayload))
+	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, stored.Setting)
+	require.JSONEq(t, fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":["member:%d"]}`, endpoint.Id), *stored.Setting, updated.Body.String())
+	channel.Setting = stored.Setting
+	if common.MemoryCacheEnabled {
+		model.CacheUpdateChannel(stored)
+	}
+	requestBody, err := common.Marshal(map[string]any{
+		"model": "pg-egress-bound", "group": "default", "channel_id": channel.Id, "stream": false,
+		"messages": []dto.Message{{Role: "user", Content: "hello"}},
+	})
+	require.NoError(t, err)
+	router := gin.New()
+	router.POST("/pg/chat/completions", middleware.BodyStorageCleanup(), func(c *gin.Context) {
+		c.Set("id", rootID)
+		c.Set("role", common.RoleRootUser)
+		c.Set("group", "default")
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: "en"})
+		c.Next()
+	}, middleware.Distribute(), Playground)
+	request := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", bytes.NewReader(requestBody))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	require.NotEqual(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Zero(t, upstreamCalls.Load(), "a bound channel must never reach its upstream from this instance")
+	assert.Contains(t, response.Body.String(), "node_egress_unavailable", response.Body.String())
 }

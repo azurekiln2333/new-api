@@ -24,7 +24,7 @@ import (
 // handshake happens on the bound node, with zero direct dials from node-a.
 func TestDoWssRequestLeavesFromBoundNode(t *testing.T) {
 	setupChannelDiagnosticRequests(t)
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true})
 	bridgeWS := fixture.SetupWebSocketBridge(t)
 
 	info := &relaycommon.RelayInfo{

@@ -32,7 +32,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -1175,66 +1174,4 @@ func TestPlaygroundAttachmentAdmissionRejectsBeforeRelay(t *testing.T) {
 	var user model.User
 	require.NoError(t, model.DB.First(&user, rootID).Error)
 	assert.Equal(t, 1000000, user.Quota, "admission rejection precedes billing")
-}
-
-// TestPlaygroundRefusesBoundChannelWithoutEgressPath proves the real Playground
-// caller resolves its relay client through the channel egress entry point: a
-// channel bound to an egress node that cannot be reached fails closed with
-// node_egress_unavailable and never calls the configured upstream directly.
-func TestPlaygroundRefusesBoundChannelWithoutEgressPath(t *testing.T) {
-	rootID := setupChannelCreateTest(t)
-	require.NoError(t, i18n.Init())
-	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", rootID).Updates(map[string]any{"quota": 1000000, "group": "default"}).Error)
-	var upstreamCalls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		upstreamCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"direct"}}]}`))
-	}))
-	t.Cleanup(upstream.Close)
-	settingText := `{"egress_node_mode":"","egress_node_refs":[]}`
-	channel := &model.Channel{Name: "pg-egress-bound", Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
-		Group: "default", Models: "pg-egress-bound", Key: "egress-bound-key", BaseURL: &upstream.URL, Setting: &settingText}
-	require.NoError(t, channel.Insert())
-	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
-	require.NoError(t, model.DB.AutoMigrate(&model.UserSubscription{}))
-	previousSelfUse := operation_setting.SelfUseModeEnabled
-	operation_setting.SelfUseModeEnabled = true
-	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = previousSelfUse })
-	identity := newChannelBrowserIdentity(t, rootID)
-	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "pg-egress-node")
-	require.NoError(t, err)
-	updatePayload, err := common.Marshal(map[string]any{"id": channel.Id, "name": "pg-egress-bound",
-		"setting": fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":["member:%d"]}`, endpoint.Id)})
-	require.NoError(t, err)
-	updated := putUpdateChannelWithIdentity(t, rootID, common.RoleRootUser, &identity, false, string(updatePayload))
-	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
-	stored, err := model.GetChannelById(channel.Id, true)
-	require.NoError(t, err)
-	require.NotNil(t, stored.Setting)
-	require.JSONEq(t, fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":["member:%d"]}`, endpoint.Id), *stored.Setting, updated.Body.String())
-	channel.Setting = stored.Setting
-	if common.MemoryCacheEnabled {
-		model.CacheUpdateChannel(stored)
-	}
-	requestBody, err := common.Marshal(map[string]any{
-		"model": "pg-egress-bound", "group": "default", "channel_id": channel.Id, "stream": false,
-		"messages": []dto.Message{{Role: "user", Content: "hello"}},
-	})
-	require.NoError(t, err)
-	router := gin.New()
-	router.POST("/pg/chat/completions", middleware.BodyStorageCleanup(), func(c *gin.Context) {
-		c.Set("id", rootID)
-		c.Set("role", common.RoleRootUser)
-		c.Set("group", "default")
-		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: "en"})
-		c.Next()
-	}, middleware.Distribute(), Playground)
-	request := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", bytes.NewReader(requestBody))
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
-	require.NotEqual(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Zero(t, upstreamCalls.Load(), "a bound channel must never reach its upstream from this instance")
-	assert.Contains(t, response.Body.String(), "node_egress_unavailable", response.Body.String())
 }

@@ -22,7 +22,7 @@ import (
 // bound node.
 func TestChannelFingerprintProbeLeavesFromBoundNode(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{Models: "gpt-4.1"})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true, Models: "gpt-4.1"})
 	fixture.SetReplyFunc(channelEgressEntryReply)
 
 	channel, err := model.GetChannelById(fixture.Channel.Id, true)
@@ -41,7 +41,8 @@ func TestChannelFingerprintProbeLeavesFromBoundNode(t *testing.T) {
 func TestChannelAutoRecoveryHealthCheckLeavesFromBoundNode(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{
-		Models: "gpt-4.1", Status: common.ChannelStatusManuallyDisabled, MultiKey: true,
+		KeepDatabase: true,
+		Models:       "gpt-4.1", Status: common.ChannelStatusManuallyDisabled, MultiKey: true,
 	})
 	fixture.SetReplyFunc(channelEgressEntryReply)
 
@@ -63,7 +64,7 @@ func TestChannelAutoRecoveryHealthCheckLeavesFromBoundNode(t *testing.T) {
 // node.
 func TestChannelHealthProbeLeavesFromBoundNode(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{Models: "gpt-4.1"})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true, Models: "gpt-4.1"})
 	fixture.SetReplyFunc(channelEgressEntryReply)
 
 	channel, err := model.GetChannelById(fixture.Channel.Id, true)
@@ -78,7 +79,7 @@ func TestChannelHealthProbeLeavesFromBoundNode(t *testing.T) {
 func TestOpenAISubscriptionBalanceLeavesFromBoundNode(t *testing.T) {
 	setupChannelCreateTest(t)
 	service.InitHttpClient()
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true})
 	fixture.SetReplyFunc(func(req *http.Request) string {
 		if req.URL.Path == "/v1/dashboard/billing/subscription" {
 			return `{"hard_limit_usd":12.5,"has_payment_method":true}`
@@ -102,7 +103,8 @@ func TestDeepSeekBalanceLeavesFromBoundNode(t *testing.T) {
 	setupChannelCreateTest(t)
 	service.InitHttpClient()
 	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{
-		ChannelType: constant.ChannelTypeDeepSeek, BaseURL: "https://api.deepseek.com", Key: "ds-test-key",
+		KeepDatabase: true,
+		ChannelType:  constant.ChannelTypeDeepSeek, BaseURL: "https://api.deepseek.com", Key: "ds-test-key",
 	})
 	fixture.SetReply(`{"balance_infos":[{"currency":"USD","total_balance":"7.25"}]}`)
 
