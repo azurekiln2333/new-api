@@ -45,7 +45,7 @@ async function waitForClusterNode(page: Page): Promise<ProxyClusterView> {
 for (const width of [1440, 375]) {
   test(`cluster engine deployment ${width}: deploy, show instance states, disable`, async ({
     page,
-  }) => {
+  }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     await loginAsRoot(page)
     const initialCluster = await waitForClusterNode(page)
@@ -148,6 +148,10 @@ for (const width of [1440, 375]) {
       if (node.status === 'failed') {
         await expect(row).not.toContainText('Failed')
       }
+      await testInfo.attach(`cluster-engine-dialog-${width}`, {
+        body: await page.screenshot({ animations: 'disabled' }),
+        contentType: 'image/png',
+      })
 
       // The subscriptions tab carries the same engine summary row with a
       // per-instance progress list.
@@ -161,9 +165,17 @@ for (const width of [1440, 375]) {
       await expect(
         page.getByRole('region', { name: 'Engine status', exact: true })
       ).toBeVisible()
-      await expect(
-        page.getByRole('button', { name: 'Engine settings', exact: true })
-      ).toBeVisible()
+      const engineSettings = page.getByRole('button', {
+        name: 'Engine settings',
+        exact: true,
+      })
+      await expect(engineSettings).toBeVisible()
+      await testInfo.attach(`cluster-engine-status-${width}`, {
+        body: await page.screenshot({ animations: 'disabled' }),
+        contentType: 'image/png',
+      })
+      await engineSettings.click()
+      await expect(dialog).toBeVisible()
 
       const disableResponse = page.waitForResponse(
         (response) =>

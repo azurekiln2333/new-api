@@ -1,10 +1,21 @@
 import { randomUUID } from 'node:crypto'
 
 import { expect, test } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { Page, TestInfo } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAs, loginAsRoot, sessionHeaders } from './helpers/auth'
+
+async function attachPage(
+  page: Page,
+  testInfo: TestInfo,
+  name: string
+): Promise<void> {
+  await testInfo.attach(name, {
+    body: await page.screenshot({ animations: 'disabled' }),
+    contentType: 'image/png',
+  })
+}
 
 async function openHeaderMore(page: Page): Promise<void> {
   // The header renders before the table, so its More trigger is first; a
@@ -63,7 +74,7 @@ async function accountProof(page: Page, action: string, ids: number[]): Promise<
 
 for (const width of [1440, 390]) {
   for (const theme of ['light', 'dark'] as const) {
-    test(`accounts create edit import export usage delete at ${width} in ${theme}`, async ({ page }) => {
+    test(`accounts create edit import export usage delete at ${width} in ${theme}`, async ({ page }, testInfo) => {
       test.setTimeout(180_000)
       await page.setViewportSize({ width, height: 1000 })
       await page.addInitScript((mode) => { localStorage.setItem('theme', mode) }, theme)
@@ -200,6 +211,7 @@ for (const width of [1440, 390]) {
         const codexRow = page.getByRole(width === 390 ? 'group' : 'row', { name: `Details #${codex.id}: ${codexName}`, exact: true })
         await codexRow.getByRole('button', { name: `Refresh usage for ${codexName}`, exact: true }).click()
         await expect(codexRow.getByRole('progressbar', { name: '5h', exact: true })).toHaveAttribute('aria-valuenow', '21')
+        await attachPage(page, testInfo, `accounts-list-${width}-${theme}`)
         await openHeaderMore(page)
         await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
         const exportDialog = page.getByRole('dialog', { name: 'Export credential files', exact: true })
@@ -445,7 +457,7 @@ for (const width of [1440, 390]) {
       }
     })
 
-    test(`accounts metadata single and batch edits with filters reload hide restore and scheduler state at ${width} in ${theme}`, async ({ page }) => {
+    test(`accounts metadata single and batch edits with filters reload hide restore and scheduler state at ${width} in ${theme}`, async ({ page }, testInfo) => {
       test.setTimeout(180_000)
       await page.setViewportSize({ width, height: 1000 })
       await page.addInitScript((mode) => { localStorage.setItem('theme', mode) }, theme)
@@ -614,6 +626,7 @@ for (const width of [1440, 390]) {
         await visibleAgain.getByRole('checkbox').check()
         await rowOf(groupedItem).getByRole('checkbox').check()
         const bulk = page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true })
+        await attachPage(page, testInfo, `accounts-bulk-${width}-${theme}`)
         await bulk.getByRole('button', { name: 'More', exact: true }).click()
         await page.getByRole('menuitem', { name: 'Edit tags', exact: true }).click()
         const tagsDialog = page.getByRole('dialog', { name: 'Edit tags', exact: true })

@@ -168,7 +168,7 @@ async function createLocalAccount(page: Page, name: string) {
 
 integration.describe.configure({ timeout: 120_000 })
 
-integration('CPA usage survives a page reload and non-codex platforms show numbers', async ({ backend, cpa }) => {
+integration('CPA usage survives a page reload and non-codex platforms show numbers', async ({ backend, cpa }, testInfo) => {
   const { page } = backend
   await page.goto('/accounts')
   await expect(page.getByRole('heading', { name: 'Accounts', exact: true })).toBeVisible()
@@ -209,6 +209,15 @@ integration('CPA usage survives a page reload and non-codex platforms show numbe
   for (const item of usageRows) {
     const row = page.getByRole('row', { name: new RegExp(item.name.replace('.', '\\.')) })
     await expect(row.locator(`[data-usage-window="${item.window}"]`)).toContainText(item.value)
+  }
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 })
+    const first = page.getByRole(width === 390 ? 'group' : 'row', { name: /claude\.json/ })
+    await expect(first).toBeVisible()
+    await testInfo.attach(`accounts-cpa-${width}`, {
+      body: await page.screenshot({ animations: 'disabled' }),
+      contentType: 'image/png',
+    })
   }
 })
 
