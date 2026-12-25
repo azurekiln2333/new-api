@@ -80,6 +80,22 @@ export async function deleteStaleSystemInstance(nodeName: string) {
   return res.data
 }
 
+/** Block or restore every edge-node call of one listed instance. */
+export async function setEdgeInstanceDisabled(
+  nodeName: string,
+  disabled: boolean
+) {
+  const res = await api.post<{
+    success: boolean
+    message?: string
+    data?: { node_name: string; disabled: boolean }
+  }>(
+    `/api/system-info/instances/${encodeURIComponent(nodeName)}/edge-disable`,
+    { disabled }
+  )
+  return res.data
+}
+
 export async function deleteSystemTaskHistory(
   filters: Pick<SystemTaskFilters, 'type' | 'status'>
 ) {
