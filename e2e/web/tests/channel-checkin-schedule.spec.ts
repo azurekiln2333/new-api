@@ -108,6 +108,7 @@ async function bindAccount(
       credentials: {
         site_url: site,
         access_token: `r73-schedule-token-${prefix}`,
+        user_id: '73',
         auth_mode: 'token',
       },
     },
@@ -222,7 +223,7 @@ for (const viewport of [
       ).toHaveValue('09:30')
       await expect(
         reopened.getByLabel('Random delay (minutes)', { exact: true })
-      ).toHaveValue(15)
+      ).toHaveValue('15')
       await expect(
         reopened.getByLabel('Time zone', { exact: true })
       ).toHaveValue('Asia/Shanghai')
@@ -264,14 +265,26 @@ for (const viewport of [
           // The channel may already be gone; nothing else to clean here.
         }
       }
-      if (accountId > 0) {
-        try {
-          await apiRequest(page, `/api/account/${accountId}`, {
-            method: 'DELETE',
-          })
-        } catch {
-          // The synthetic fixture account is optional cleanup.
-        }
+      if (accountId > 0 && !page.isClosed()) {
+        const ids = [accountId]
+        const proof = await apiRequest<{ proof_token: string }>(
+          page,
+          '/api/verify',
+          {
+            method: 'POST',
+            data: {
+              method: 'password',
+              password: process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!',
+              scope: 'admin.account.manage',
+              context: { action: 'delete', ids },
+            },
+          }
+        )
+        await apiRequest(page, '/api/account/batch/delete', {
+          method: 'POST',
+          headers: { 'X-Security-Proof': proof.data?.proof_token ?? '' },
+          data: { ids },
+        })
       }
     }
   })

@@ -77,8 +77,12 @@ test('total log capacity saves, reloads and renders estimated and disk usage', a
     }
 
     // The summary labels estimated usage separately from database disk size.
+    // Usage is measured by the minute sweep while a limit is set, so a fresh
+    // server still reports that it has no measurement.
     await expect(
-      page.getByText('Estimated usage: ', { exact: false }).first()
+      page
+        .getByText(/^Estimated usage(: | has not been measured yet)/)
+        .first()
     ).toBeVisible()
     await expect(
       page.getByText('Database disk size: ', { exact: false }).first()
