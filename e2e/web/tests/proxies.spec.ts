@@ -99,18 +99,17 @@ for (const width of [1440, 375]) {
         }
       }
       page.on('request', onVerify)
-      await page.getByRole('button', { name: `Test ${name}-edited`, exact: true }).click()
       const testResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === `/api/proxy/${editId}/test` &&
           response.request().method() === 'POST'
       )
+      await page.getByRole('button', { name: `Test ${name}-edited`, exact: true }).click()
       expect((await testResponse).status()).not.toBe(403)
       await expect(page.getByRole('dialog', { name: 'Security verification' })).toHaveCount(0)
       await expect(page.getByRole('dialog', { name: 'Test proxy', exact: true })).toHaveCount(0)
       await expect(page.getByText(/^Test passed: /).or(page.getByText(/^Test failed: /))).toBeVisible()
-      await page.getByRole('button', { name: `Actions for ${name}-edited`, exact: true }).click()
-      await page.getByRole('menuitem', { name: /Quality/ }).click()
+      await page.getByRole('button', { name: `Check quality ${name}-edited`, exact: true }).click()
       const quality = page.getByRole('dialog', { name: 'Proxy quality', exact: true })
       const qualityResponse = page.waitForResponse(
         (response) =>

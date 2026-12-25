@@ -87,6 +87,7 @@ var (
 		"POST /api/proxy/egress/groups":              true,
 		"PUT /api/proxy/egress/groups/:id":           true,
 		"DELETE /api/proxy/egress/groups/:id":        true,
+		"POST /api/proxy/egress/groups/:id/select":   true,
 		"POST /api/proxy/egress/endpoints/:id/test":  true,
 		"PUT /api/proxy/egress/endpoints/:id/domain": true,
 	}
@@ -254,6 +255,7 @@ func tableWrites() []tableWrite {
 		{"sync mihomo", "POST", "/api/proxy/mihomo/sync", `{}`},
 		{"deploy cluster mihomo", "PUT", "/api/proxy/cluster/mihomo", `{"enabled":true}`},
 		{"create egress group", "POST", "/api/proxy/egress/groups", `{"name":"matrix-egress","enabled":true,"endpoint_ids":[]}`},
+		{"select egress group member", "POST", "/api/proxy/egress/groups/:group/select", `{"member":"matrix-missing"}`},
 		{"update egress group", "PUT", "/api/proxy/egress/groups/:group", `{"expected_revision":1,"description":"matrix"}`},
 		{"delete egress group", "DELETE", "/api/proxy/egress/groups/:group?expected_revision=1", ""},
 		{"test egress endpoint", "POST", "/api/proxy/egress/endpoints/99999/test", ""},
