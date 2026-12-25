@@ -39,7 +39,7 @@ func TestOAuth2JWTAuthCachesAndRefreshes(t *testing.T) {
 	assert.Equal(t, "Bearer token-1", first["authHeader"])
 	assert.Equal(t, first, second)
 	assert.Equal(t, 1, calls)
-	pluginAuthCache.Store(string(credentials)+"\x00", cachedAuth{expiresAt: time.Now().Add(-time.Second)})
+	pluginAuthCache.Store(string(credentials)+"\x00\x00\x00\x000", cachedAuth{expiresAt: time.Now().Add(-time.Second)})
 	refreshed, err := resolveAuth(meta, string(credentials), "")
 	require.NoError(t, err)
 	assert.Equal(t, "Bearer token-2", refreshed["authHeader"])

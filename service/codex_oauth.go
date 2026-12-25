@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 const (
@@ -34,6 +35,17 @@ func RefreshCodexOAuthToken(ctx context.Context, refreshToken string) (*CodexOAu
 
 func RefreshCodexOAuthTokenWithProxy(ctx context.Context, refreshToken string, proxyURL string) (*CodexOAuthTokenResult, error) {
 	client, err := getCodexOAuthHTTPClient(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	return refreshCodexOAuthToken(ctx, client, codexOAuthTokenURL, codexOAuthClientID, refreshToken)
+}
+
+// RefreshCodexOAuthTokenForChannel refreshes a Codex channel credential through
+// the channel's egress policy and channel proxy. A bound channel refreshes its
+// credential from its bound node, never from this process directly.
+func RefreshCodexOAuthTokenForChannel(ctx context.Context, channelID int, settings dto.ChannelSettings, refreshToken string) (*CodexOAuthTokenResult, error) {
+	client, err := ChannelEgressClient(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressCredential})
 	if err != nil {
 		return nil, err
 	}

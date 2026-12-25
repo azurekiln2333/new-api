@@ -303,6 +303,7 @@ func queryPluginKeyBalanceWithPolicy(ctx context.Context, channel *model.Channel
 				Request:   request,
 				Settings:  channel.GetSetting(),
 				ChannelID: channel.Id,
+				Purpose:   service.ChannelEgressBalance,
 			})
 			successfulResponse = err == nil && response != nil && response.StatusCode >= 200 && response.StatusCode < 300
 			return response, err

@@ -124,10 +124,8 @@ func (adapter *channelCheckinSiteAdapter) httpClient(ctx context.Context, target
 }
 
 // directClient is the SSRF-protected client used when the account has no bound
-// proxy. A channel whose egress policy restricts it to cluster nodes wraps the
-// transport with the node egress router (WithNodeEgressTransport), so
-// check-in, login and renewal use the channel's bound egress exactly like
-// relay traffic.
+// proxy. A channel bound to cluster nodes sends check-in, login and renewal
+// through its node with the check-in purpose.
 func (adapter *channelCheckinSiteAdapter) directClient(ctx context.Context, target ChannelCheckinTarget) (*http.Client, error) {
 	client := adapter.client
 	if client == nil {
@@ -150,17 +148,14 @@ func (adapter *channelCheckinSiteAdapter) directClient(ctx context.Context, targ
 	if settings.EgressNodeMode == "" || settings.EgressNodeMode == "direct" {
 		return client, nil
 	}
-	transport := client.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	wrapped, err := WithNodeEgressTransport(WithNodeEgressChannelTest(ctx), target.ChannelID, settings, transport)
+	// Check-in also runs for a disabled channel, like an administrator test.
+	bound, err := ChannelEgressClient(WithNodeEgressChannelTest(ctx), ChannelEgressRequest{
+		ChannelID: target.ChannelID, Settings: settings, Purpose: ChannelEgressCheckin,
+	})
 	if err != nil {
 		return nil, ErrChannelCheckinSiteRequest
 	}
-	clientCopy := *client
-	clientCopy.Transport = wrapped
-	return &clientCopy, nil
+	return bound, nil
 }
 
 // egressProxy resolves the egress node bound to the account of the target, or

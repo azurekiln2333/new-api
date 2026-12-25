@@ -48,10 +48,14 @@ type SystemInstanceInfo struct {
 
 // SystemInstanceEgressInfo publishes only the explicit dedicated relay origin.
 // Readiness describes the local receiver; observers must separately probe it.
+// Purposes lists the channel request purposes this node can carry as a bound
+// egress node; a sender only uses a purpose the target advertises, so a node
+// running an older protocol is never sent a control with a new field.
 type SystemInstanceEgressInfo struct {
-	RelayURL        string `json:"relay_url"`
-	Ready           bool   `json:"ready"`
-	ProtocolVersion int    `json:"protocol_version"`
+	RelayURL        string   `json:"relay_url"`
+	Ready           bool     `json:"ready"`
+	ProtocolVersion int      `json:"protocol_version"`
+	Purposes        []string `json:"purposes,omitempty"`
 }
 
 type SecretBoxNodeStatus struct {

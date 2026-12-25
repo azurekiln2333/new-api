@@ -98,7 +98,13 @@ func uploadDifyFile(c *gin.Context, info *relaycommon.RelayInfo, user string, me
 		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", info.ApiKey))
 
 		// Send request
-		client := service.GetHttpClient()
+		client, clientErr := service.ChannelEgressClient(c.Request.Context(), service.ChannelEgressRequest{
+			ChannelID: info.ChannelId, Settings: info.ChannelSetting, Purpose: service.ChannelEgressMedia,
+		})
+		if clientErr != nil {
+			common.SysLog(common.LogText("failed to create channel client: %s", clientErr.Error()))
+			return nil
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			common.SysLog(common.LogText("failed to send request: %s", err.Error()))

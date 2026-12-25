@@ -733,6 +733,58 @@ func TestChannelUpdateHealthProbeOptOutSkipsScheduledAndManualTasks(t *testing.T
 	}
 }
 
+// TestChannelDiagnosticBoundChannelFailsClosed proves the real channel test
+// entry point never sends a bound channel's diagnostic to its own configured
+// upstream when the egress node cannot be resolved. It exercises the shared
+// testChannelAttempt used by single, batch, scheduled, per-key, per-model and
+// streaming diagnostics through their common relay client.
+func TestChannelDiagnosticBoundChannelFailsClosed(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, channelDiagnosticChatReply)
+	}))
+	t.Cleanup(upstream.Close)
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: t.Name(), Key: "bound-egress-key",
+		Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled,
+		BaseURL: &upstream.URL, Setting: common.GetPointer(`{}`)}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	identity := newChannelBrowserIdentity(t, userID)
+	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "diag-egress-node")
+	require.NoError(t, err)
+	boundSetting := fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":["member:%d"]}`, endpoint.Id)
+	body, err := common.Marshal(map[string]any{"id": channel.Id, "name": channel.Name, "setting": boundSetting})
+	require.NoError(t, err)
+	updated := putUpdateChannelWithIdentity(t, userID, common.RoleRootUser, &identity, false, string(body))
+	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, stored.Setting)
+	require.JSONEq(t, boundSetting, *stored.Setting)
+	if common.MemoryCacheEnabled {
+		model.CacheUpdateChannel(stored)
+	}
+
+	result := testChannel(t.Context(), stored, userID, "gpt-4.1", "openai", true, -1)
+	require.Error(t, result.localErr)
+	assert.Equal(t, int32(0), calls.Load(), "a bound channel diagnostic must never dial its own upstream from this instance")
+
+	// The remaining diagnostic entries reuse runChannelTest but pass different
+	// specs: per-key, per-model, batch and scheduled health checks.
+	perKey := runChannelTest(t.Context(), stored, channelTestSpec{userID: userID, model: "gpt-4.1", endpoint: "openai", keyIndex: 0})
+	require.Error(t, perKey.localErr)
+	perModel := runChannelTest(t.Context(), stored, channelTestSpec{userID: userID, endpoint: "openai", keyIndex: -1})
+	require.Error(t, perModel.localErr)
+	batch := performChannelTests(t.Context(), []*model.Channel{stored}, userID, true, 1, nil)
+	scheduled := testChannelForHealthCheck(t.Context(), stored, userID, true, 10000)
+	assert.Zero(t, batch.Succeeded, "a bound channel without a reachable node reports no successful diagnostic")
+	assert.Zero(t, scheduled.Succeeded)
+	assert.Equal(t, int32(0), calls.Load(), "no diagnostic entry may dial a bound channel's upstream from this instance")
+}
+
 func TestChannelDiagnosticHealthProbeOptOutRechecksAdmittedPolicy(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	var calls atomic.Int32
