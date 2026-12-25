@@ -6,6 +6,25 @@ import type { Page } from '@playwright/test'
 import { apiRequest } from './helpers/api'
 import { loginAs, loginAsRoot, sessionHeaders } from './helpers/auth'
 
+async function openHeaderMore(page: Page): Promise<void> {
+  // The header renders before the table, so its More trigger is first; a
+  // selected row adds a second More button to the bulk toolbar.
+  await page.getByRole('button', { name: 'More', exact: true }).first().click()
+}
+
+async function openRowMore(
+  page: Page,
+  row: ReturnType<Page['getByRole']>,
+  name: string
+): Promise<void> {
+  // Design 12-24 rule 4: row actions match the API Keys page — a horizontal
+  // row of ghost icon-sm buttons with tooltips and aria-label. The account
+  // row menu trigger is named `More actions for <name>`.
+  await row
+    .getByRole('button', { name: `More actions for ${name}`, exact: true })
+    .click()
+}
+
 // A step-up inside the server's reuse window resolves from the login session:
 // the verification dialog closes before any password field exists, and the
 // caller's own assertions cover the resulting POST /api/verify and download.
@@ -42,7 +61,7 @@ async function accountProof(page: Page, action: string, ids: number[]): Promise<
   return result.data.proof_token
 }
 
-for (const width of [1440, 375]) {
+for (const width of [1440, 390]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`accounts create edit import export usage delete at ${width} in ${theme}`, async ({ page }) => {
       test.setTimeout(180_000)
@@ -57,11 +76,15 @@ for (const width of [1440, 375]) {
       const codexIDs = new Set<number>()
       // Only usage is mocked. Account persistence, authentication, step-up,
       // import/export and cleanup all use the real embedded application APIs.
-      await page.route(/\/api\/account\/\d+\/usage(?:\?.*)?$/, async (route) => {
-        const id = Number(new URL(route.request().url()).pathname.split('/')[3])
-        let windows: Record<string, unknown> = { five_hour: { utilization: 14, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 65 }, seven_day_opus: { utilization: 0 } }
-        if (codexIDs.has(id)) windows = { rate_limit: { primary_window: { used_percent: 21, limit_window_seconds: 18000, reset_at: 1900000000 }, secondary_window: { used_percent: 48, limit_window_seconds: 604800, reset_at: 1900000001 } } }
-        await route.fulfill({ json: { success: true, data: { fetched_at: Math.floor(Date.now() / 1000), ...windows } } })
+      await page.route(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/, async (route) => {
+        const body = route.request().postDataJSON() as { ids?: number[] }
+        const ids = body.ids ?? []
+        const items = ids.map((id) => {
+          let windows: Record<string, unknown> = { five_hour: { utilization: 14, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 65 }, seven_day_opus: { utilization: 0 } }
+          if (codexIDs.has(id)) windows = { rate_limit: { primary_window: { used_percent: 21, limit_window_seconds: 18000, reset_at: 1900000000 }, secondary_window: { used_percent: 48, limit_window_seconds: 604800, reset_at: 1900000001 } } }
+          return { id, kind: 'local', success: true, usage_snapshot: { fetched_at: Math.floor(Date.now() / 1000), ...windows } }
+        })
+        await route.fulfill({ json: { success: true, data: items } })
       })
       const ids: number[] = []
       try {
@@ -82,9 +105,47 @@ for (const width of [1440, 375]) {
         expect(created).toBeDefined()
         ids.push(created!.id)
         expect(created!.credentials_masked.access_token).toBe('set')
-        const row = page.getByRole(width === 375 ? 'group' : 'row', { name: `Details #${created!.id}: ${name}`, exact: true })
+        // Design 12-24 rule 9: at 390 the rows are single-column cards with
+        // no table header; rule 4: row actions are icon-only, named by
+        // aria-label (Edit / Refresh usage for <name> / More actions for <name>).
+        if (width === 390) {
+          await expect(page.getByRole('columnheader')).toHaveCount(0)
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+        }
+        const row = page.getByRole(width === 390 ? 'group' : 'row', { name: `Details #${created!.id}: ${name}`, exact: true })
         await expect(row).toBeVisible()
-        await row.getByRole('button', { name: 'Edit', exact: true }).click()
+        const editButton = row.getByRole('button', { name: 'Edit', exact: true })
+        await expect(editButton).toHaveAttribute('aria-label', 'Edit')
+        await expect(editButton).toHaveText('')
+        const rowMoreButton = row.getByRole('button', { name: `More actions for ${name}`, exact: true })
+        await expect(rowMoreButton).toHaveAttribute('aria-label', `More actions for ${name}`)
+        await expect(rowMoreButton).toHaveText('')
+        const rowRefreshButton = row.getByRole('button', { name: `Refresh usage for ${name}`, exact: true })
+        await expect(rowRefreshButton).toHaveAttribute('aria-label', `Refresh usage for ${name}`)
+        await expect(rowRefreshButton).toHaveText('')
+        if (width === 390) {
+          // Rule 9: the card is one column — the identity, status, icon-only
+          // actions and usage stack vertically with no horizontal scroll.
+          const boxes = await Promise.all([editButton, rowRefreshButton, rowMoreButton].map(async (button) => (await button.boundingBox())!))
+          expect(boxes.every((box) => box !== null)).toBe(true)
+          expect(Math.abs(boxes[0].y - boxes[1].y)).toBeLessThanOrEqual(4)
+          expect(Math.abs(boxes[1].y - boxes[2].y)).toBeLessThanOrEqual(4)
+          expect(boxes[0].height).toBeLessThanOrEqual(40)
+          expect(boxes[0].width).toBeLessThanOrEqual(40)
+          expect(boxes[0].x).toBeGreaterThanOrEqual(0)
+          expect(boxes[2].x + boxes[2].width).toBeLessThanOrEqual(width)
+          const cardBox = (await row.boundingBox())!
+          expect(cardBox.width).toBeLessThanOrEqual(width)
+          expect(boxes[0].x).toBeGreaterThanOrEqual(cardBox.x)
+          expect(boxes[2].x + boxes[2].width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
+          // The identity sits on the card's first row, ahead of the action row.
+          const titleBox = (await row.getByText(name, { exact: true }).boundingBox())!
+          expect(titleBox.y + titleBox.height).toBeLessThanOrEqual(boxes[0].y)
+          // A new account has no usage yet, and the card says so.
+          await expect(row.getByText('Usage has not been fetched', { exact: true })).toBeVisible()
+          expect(await row.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+        }
+        await editButton.click()
         const cancelled = page.getByRole('dialog', { name: 'Edit account', exact: true })
         await cancelled.getByLabel('Access token', { exact: true }).fill('synthetic-cancelled-access')
         await cancelled.getByRole('button', { name: 'Cancel', exact: true }).click()
@@ -108,28 +169,39 @@ for (const width of [1440, 375]) {
         await expect(details.getByText('synthetic-e2e-account-access')).toHaveCount(0)
         await expect(details.getByText('Schedulable', { exact: true }).locator('..')).toContainText('Disabled')
         await expect(details.getByText('Metadata', { exact: true }).locator('..')).toContainText('9007199254740993')
+        await expect(details.getByText(`ID: ${created!.id}`, { exact: true })).toBeVisible()
         await page.keyboard.press('Escape')
         await expect(details).toHaveCount(0)
         await row.getByRole('button', { name: `Refresh usage for ${name}`, exact: true }).click()
         await expect(row.getByRole('progressbar', { name: '5h', exact: true })).toHaveAttribute('aria-valuenow', '14')
         await expect(row.getByRole('progressbar', { name: '7d', exact: true })).toHaveAttribute('aria-valuenow', '65')
-        await page.getByRole('button', { name: 'Import accounts', exact: true }).click()
+        // Design 12-24 header: [刷新用量] [添加凭证 ▾] [⋯]; the add-credential
+        // menu holds the local account, import and CPA node entries.
+        await expect(page.getByRole('button', { name: 'Refresh usage', exact: true })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Create account', exact: true })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'More', exact: true }).first()).toBeVisible()
+        // Server statistics cover all matching credentials, not just the page.
+        await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toBeVisible()
+        await expect(page.getByText('Statistics cover all matching credentials', { exact: true })).toBeVisible()
+        await openHeaderMore(page)
+        await page.getByRole('menuitem', { name: 'Import accounts', exact: true }).click()
         const importDialog = page.getByRole('dialog', { name: 'Import accounts', exact: true })
         const payload = { type: 'sub2api-data', version: 1, exported_at: '2026-01-02T03:04:05Z', proxies: [{ proxy_key: 'http|synthetic.invalid|8080||synthetic-proxy-password', name: 'synthetic-proxy', protocol: 'http', host: 'synthetic.invalid', port: 8080, password: 'synthetic-proxy-password', status: 'active', expires_at: 1900000000, fallback_mode: 'direct', expiry_warn_days: 7 }], accounts: [{ name: importedName, platform: 'anthropic', type: 'oauth', credentials: { access_token: 'synthetic-e2e-import-access', nested: { enabled: false } }, proxy_key: 'http|synthetic.invalid|8080||synthetic-proxy-password', notes: 'preserved import note', concurrency: 0, priority: 0, rate_multiplier: 0, auto_pause_on_expired: false }, { name: codexName, platform: 'openai', type: 'oauth', credentials: { access_token: 'synthetic-e2e-codex-access', account_id: 'synthetic-e2e-codex-id' }, concurrency: 3, priority: 50 }] }
         await importDialog.getByLabel('sub2api JSON file').setInputFiles({ name: 'synthetic-sub2api.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(payload)) })
         await importDialog.getByRole('button', { name: 'Import', exact: true }).click()
         await expect(importDialog.getByRole('status')).toContainText('Imported 2 accounts; 0 failed')
-        await importDialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+        await importDialog.locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
         listed = await apiRequest<{ items: { id: number; name: string; credentials_masked: Record<string, string> }[] }>(page, '/api/account/', { params: { keyword: `e2e-`, page_size: 100 } })
         const imported = listed.data?.items.filter((item) => [importedName, codexName].includes(item.name)) ?? []
         expect(imported).toHaveLength(2)
         ids.push(...imported.map((item) => item.id))
         const codex = imported.find((item) => item.name === codexName)!
         codexIDs.add(codex.id)
-        const codexRow = page.getByRole(width === 375 ? 'group' : 'row', { name: `Details #${codex.id}: ${codexName}`, exact: true })
+        const codexRow = page.getByRole(width === 390 ? 'group' : 'row', { name: `Details #${codex.id}: ${codexName}`, exact: true })
         await codexRow.getByRole('button', { name: `Refresh usage for ${codexName}`, exact: true }).click()
-        await expect(codexRow.getByRole('progressbar', { name: 'Primary window', exact: true })).toHaveAttribute('aria-valuenow', '21')
-        await page.getByRole('button', { name: 'Export accounts', exact: true }).click()
+        await expect(codexRow.getByRole('progressbar', { name: '5h', exact: true })).toHaveAttribute('aria-valuenow', '21')
+        await openHeaderMore(page)
+        await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
         const exportDialog = page.getByRole('dialog', { name: 'Export credential files', exact: true })
         await exportDialog.getByRole('button', { name: 'Export credentials', exact: true }).click()
         const confirmExport = page.getByRole('alertdialog', { name: 'Export account credentials?' })
@@ -148,14 +220,16 @@ for (const width of [1440, 375]) {
         await exported.dispose()
         await row.getByRole('checkbox').check()
         const bulk = page.getByRole('toolbar', { name: 'Bulk actions for 1 selected records', exact: true })
-        await bulk.getByRole('button', { name: 'Update credentials', exact: true }).click()
+        await bulk.getByRole('button', { name: 'More', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'Update credentials', exact: true }).click()
         let credentialDialog = page.getByRole('dialog', { name: 'Update credentials', exact: true })
         await credentialDialog.getByLabel('Credentials JSON', { exact: true }).fill('[')
         await credentialDialog.getByLabel('Clear credential fields', { exact: true }).fill('access_token')
         await credentialDialog.getByRole('button', { name: 'Save changes', exact: true }).click()
         await expect(credentialDialog.getByRole('alert')).toHaveText('Credentials must be a JSON object')
         await credentialDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-        await bulk.getByRole('button', { name: 'Update credentials', exact: true }).click()
+        await bulk.getByRole('button', { name: 'More', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'Update credentials', exact: true }).click()
         credentialDialog = page.getByRole('dialog', { name: 'Update credentials', exact: true })
         await expect(credentialDialog.getByLabel('Credentials JSON', { exact: true })).toHaveValue('')
         await expect(credentialDialog.getByLabel('Clear credential fields', { exact: true })).toHaveValue('')
@@ -172,25 +246,37 @@ for (const width of [1440, 375]) {
         expect(updatedJSON).toContain('synthetic-e2e-account-access')
         await updatedExport.dispose()
         const cleared = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/batch/clear-error')
-        await bulk.getByRole('button', { name: 'Clear errors', exact: true }).click()
+        await bulk.getByRole('button', { name: 'More', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'Clear errors', exact: true }).click()
         expect((await cleared).ok()).toBe(true)
-        await expect(bulk.getByRole('button', { name: 'Clear errors', exact: true })).toBeEnabled()
+        await bulk.getByRole('button', { name: 'More', exact: true }).click()
+        await expect(page.getByRole('menuitem', { name: 'Clear errors', exact: true })).toBeEnabled()
+        await page.keyboard.press('Escape')
         await bulk.getByRole('button', { name: 'Clear selection', exact: true }).click()
-        await page.unroute(/\/api\/account\/\d+\/usage(?:\?.*)?$/)
-        await page.route(/\/api\/account\/\d+\/usage(?:\?.*)?$/, (route) => route.fulfill({ json: { success: true, data: { fetched_at: Math.floor(Date.now() / 1000), error_class: 'auth', message: 'Access token expired' } } }))
+        await page.unroute(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/)
+        await page.route(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/, (route) => {
+          const body = route.request().postDataJSON() as { ids?: number[] }
+          const items = (body.ids ?? []).map((id) => ({ id, kind: 'local', success: true, usage_snapshot: { fetched_at: Math.floor(Date.now() / 1000), error_class: 'auth', message: 'Access token expired' } }))
+          return route.fulfill({ json: { success: true, data: items } })
+        })
         await row.getByRole('button', { name: `Refresh usage for ${name}`, exact: true }).click()
         await expect(row.getByRole('alert')).toHaveText('Access token expired')
-        await row.getByRole('button', { name: 'Delete', exact: true }).click()
+        await expect(row).not.toContainText('CPA credential refresh failed')
+        await expect(row).not.toContainText(`#${created!.id}`)
+        await openRowMore(page, row, name)
+        await expect(page.getByRole('menuitem', { name: 'Test', exact: true })).toBeVisible()
+        await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
         const deletion = page.getByRole('alertdialog', { name: 'Delete 1 accounts?' })
         await deletion.getByRole('button', { name: 'Delete', exact: true }).click()
         await verifyAccountAction(page, false)
         await expect(row).toHaveCount(0)
         ids.splice(ids.indexOf(created!.id), 1)
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-        const importedRow = page.getByRole(width === 375 ? 'group' : 'row', { name: `Details #${imported.find((item) => item.name === importedName)!.id}: ${importedName}`, exact: true })
+        const importedRow = page.getByRole(width === 390 ? 'group' : 'row', { name: `Details #${imported.find((item) => item.name === importedName)!.id}: ${importedName}`, exact: true })
         await importedRow.getByRole('checkbox').check()
         await codexRow.getByRole('checkbox').check()
-        await page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true }).getByRole('button', { name: 'Delete selected accounts', exact: true }).click()
+        await page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true }).getByRole('button', { name: 'More', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'Delete selected accounts', exact: true }).click()
         const batchDelete = page.getByRole('alertdialog', { name: 'Delete 2 accounts?', exact: true })
         await batchDelete.getByRole('button', { name: 'Delete', exact: true }).click()
         await verifyAccountAction(page, false)
@@ -247,10 +333,10 @@ for (const width of [1440, 375]) {
               await anonymous.dispose()
             }
             await loginAs(viewer, username, password)
-            if (width === 375) await viewer.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click()
+            if (width === 390) await viewer.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click()
             await expect(viewer.getByRole('link', { name: 'API Keys', exact: true })).toBeVisible()
             await expect(viewer.getByRole('link', { name: 'Accounts', exact: true })).toHaveCount(0)
-            if (width === 375) await viewer.keyboard.press('Escape')
+            if (width === 390) await viewer.keyboard.press('Escape')
             const accountReads: string[] = []
             viewer.on('request', (request) => { if (new URL(request.url()).pathname.startsWith('/api/account/')) accountReads.push(request.url()) })
             await viewer.goto('/accounts')
@@ -312,7 +398,7 @@ for (const width of [1440, 375]) {
       let revoked = false
       try {
         await page.goto(`/accounts?filter=${encodeURIComponent(prefix)}&pageSize=10`)
-        const rowRole = width === 375 ? 'group' : 'row'
+        const rowRole = width === 390 ? 'group' : 'row'
         const first = items.find((item) => item.name === fixture[0].name)!
         const secondPage = items.find((item) => item.name === fixture[10].name)!
         await expect(page.getByRole(rowRole, { name: `Details #${first.id}: ${first.name}`, exact: true })).toBeVisible()
@@ -399,7 +485,7 @@ for (const width of [1440, 375]) {
       expect(pinnedItem.priority).toBe(0)
       expect(plainItem.priority).toBe(0)
       const ids = items.map((item) => item.id)
-      const rowRole = width === 375 ? 'group' : 'row'
+      const rowRole = width === 390 ? 'group' : 'row'
       const rowOf = (item: { id: number; name: string }) =>
         page.getByRole(rowRole, { name: `Details #${item.id}: ${item.name}`, exact: true })
       const expectedState = () => new Map(ids.map((id) => {
@@ -412,20 +498,55 @@ for (const width of [1440, 375]) {
       }
       try {
         await page.goto(`/accounts?filter=${encodeURIComponent(prefix)}`)
+        // Rule 9: at 390 the list has no table header and never scrolls
+        // sideways; every row is a single-column card.
+        if (width === 390) {
+          await expect(page.getByRole('columnheader')).toHaveCount(0)
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+        }
         const pinnedRow = rowOf(pinnedItem)
         await expect(pinnedRow).toBeVisible()
+        const pinButton = pinnedRow.getByRole('button', { name: `More actions for ${pinnedItem.name}`, exact: true })
+        await expect(pinButton).toHaveAttribute('aria-label', `More actions for ${pinnedItem.name}`)
+        await expect(pinButton).toHaveText('')
+        await expect(pinnedRow.getByRole('button', { name: `Refresh usage for ${pinnedItem.name}`, exact: true })).toHaveAttribute('aria-label', `Refresh usage for ${pinnedItem.name}`)
+        if (width === 390) {
+          // Rule 9: card rows are one column — checkboxes, title, status, the
+          // icon-only actions and usage all stay inside the card width.
+          const cardBox = (await pinnedRow.boundingBox())!
+          expect(cardBox.width).toBeLessThanOrEqual(width)
+          expect(cardBox.x).toBeGreaterThanOrEqual(0)
+          expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width)
+          expect(await pinnedRow.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+          const bar = pinnedRow.getByText('Usage has not been fetched', { exact: true })
+          await expect(bar).toBeVisible()
+          const barBox = (await bar.boundingBox())!
+          expect(barBox.width).toBeGreaterThan(0)
+          expect(barBox.x + barBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
+          const checkboxBox = (await pinnedRow.getByRole('checkbox').first().boundingBox())!
+          const moreBox = (await pinButton.boundingBox())!
+          expect(checkboxBox.x).toBeGreaterThanOrEqual(cardBox.x)
+          expect(moreBox.x + moreBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
+        }
 
         // Single-row pin toggle: sparse patch, explicit priority=0 preserved.
         const pinResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/credentials/metadata' && response.request().method() === 'PATCH')
-        await pinnedRow.getByRole('button', { name: 'Pin', exact: true }).click()
+        await openRowMore(page, pinnedRow, pinnedItem.name)
+        await page.getByRole('menuitem', { name: 'Pin', exact: true }).click()
         const pinBody = (await pinResponse).request().postDataJSON() as Record<string, unknown>
         expect(pinBody).toEqual({ items: [{ kind: 'local', account_id: pinnedItem.id }], pinned: true })
-        await expect(pinnedRow.getByRole('button', { name: 'Unpin', exact: true })).toHaveAttribute('aria-pressed', 'true')
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+        // Pinned is a small icon in the Account cell; the row toggle lives in
+        // the More menu and reads Unpin once the row is pinned.
+        await expect(pinnedRow.getByRole('img', { name: 'Pinned', exact: true })).toBeVisible()
+        await openRowMore(page, pinnedRow, pinnedItem.name)
+        await expect(page.getByRole('menuitem', { name: 'Unpin', exact: true })).toBeVisible()
+        await page.keyboard.press('Escape')
 
         // Single-row group edit.
         const groupResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/credentials/metadata' && response.request().method() === 'PATCH')
-        await pinnedRow.getByRole('button', { name: 'Change group', exact: true }).click()
+        await openRowMore(page, pinnedRow, pinnedItem.name)
+        await page.getByRole('menuitem', { name: 'Change group', exact: true }).click()
         const groupDialog = page.getByRole('dialog', { name: 'Change group', exact: true })
         await groupDialog.getByLabel('Group name', { exact: true }).fill(groupName)
         await groupDialog.getByRole('button', { name: 'Save changes', exact: true }).click()
@@ -438,9 +559,11 @@ for (const width of [1440, 375]) {
         await page.reload()
         const reloadedRow = rowOf(pinnedItem)
         await expect(reloadedRow).toBeVisible()
-        await expect(reloadedRow.getByRole('button', { name: 'Unpin', exact: true })).toBeVisible()
         await expect(reloadedRow.getByText(groupName, { exact: true })).toBeVisible()
-        await expect(reloadedRow.getByRole('button', { name: 'Pin', exact: true })).toHaveCount(0)
+        await expect(reloadedRow.getByRole('img', { name: 'Pinned', exact: true })).toBeVisible()
+        await openRowMore(page, reloadedRow, pinnedItem.name)
+        await expect(page.getByRole('menuitem', { name: 'Unpin', exact: true })).toBeVisible()
+        await page.keyboard.press('Escape')
         const refreshed = await apiRequest<{ items: { id?: number; kind: string; row_id?: string; pinned: boolean; hidden: boolean; group_name: string; tags: string[]; account?: { id: number; priority: number } }[] }>(page, '/api/account/credentials', { params: { keyword: prefix, page_size: 100 } })
         const pinnedCredential = refreshed.data?.items.find((item) => item.kind === 'local' && item.account?.id === pinnedItem.id)
         expect(pinnedCredential).toMatchObject({ kind: 'local', pinned: true, hidden: false, group_name: groupName, tags: [] })
@@ -453,7 +576,8 @@ for (const width of [1440, 375]) {
         const visibilityControl = () =>
           page.getByRole('button', { name: /Visibility/ })
         // Hide one row: default list excludes it, "All" shows it again, "Hidden" shows only hidden rows.
-        await reloadedRow.getByRole('button', { name: 'Hide', exact: true }).click()
+        await openRowMore(page, reloadedRow, pinnedItem.name)
+        await page.getByRole('menuitem', { name: 'Hide', exact: true }).click()
         await expect(reloadedRow).toHaveCount(0)
         await visibilityControl().click()
         await page.getByRole('option', { name: 'All', exact: true }).click()
@@ -472,7 +596,8 @@ for (const width of [1440, 375]) {
 
         // Restore the row: it leaves the Hidden-only view and reappears in the default list.
         const restoreResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/credentials/metadata' && response.request().method() === 'PATCH')
-        await hiddenOnlyRow.getByRole('button', { name: 'Restore', exact: true }).click()
+        await openRowMore(page, hiddenOnlyRow, pinnedItem.name)
+        await page.getByRole('menuitem', { name: 'Restore', exact: true }).click()
         const restoreBody = (await restoreResponse).request().postDataJSON() as Record<string, unknown>
         expect(restoreBody).toEqual({ items: [{ kind: 'local', account_id: pinnedItem.id }], hidden: false })
         await page.keyboard.press('Escape')
@@ -482,14 +607,15 @@ for (const width of [1440, 375]) {
         await page.keyboard.press('Escape')
         const visibleAgain = page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })
         await expect(visibleAgain).toBeVisible()
-        await expect(visibleAgain.getByRole('button', { name: 'Unpin', exact: true })).toBeVisible()
+        await expect(visibleAgain.getByRole('img', { name: 'Pinned', exact: true })).toBeVisible()
 
         // Single batch edit of tags across pinned + grouped rows (one request, one explicit list).
         const batchTagValue = `${prefix}tag`
         await visibleAgain.getByRole('checkbox').check()
         await rowOf(groupedItem).getByRole('checkbox').check()
         const bulk = page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true })
-        await bulk.getByRole('button', { name: 'Edit tags', exact: true }).click()
+        await bulk.getByRole('button', { name: 'More', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'Edit tags', exact: true }).click()
         const tagsDialog = page.getByRole('dialog', { name: 'Edit tags', exact: true })
         await expect(tagsDialog.getByText('Applies to 2 selected accounts.', { exact: true })).toBeVisible()
         await expect(tagsDialog.getByLabel('Tag item 1', { exact: true })).toHaveCount(0)
@@ -511,7 +637,8 @@ for (const width of [1440, 375]) {
         // Single batch group edit over the same two rows.
         await taggedPinnedRow.getByRole('checkbox').check()
         await taggedGroupedRow.getByRole('checkbox').check()
-        await page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true }).getByRole('button', { name: 'Change group', exact: true }).click()
+        await page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true }).getByRole('button', { name: 'More', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'Change group', exact: true }).click()
         const batchGroupDialog = page.getByRole('dialog', { name: 'Change group', exact: true })
         await batchGroupDialog.getByLabel('Group name', { exact: true }).fill(groupName)
         const batchGroupResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/credentials/metadata' && response.request().method() === 'PATCH')
@@ -548,6 +675,15 @@ for (const width of [1440, 375]) {
         await page.reload()
         await expect(page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true }).getByText(groupName, { exact: true })).toBeVisible()
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+        if (width === 390) {
+          // Reload keeps the single-column card layout: no table header and no
+          // horizontal scroll.
+          await expect(page.getByRole('columnheader')).toHaveCount(0)
+          await expect(page.getByRole('button', { name: `More actions for ${pinnedItem.name}`, exact: true })).toHaveAttribute('aria-label', `More actions for ${pinnedItem.name}`)
+          const reloadedCard = (await page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true }).boundingBox())!
+          expect(reloadedCard.width).toBeLessThanOrEqual(width)
+          expect(reloadedCard.x + reloadedCard.width).toBeLessThanOrEqual(width)
+        }
       } finally {
         const cleanup = await accountProof(page, 'delete', ids)
         await apiRequest(page, '/api/account/batch/delete', { method: 'POST', headers: { 'X-Security-Proof': cleanup }, data: { ids } })

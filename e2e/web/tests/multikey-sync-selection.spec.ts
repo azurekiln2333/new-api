@@ -246,6 +246,8 @@ test('per-Key and all-Key selection only change visible models, and a successful
     if (channelId) {
       await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
     }
+    // The gateway may hold a keep-alive connection, which close() waits for.
+    provider.closeAllConnections()
     await new Promise<void>((resolve, reject) =>
       provider.close((error) => (error ? reject(error) : resolve()))
     )
@@ -313,6 +315,8 @@ test('a failed save keeps the sync dialog open with its error and selection', as
     if (channelId) {
       await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
     }
+    // The gateway may hold a keep-alive connection, which close() waits for.
+    provider.closeAllConnections()
     await new Promise<void>((resolve, reject) =>
       provider.close((error) => (error ? reject(error) : resolve()))
     )
@@ -449,6 +453,8 @@ test('a real batch model fetch overwrites by default and appends after switching
     if (channelId) {
       await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
     }
+    // The gateway may hold a keep-alive connection, which close() waits for.
+    provider.closeAllConnections()
     await new Promise<void>((resolve, reject) =>
       provider.close((error) => (error ? reject(error) : resolve()))
     )

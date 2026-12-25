@@ -469,109 +469,11 @@ func ListAccounts(ctx context.Context, filter AccountFilter, offset, limit int) 
 func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, error) {
 	var account Account
 	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
-		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-			if err := tx.Model(&Account{}).Where("id = ?", id).UpdateColumn("updated_time", gorm.Expr("updated_time")).Error; err != nil {
-				return ErrAccountStorage
-			}
-		}
-		if err := lockForUpdate(tx).First(&account, id).Error; err != nil {
+		updated, err := updateAccountTx(tx, id, input)
+		if err != nil {
 			return err
 		}
-		previousPlatform, previousType := account.Platform, account.Type
-		previousQuotaPolicy := AccountQuotaPolicyFingerprint(&account)
-		if err := account.applyInput(input); err != nil {
-			return err
-		}
-		if AccountQuotaPolicyFingerprint(&account) != previousQuotaPolicy {
-			if account.QuotaPolicyRevision == math.MaxInt64 {
-				return ErrAccountStorage
-			}
-			account.QuotaPolicyRevision++
-			if AccountQuotaPolicyFingerprint(&account) == "" {
-				account.QuotaPaused = false
-			}
-			account.UsageSnapshot, account.UsageFetchedAt = "", 0
-		}
-		if account.Platform == "cnb" != (previousPlatform == "cnb") {
-			return ErrAccountInvalid
-		}
-		if account.Platform != previousPlatform || account.Type != previousType {
-			account.UsageSnapshot, account.UsageFetchedAt = "", 0
-		}
-		if input.Credentials != nil || len(input.ClearCredentials) > 0 {
-			values, err := account.OpenCredentials()
-			if err != nil {
-				return err
-			}
-			previous := maps.Clone(values)
-			for key, value := range input.Credentials {
-				var text string
-				if common.Unmarshal(value, &text) == nil && text == "" {
-					continue
-				}
-				values[key] = value
-			}
-			for _, key := range input.ClearCredentials {
-				delete(values, key)
-			}
-			if account.Platform == "cnb" {
-				newRegistrationToken, err := prepareCNBCredentials(values)
-				if err != nil || newRegistrationToken != "" {
-					return ErrAccountInvalid
-				}
-			}
-			if err := account.redactCredentialEchoes(previous, values); err != nil {
-				return err
-			}
-			raw, err := common.Marshal(values)
-			if err != nil || len(raw) > 24000 {
-				return ErrAccountInvalid
-			}
-			defer clear(raw)
-			account.Credentials, err = common.SealSecret(raw, "accounts/credentials/"+strconv.Itoa(id))
-			if err != nil {
-				return err
-			}
-			account.UsageSnapshot, account.UsageFetchedAt = "", 0
-		}
-		if account.Platform == "cnb" {
-			info, err := account.CNBOrganizationWithDB(tx)
-			if err != nil {
-				return err
-			}
-			organization := strings.ToLower(info.Org)
-			existing, err := getAccountCNB(tx, account.Id)
-			if err != nil {
-				return err
-			}
-			if existing.Organization == nil || *existing.Organization != organization {
-				existing.Organization = &organization
-				existing.UpdatedTime = account.UpdatedTime
-				if err := saveAccountCNB(tx, existing); err != nil {
-					return err
-				}
-			}
-		}
-		account.UpdatedTime = time.Now().Unix()
-		err := tx.Model(&Account{}).Where("id = ?", account.Id).Updates(map[string]any{
-			"name": account.Name, "notes": account.Notes, "error_message": account.ErrorMessage,
-			"temp_unschedulable_reason": account.TempUnschedulableReason, "extra": account.Extra,
-			"platform": account.Platform, "type": account.Type,
-			"credentials": account.Credentials, "concurrency": account.Concurrency, "priority": account.Priority,
-			"weight": account.Weight, "quota_paused": account.QuotaPaused, "quota_policy_revision": account.QuotaPolicyRevision,
-			"rate_multiplier": account.RateMultiplier, "status": account.Status, "schedulable": account.Schedulable, "expires_at": account.ExpiresAt,
-			"auto_pause_on_expired": account.AutoPauseOnExpired, "usage_snapshot": account.UsageSnapshot, "usage_fetched_at": account.UsageFetchedAt,
-			"updated_time": account.UpdatedTime,
-		}).Error
-		if err != nil || tx.Model(&Account{}).Where("id = ?", account.Id).UpdateColumn("concurrency", account.Concurrency).Error != nil {
-			return ErrAccountStorage
-		}
-		if input.ProxyId != nil && *input.ProxyId == 0 {
-			if err := unbindAccountProxyTx(tx, &account); err != nil {
-				return err
-			}
-			account.ProxyId = nil
-		}
+		account = *updated
 		return nil
 	})
 	if err != nil {
@@ -579,6 +481,117 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 	}
 	result := account
 	return &result, nil
+}
+
+// updateAccountTx is the single-edit account mutation body. It runs on the
+// caller's transaction so a batch edit can bind a proxy in the same commit, and
+// so the single-edit handler and the batch endpoint share one validation path.
+func updateAccountTx(tx *gorm.DB, id int, input AccountInput) (*Account, error) {
+	var account Account
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		if err := tx.Model(&Account{}).Where("id = ?", id).UpdateColumn("updated_time", gorm.Expr("updated_time")).Error; err != nil {
+			return nil, ErrAccountStorage
+		}
+	}
+	if err := lockForUpdate(tx).First(&account, id).Error; err != nil {
+		return nil, err
+	}
+	previousPlatform, previousType := account.Platform, account.Type
+	previousQuotaPolicy := AccountQuotaPolicyFingerprint(&account)
+	if err := account.applyInput(input); err != nil {
+		return nil, err
+	}
+	if AccountQuotaPolicyFingerprint(&account) != previousQuotaPolicy {
+		if account.QuotaPolicyRevision == math.MaxInt64 {
+			return nil, ErrAccountStorage
+		}
+		account.QuotaPolicyRevision++
+		if AccountQuotaPolicyFingerprint(&account) == "" {
+			account.QuotaPaused = false
+		}
+		account.UsageSnapshot, account.UsageFetchedAt = "", 0
+	}
+	if account.Platform == "cnb" != (previousPlatform == "cnb") {
+		return nil, ErrAccountInvalid
+	}
+	if account.Platform != previousPlatform || account.Type != previousType {
+		account.UsageSnapshot, account.UsageFetchedAt = "", 0
+	}
+	if input.Credentials != nil || len(input.ClearCredentials) > 0 {
+		values, err := account.OpenCredentials()
+		if err != nil {
+			return nil, err
+		}
+		previous := maps.Clone(values)
+		for key, value := range input.Credentials {
+			var text string
+			if common.Unmarshal(value, &text) == nil && text == "" {
+				continue
+			}
+			values[key] = value
+		}
+		for _, key := range input.ClearCredentials {
+			delete(values, key)
+		}
+		if account.Platform == "cnb" {
+			newRegistrationToken, err := prepareCNBCredentials(values)
+			if err != nil || newRegistrationToken != "" {
+				return nil, ErrAccountInvalid
+			}
+		}
+		if err := account.redactCredentialEchoes(previous, values); err != nil {
+			return nil, err
+		}
+		raw, err := common.Marshal(values)
+		if err != nil || len(raw) > 24000 {
+			return nil, ErrAccountInvalid
+		}
+		defer clear(raw)
+		account.Credentials, err = common.SealSecret(raw, "accounts/credentials/"+strconv.Itoa(id))
+		if err != nil {
+			return nil, err
+		}
+		account.UsageSnapshot, account.UsageFetchedAt = "", 0
+	}
+	if account.Platform == "cnb" {
+		info, err := account.CNBOrganizationWithDB(tx)
+		if err != nil {
+			return nil, err
+		}
+		organization := strings.ToLower(info.Org)
+		existing, err := getAccountCNB(tx, account.Id)
+		if err != nil {
+			return nil, err
+		}
+		if existing.Organization == nil || *existing.Organization != organization {
+			existing.Organization = &organization
+			existing.UpdatedTime = account.UpdatedTime
+			if err := saveAccountCNB(tx, existing); err != nil {
+				return nil, err
+			}
+		}
+	}
+	account.UpdatedTime = time.Now().Unix()
+	err := tx.Model(&Account{}).Where("id = ?", account.Id).Updates(map[string]any{
+		"name": account.Name, "notes": account.Notes, "error_message": account.ErrorMessage,
+		"temp_unschedulable_reason": account.TempUnschedulableReason, "extra": account.Extra,
+		"platform": account.Platform, "type": account.Type,
+		"credentials": account.Credentials, "concurrency": account.Concurrency, "priority": account.Priority,
+		"weight": account.Weight, "quota_paused": account.QuotaPaused, "quota_policy_revision": account.QuotaPolicyRevision,
+		"rate_multiplier": account.RateMultiplier, "status": account.Status, "schedulable": account.Schedulable, "expires_at": account.ExpiresAt,
+		"auto_pause_on_expired": account.AutoPauseOnExpired, "usage_snapshot": account.UsageSnapshot, "usage_fetched_at": account.UsageFetchedAt,
+		"updated_time": account.UpdatedTime,
+	}).Error
+	if err != nil || tx.Model(&Account{}).Where("id = ?", account.Id).UpdateColumn("concurrency", account.Concurrency).Error != nil {
+		return nil, ErrAccountStorage
+	}
+	if input.ProxyId != nil && *input.ProxyId == 0 {
+		if err := unbindAccountProxyTx(tx, &account); err != nil {
+			return nil, err
+		}
+		account.ProxyId = nil
+	}
+	return &account, nil
 }
 
 // Retiring a credential must not reveal its copies in ordinary metadata when

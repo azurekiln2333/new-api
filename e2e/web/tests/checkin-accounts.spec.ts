@@ -120,7 +120,11 @@ function updatedGatewayExport(prefix: string, site: string): string {
 
 async function openImportDialog(page: Page): Promise<Locator> {
   await page
-    .getByRole('button', { name: 'Import accounts', exact: true })
+    .getByRole('button', { name: 'More', exact: true })
+    .first()
+    .click()
+  await page
+    .getByRole('menuitem', { name: 'Import accounts', exact: true })
     .click()
   const dialog = page.getByRole('dialog', {
     name: 'Import accounts',

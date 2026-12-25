@@ -33,6 +33,8 @@ export interface Account {
   proxy_pending: boolean
   concurrency: number
   priority: number
+  /** Scheduler weight; older payloads omit it. */
+  weight?: number
   rate_multiplier: number
   status: string
   error_message: string
@@ -112,21 +114,6 @@ export type AccountCredentialIdentity =
   | { kind: 'local'; account_id: number }
   | { kind: 'cpa'; source_id: number; auth_index: string }
 
-export interface AccountCredentialListResponse {
-  items: UnifiedAccountRow[]
-  total: number
-  page: number
-  page_size: number
-  groups: string[]
-  errors: {
-    source_id?: number
-    source_name?: string
-    code?: string
-    error_class?: string
-    message?: string
-  }[]
-}
-
 export interface AccountMetadataPatchResponse {
   updated: number
   items: AccountCredentialIdentity[]
@@ -149,6 +136,69 @@ export interface AccountImportResult {
   account_created: number
   account_failed: number
   errors?: { kind: string; name?: string; message: string }[]
+}
+
+// Patch fields a batch edit may submit. Only the checked fields are sent; every
+// omitted key stays untouched on the server for every selected account.
+export interface AccountBatchUpdatePatch {
+  status?: string
+  priority?: number
+  weight?: number
+  concurrency?: number
+  rate_multiplier?: number
+  proxy_id?: number | null
+  /** CPA credentials only: enables or disables the credential upstream. */
+  disabled?: boolean
+}
+
+export interface AccountBatchUpdateResult {
+  id: number
+  success: boolean
+  message?: string
+}
+
+export interface AccountUsageBatchItem {
+  id?: number
+  kind?: 'local' | 'cpa'
+  source_id?: number
+  auth_index?: string
+  success: boolean
+  usage_snapshot?: AccountUsage | null
+  code?: string
+  error_class?: string
+  message?: string
+}
+
+export interface AccountStatCounts {
+  all: number
+  normal: number
+  abnormal: number
+  disabled: number
+  hidden: number
+}
+
+export interface AccountCredentialListResponse {
+  items: UnifiedAccountRow[]
+  total: number
+  page: number
+  page_size: number
+  groups: string[]
+  stats: AccountStatCounts
+  errors: {
+    source_id?: number
+    source_name?: string
+    code?: string
+    error_class?: string
+    message?: string
+  }[]
+}
+
+export interface CpaCredentialStatusResult {
+  auth_index: string
+  success: boolean
+  message?: string
+  code?: string
+  error_class?: string
 }
 
 export type AccountAction =
@@ -199,4 +249,6 @@ export type UnifiedAccountRow =
       group_name?: string
       tags?: string[]
       credential: import('./cpa-types').CpaCredential
+      usage_snapshot?: import('./cpa-types').CpaUsageSnapshot | null
+      usage_supported?: boolean
     }

@@ -1,21 +1,28 @@
 import { flexRender, type Row } from '@tanstack/react-table'
+import { Pin } from 'lucide-react'
 import type { ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ProviderBadge } from '@/components/provider-badge'
-import { StatusBadge } from '@/components/status-badge'
+import { formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { resolveAccountStatus } from '../lib/account-status'
 import type { UnifiedAccountRow } from '../types'
-import { formatPlatformLabel, platformIconKey } from './account-platform'
+import { AccountPlatformIcon } from './account-platform-icon'
+import { AccountStatusPill } from './account-status'
+import { accountRowTitles, cpaExpiry } from './accounts-columns'
 
-const labelClass = 'text-muted-foreground text-[11px] font-medium select-none'
+const footerLabelClass =
+  'text-muted-foreground text-[10px] font-medium select-none'
 
 /**
- * Bespoke account card for the card view. Reuses the existing cell renderers
- * via `flexRender`, so metadata actions, usage refresh, status and per-kind
- * actions stay identical to the table. The platform uses the shared
- * `ProviderBadge` logo instead of plain text.
+ * Account card for the card view. Reuses the table cell renderers so row
+ * selection, usage, status and the action cluster stay identical to the list.
+ *
+ * Layout is fixed to three horizontal bands so cards in one row keep an equal
+ * height: header (selection, platform icon, identity, status, more), usage
+ * only in the middle, and one footer line with source, group and expiry.
+ * Group, tags, pin and hidden are never repeated outside that footer.
  */
 export function AccountsCard(props: {
   row: Row<UnifiedAccountRow>
@@ -34,6 +41,50 @@ export function AccountsCard(props: {
     return flexRender(cell.column.columnDef.cell, cell.getContext())
   }
 
+  const { title, subtitle } = accountRowTitles(
+    original.kind === 'native'
+      ? {
+          kind: 'native',
+          platform: original.platform,
+          name: original.name,
+          type: original.type,
+          account: original.account,
+        }
+      : {
+          kind: 'cpa',
+          platform: original.platform,
+          name: original.name,
+          type: original.type,
+          credential: original.credential,
+        }
+  )
+  const account = original.kind === 'native' ? original.account : null
+  const credential = original.kind === 'cpa' ? original.credential : undefined
+  const status = resolveAccountStatus(
+    original.kind === 'native'
+      ? { kind: 'native', status: original.status }
+      : {
+          kind: 'cpa',
+          status: credential?.status ?? original.status,
+          disabled: credential?.disabled,
+          unavailable: credential?.unavailable,
+          statusMessage: credential?.status_message,
+        },
+    {
+      errorMessage: account?.error_message,
+      rateLimitResetAt: account?.rate_limit_reset_at,
+      tempUnschedulableReason: account?.temp_unschedulable_reason,
+      tempUnschedulableUntil: account?.temp_unschedulable_until,
+    }
+  )
+  let expiry = cpaExpiry(credential ?? {})
+  if (original.kind === 'native') {
+    expiry = account?.expires_at
+      ? formatTimestampToDate(account.expires_at)
+      : t('Never')
+  }
+  const groupName = original.group_name?.trim()
+
   return (
     <div
       {...props.rowProps}
@@ -42,98 +93,58 @@ export function AccountsCard(props: {
       data-account-card={original.rowId}
       tabIndex={props.interactive ? 0 : undefined}
       className={cn(
-        'focus-visible:ring-ring flex min-w-0 flex-col gap-2 focus-visible:ring-2 focus-visible:outline-none',
+        'focus-visible:ring-ring flex h-full min-w-0 flex-col gap-2 focus-visible:ring-2 focus-visible:outline-none',
         props.rowProps?.className
       )}
     >
-      <div className='flex min-w-0 items-start justify-between gap-2'>
-        <div className='flex min-w-0 flex-1 items-start gap-1.5'>
-          <span className='shrink-0 pt-0.5'>{renderCell('select')}</span>
-          <div className='min-w-0 flex-1 overflow-hidden'>
-            <div className='flex min-w-0 flex-wrap items-center gap-1.5'>
-              <ProviderBadge
-                iconKey={platformIconKey(original.platform)}
-                iconSize={18}
-                label={formatPlatformLabel(original.platform)}
-                copyable={false}
-                className='min-w-0'
+      <div className='flex min-w-0 items-start gap-2'>
+        <span className='shrink-0 pt-0.5'>{renderCell('select')}</span>
+        <AccountPlatformIcon platform={original.platform} />
+        <div className='min-w-0 flex-1 space-y-0.5'>
+          <div className='flex min-w-0 items-center gap-1'>
+            {original.pinned && (
+              <Pin
+                aria-label={t('Pinned')}
+                className='text-primary size-3 shrink-0'
               />
-              {original.hidden && (
-                <StatusBadge
-                  label={t('Hidden')}
-                  variant='warning'
-                  size='sm'
-                  copyable={false}
-                />
-              )}
-              {original.pinned && (
-                <StatusBadge
-                  label={t('Pinned')}
-                  variant='info'
-                  size='sm'
-                  copyable={false}
-                />
-              )}
-            </div>
-            <div className='min-w-0 text-sm'>{renderCell('name')}</div>
-            <div className='min-w-0 text-xs'>{renderCell('source')}</div>
+            )}
+            <p className='min-w-0 truncate text-sm font-medium' title={title}>
+              {title}
+            </p>
           </div>
+          {subtitle && (
+            <p
+              className='text-muted-foreground min-w-0 truncate text-xs'
+              title={subtitle}
+            >
+              {subtitle}
+            </p>
+          )}
         </div>
-        <div className='flex min-w-0 shrink-0 items-center gap-1'>
-          {renderCell('status')}
+        <div className='flex shrink-0 items-center gap-1'>
+          <AccountStatusPill status={status} />
+          {renderCell('actions')}
         </div>
       </div>
 
-      <div className='flex min-w-0 flex-wrap gap-x-6 gap-y-2'>
-        <div className='flex min-w-0 flex-1 basis-[8rem] flex-col gap-1'>
-          <span className={labelClass}>{t('Plan usage')}</span>
-          <div className='min-w-0'>{renderCell('usage')}</div>
-        </div>
-        <dl className='flex min-w-0 flex-1 basis-[8rem] flex-col gap-1.5'>
-          <div className='flex min-w-0 flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5'>
-            <dt className={labelClass}>{t('Group')}</dt>
-            <dd className='min-w-0 text-sm break-words'>
-              {original.group_name || '-'}
-            </dd>
-          </div>
-          <div className='flex min-w-0 flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5'>
-            <dt className={labelClass}>{t('Type')}</dt>
-            <dd className='min-w-0 text-sm break-words'>
-              {original.type || '-'}
-            </dd>
-          </div>
-          <div className='flex min-w-0 flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5'>
-            <dt className={labelClass}>{t('Expires')}</dt>
-            <dd className='min-w-0 text-sm break-words'>
-              {renderCell('expires_at')}
-            </dd>
-          </div>
-          <div className='flex min-w-0 flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5'>
-            <dt className={labelClass}>{t('Concurrency')}</dt>
-            <dd className='min-w-0 text-sm break-words'>
-              {renderCell('concurrency')}
-            </dd>
-          </div>
-        </dl>
-      </div>
+      <div className='min-w-0 flex-1'>{renderCell('usage')}</div>
 
-      {original.tags && original.tags.length > 0 && (
-        <div className='flex min-w-0 flex-wrap gap-1'>
-          {original.tags.map((tag) => (
-            <StatusBadge
-              key={tag}
-              label={tag}
-              variant='neutral'
-              size='sm'
-              copyable={false}
-            />
-          ))}
+      <dl className='flex min-w-0 items-center gap-x-2 gap-y-0.5 overflow-hidden text-[11px]'>
+        <div className='flex min-w-0 items-baseline gap-1'>
+          <dt className={footerLabelClass}>{t('Source')}</dt>
+          <dd className='min-w-0 truncate'>{original.sourceLabel}</dd>
         </div>
-      )}
-
-      <div className='flex min-w-0 flex-wrap items-center justify-end gap-1'>
-        {renderCell('actions')}
-      </div>
+        {groupName && (
+          <div className='flex min-w-0 items-baseline gap-1'>
+            <dt className={footerLabelClass}>{t('Group')}</dt>
+            <dd className='min-w-0 truncate'>{groupName}</dd>
+          </div>
+        )}
+        <div className='ms-auto flex shrink-0 items-baseline gap-1'>
+          <dt className={footerLabelClass}>{t('Expires')}</dt>
+          <dd className='tabular-nums'>{expiry}</dd>
+        </div>
+      </dl>
     </div>
   )
 }
