@@ -103,6 +103,8 @@ import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
 import {
   channelsQueryKeys,
   formatResponseTime,
+  formatTestKeyFailureSummary,
+  formatTestKeyLabel,
   handleTestChannel,
   parseChannelSettings,
   supportsChannelDiagnosticEndpoint,
@@ -110,6 +112,7 @@ import {
 } from '../../lib'
 import type {
   Channel,
+  ChannelTestKeyFailureReason,
   ChannelTestUpstreamError,
   GetChannelsResponse,
   KeyStatus,
@@ -144,6 +147,11 @@ type TestResult = {
   responseBodyTruncated?: boolean
   /** R64 top-level `upstream_error` evidence, read as-is from the server. */
   upstreamError?: ChannelTestUpstreamError | null
+  /** The key that served a manual test, named by number and operator name. */
+  keyIndex?: number | null
+  keyName?: string | null
+  /** Structured reasons when no key could be tested, translated by the UI. */
+  keyFailureReasons?: ChannelTestKeyFailureReason[]
   keyEntryId?: string
   keyRevision?: number
   outOfScope?: boolean
@@ -2025,6 +2033,10 @@ function TestResultCell({
   }
 
   const isModelPriceError = result.errorCode === MODEL_PRICE_ERROR_CODE
+  const keyFailureSummary = formatTestKeyFailureSummary(
+    result.keyFailureReasons,
+    t
+  )
   const failureSummary = getFailureStatusDisplay({
     errorText: result.error,
     fallbackSummary: t('Test failed'),
@@ -2033,7 +2045,10 @@ function TestResultCell({
       'Model price is not configured. Please complete model pricing in settings.'
     ),
   })
-  const summary = getResponseSummaryLine(result, failureSummary)
+  const summary = getResponseSummaryLine(
+    result,
+    keyFailureSummary || failureSummary
+  )
   const responseTime =
     typeof result.responseTime === 'number'
       ? formatResponseTime(result.responseTime, t)
@@ -2044,6 +2059,7 @@ function TestResultCell({
   const displayStatus = hasUpstreamStatus(result.upstreamStatus)
     ? result.upstreamStatus
     : (result.upstreamError?.status ?? null)
+  const keyLabel = formatTestKeyLabel(result, t)
 
   // The whole cell opens the existing details sheet: an overlay button covers
   // the cell interior so the pointer target is larger than the text, while the
@@ -2067,6 +2083,14 @@ function TestResultCell({
         {responseTime && (
           <span className='text-muted-foreground shrink-0 tabular-nums'>
             {responseTime}
+          </span>
+        )}
+        {keyLabel && (
+          <span
+            className='text-muted-foreground shrink-0'
+            data-testid={`channel-test-key-${model}`}
+          >
+            {keyLabel}
           </span>
         )}
         <span
@@ -2150,6 +2174,10 @@ function TestDetailsSheet(props: {
     upstreamErrorBody !== capturedBody
   const responseBody = capturedBody || upstreamErrorBody
   const truncated = result?.responseBodyTruncated
+  const keyFailureSummary = formatTestKeyFailureSummary(
+    result?.keyFailureReasons,
+    t
+  )
   const failureSummary = getFailureStatusDisplay({
     errorText: result?.error,
     fallbackSummary: t('Test failed'),
@@ -2191,6 +2219,16 @@ function TestDetailsSheet(props: {
                   {props.details.model}
                 </p>
               </section>
+              {formatTestKeyLabel(result, t) && (
+                <section className='space-y-1'>
+                  <div className='text-muted-foreground text-xs font-medium'>
+                    {t('Tested key')}
+                  </div>
+                  <p className='text-sm font-medium break-all'>
+                    {formatTestKeyLabel(result, t)}
+                  </p>
+                </section>
+              )}
               <section className='space-y-1'>
                 <div className='text-muted-foreground text-xs font-medium'>
                   {t('Upstream HTTP status')}
@@ -2209,7 +2247,9 @@ function TestDetailsSheet(props: {
                 <TestStatusCell result={result} />
                 {result.status === 'error' && (
                   <p className='text-muted-foreground text-sm leading-relaxed wrap-break-word'>
-                    {result.error?.trim() || failureSummary}
+                    {keyFailureSummary ||
+                      result.error?.trim() ||
+                      failureSummary}
                   </p>
                 )}
               </section>

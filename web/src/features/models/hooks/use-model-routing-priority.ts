@@ -23,6 +23,7 @@ import { toast } from 'sonner'
 
 import {
   previewPriorityDrop,
+  type PriorityChange,
   type PriorityDrop,
   type PriorityPreviewState,
 } from '@/features/channels/lib/channel-priority-order'
@@ -249,9 +250,11 @@ export function useModelRoutingPriority(props: {
     }, 200)
   }
 
-  async function persist(operation: PriorityWrite): Promise<boolean> {
+  async function persist(
+    operation: PriorityWrite
+  ): Promise<ModelChannelPriorityOrder | null> {
     if (!props.identity.canWrite || !snapshot || busy.current || !isCurrent()) {
-      return false
+      return null
     }
     busy.current = true
     setSaving(true)
@@ -261,7 +264,7 @@ export function useModelRoutingPriority(props: {
     writeController.current = controller
     try {
       await client.cancelQueries({ queryKey, exact: true })
-      if (!isCurrent() || controller.signal.aborted) return false
+      if (!isCurrent() || controller.signal.aborted) return null
       const result = await mutation.mutateAsync({
         ...operation,
         signal: controller.signal,
@@ -272,11 +275,11 @@ export function useModelRoutingPriority(props: {
         result.model !== props.model ||
         result.group !== props.group
       ) {
-        return false
+        return null
       }
       // A read started while saving must not replace the committed response.
       await client.cancelQueries({ queryKey, exact: true })
-      if (!isCurrent() || controller.signal.aborted) return false
+      if (!isCurrent() || controller.signal.aborted) return null
       client.setQueryData(queryKey, result)
       const canUndo =
         operation.kind === 'reorder' &&
@@ -285,18 +288,23 @@ export function useModelRoutingPriority(props: {
       setLastMove(canUndo ? result : null)
       if (operation.kind === 'reset') {
         toast.success(t('Model priority scope reset'))
-      } else if (result.changes.length > 0) {
+      } else if (
+        operation.request.restore === undefined &&
+        result.changes.length > 0
+      ) {
+        // A restore is the renumber or undo write; its caller owns the only
+        // message for it, so the shared save notice would be a second toast.
         toast.success(t('Model priorities saved'))
       }
       refresh()
-      return true
+      return result
     } catch (error: unknown) {
       if (isCurrent() && !isServerErrorCancelled(error)) {
         setLastMove(null)
         handleServerError(error)
         refresh()
       }
-      return false
+      return null
     } finally {
       busy.current = false
       writeController.current = null
@@ -327,6 +335,27 @@ export function useModelRoutingPriority(props: {
         group: props.group,
         revision: current.revision,
         ...current.drop,
+      },
+    })
+  }
+
+  /**
+   * Applies a nullable-state restore to the complete scope. The caller builds
+   * the changes from the scope it numbered, so undo writes back the exact
+   * overrides the renumber replaced, including null (inherited).
+   */
+  async function renumber(
+    revision: string,
+    restore: PriorityChange[]
+  ): Promise<ModelChannelPriorityOrder | null> {
+    if (restore.length === 0) return null
+    return persist({
+      kind: 'reorder',
+      request: {
+        model: props.model,
+        group: props.group,
+        revision,
+        restore,
       },
     })
   }
@@ -407,6 +436,7 @@ export function useModelRoutingPriority(props: {
     commit,
     cancel,
     restore,
+    renumber,
     reset,
   }
 }

@@ -42,10 +42,18 @@ func IsOpsBackupRetentionOptionKey(key string) bool {
 	return strings.EqualFold(key, operation_setting.OpsBackupRetentionDaysOptionKey)
 }
 
+// IsFingerprintBankSelectionOptionKey reports whether key is the reference bank
+// selection. It is reserved for the dedicated bank update and reset endpoints,
+// which validate the value, bump both sync topics and write the bank audit
+// event; the generic settings APIs would skip all three.
+func IsFingerprintBankSelectionOptionKey(key string) bool {
+	return strings.EqualFold(strings.TrimSpace(key), FingerprintBankActiveOptionKey)
+}
+
 // ValidateOrdinaryOptionKey prevents generic settings APIs from bypassing
 // options that require a dedicated authorization flow.
 func ValidateOrdinaryOptionKey(key string) error {
-	if IsAuditRetentionOptionKey(key) || IsOpsBackupRetentionOptionKey(key) {
+	if IsAuditRetentionOptionKey(key) || IsOpsBackupRetentionOptionKey(key) || IsFingerprintBankSelectionOptionKey(key) {
 		return common.NewMessage("This setting must be saved through its dedicated settings API")
 	}
 	return nil

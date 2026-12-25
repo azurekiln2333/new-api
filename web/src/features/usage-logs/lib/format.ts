@@ -549,6 +549,13 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'option.payment_compliance': 'Confirmed payment compliance',
   'option.reset_ratio': 'Reset model ratios',
   'option.clear_affinity_cache': 'Cleared channel affinity cache',
+  'fingerprint_bank.update':
+    'Updated the fingerprint reference bank to {{built_at}} ({{model_count}} models)',
+  'fingerprint_bank.update_started':
+    'Started updating the fingerprint reference bank',
+  'fingerprint_bank.update_failed':
+    'Failed to update the fingerprint reference bank: {{reason}}',
+  'fingerprint_bank.reset': 'Restored the built-in fingerprint reference bank',
   // Custom OAuth
   'custom_oauth.create': 'Created a custom OAuth provider',
   'custom_oauth.update': 'Updated a custom OAuth provider',

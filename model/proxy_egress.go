@@ -507,7 +507,13 @@ func ListEgressEndpoints(ctx context.Context, kind string, groupID int, keyword 
 		return nil, 0, ErrProxyStorage
 	}
 	rows := make([]EgressEndpoint, 0)
-	if query.Select("egress_endpoints.*").Order("egress_endpoints.id").Offset(max(offset, 0)).Limit(max(1, min(limit, 100))).Find(&rows).Error != nil {
+	// A non-positive limit reads the whole directory: the console sorts the
+	// complete list by the system-instances order before slicing a page.
+	pageLimit := -1
+	if limit > 0 {
+		pageLimit = limit
+	}
+	if query.Select("egress_endpoints.*").Order("egress_endpoints.id").Offset(max(offset, 0)).Limit(pageLimit).Find(&rows).Error != nil {
 		return nil, 0, ErrProxyStorage
 	}
 	return rows, total, nil

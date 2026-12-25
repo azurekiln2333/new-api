@@ -47,7 +47,12 @@ SOFTWARE.
 
 Both files are embedded with `//go:embed`, so a release build scores without any
 download and without operator setup. The gateway never contacts `lm.ikale.io`,
-its jsDelivr mirror, or any other fingerprint host at runtime.
+its jsDelivr mirror, or any other fingerprint host at startup or during
+scoring. An administrator with system-setting write permission can explicitly
+check and pull a newer published release from those two fixed HTTPS sources
+through the console. The download is size- and time-bounded, SHA-256 verified,
+loaded by the SDK before adoption, and stored in the database so restarts and
+other instances need no external access.
 
 `pkg/lmfp.Load` verifies both digests against the compiled-in pins before the SDK
 reads them; a mismatch fails closed. An operator may point at a newer published

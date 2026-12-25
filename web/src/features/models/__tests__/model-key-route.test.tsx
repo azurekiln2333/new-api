@@ -965,11 +965,11 @@ function renderModelsPage(
           const item = serverOrder.items.find((entry) => entry.entry_id === id)
           if (!item) throw new Error('Unexpected Key ID')
           if (!priorities.has(id)) return item
-          const priority = priorities.get(id) as number
+          const priority = priorities.get(id) as number | null
           return {
             ...item,
             priority_override: priority,
-            effective_priority: priority,
+            effective_priority: priority ?? item.entry_priority ?? 0,
           }
         }),
       }
@@ -1146,6 +1146,7 @@ afterEach(() => {
   localStorage.clear()
   toast.dismiss()
   vi.useRealTimers()
+  Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
 })
 
 const visibilityRouteKeys: Record<string, ModelKeyRouteItem> = {
@@ -1348,12 +1349,12 @@ test.each([
     await waitFor(() =>
       expect(fixture.post).toHaveBeenCalledWith(
         '/api/channel/model_key_route/order',
-        {
+        expect.objectContaining({
           model: 'model-alpha',
           group: 'default',
           revision: 'alpha-default-v1',
           entry_ids: scenario.expected,
-        },
+        }),
         expect.anything()
       )
     )
@@ -1462,12 +1463,12 @@ test('keyboard reorder skips hidden neighbours and respects both hidden route bo
   await waitFor(() =>
     expect(fixture.post).toHaveBeenCalledWith(
       '/api/channel/model_key_route/order',
-      {
+      expect.objectContaining({
         model: 'model-alpha',
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: expected,
-      },
+      }),
       expect.anything()
     )
   )
@@ -1512,12 +1513,12 @@ test('a rejected hidden-Key reorder restores every saved Key instead of a filter
   expect(routeListIDs(list)).toEqual(['101', '102', '103', '104', '105', '106'])
   expect(fixture.post).toHaveBeenCalledWith(
     '/api/channel/model_key_route/order',
-    {
+    expect.objectContaining({
       model: 'model-alpha',
       group: 'default',
       revision: 'alpha-default-v1',
       entry_ids: ['101', '103', '104', '102', '105', '106'],
-    },
+    }),
     expect.anything()
   )
 })
@@ -2139,6 +2140,231 @@ test.each(['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'])(
     expect(screen.getByText('Custom order')).toBeVisible()
   }
 )
+
+test('renumbering keys writes N down to 1 and its undo restores the previous overrides', async () => {
+  const user = userEvent.setup()
+  const order: ModelKeyRouteOrder = {
+    ...initialOrder,
+    custom: true,
+    custom_scope: 'group',
+    items: [
+      { ...firstKey, priority_override: 3, effective_priority: 3 },
+      { ...secondKey, priority_override: null, effective_priority: 0 },
+      {
+        ...firstKey,
+        entry_id: '9007199254740997',
+        key_name: 'Third',
+        priority_override: 0,
+        effective_priority: 0,
+      },
+    ],
+  }
+  const { post } = renderModelsPage({ order })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Renumber Key priorities' })
+  )
+  // Complete list is renumbered N..1 so the visible order never changes.
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: ['9007199254740993', '9007199254740995', '9007199254740997'],
+        priority_changes: [
+          { entry_id: '9007199254740995', priority: 2 },
+          { entry_id: '9007199254740997', priority: 1 },
+        ],
+      },
+      expect.anything()
+    )
+  )
+  const undo = await screen.findByRole('button', { name: 'Undo' })
+  // jsdom has no pointer capture; clicking the sonner action calls it.
+  Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+    configurable: true,
+    value: () => undefined,
+  })
+  await user.click(undo)
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v2',
+        entry_ids: ['9007199254740993', '9007199254740995', '9007199254740997'],
+        // Undo writes back the overrides the renumber replaced, null included.
+        priority_changes: [
+          { entry_id: '9007199254740995', priority: null },
+          { entry_id: '9007199254740997', priority: 0 },
+        ],
+      },
+      expect.anything()
+    )
+  )
+})
+
+test('renumbering keys numbers the full saved list even when a filter hides entries', async () => {
+  const user = userEvent.setup()
+  const order: ModelKeyRouteOrder = {
+    ...initialOrder,
+    custom: true,
+    custom_scope: 'group',
+    items: [firstKey, { ...secondKey, key_status: 2 }],
+  }
+  const { post } = renderModelsPage({ order })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  // The disabled filter hides Backup, yet the complete list is what gets numbered.
+  await user.click(
+    await screen.findByRole('button', { name: 'Renumber Key priorities' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      expect.objectContaining({
+        entry_ids: ['9007199254740993', '9007199254740995'],
+        priority_changes: [
+          { entry_id: '9007199254740993', priority: 2 },
+          { entry_id: '9007199254740995', priority: 1 },
+        ],
+      }),
+      expect.anything()
+    )
+  )
+})
+
+test('a rejected key renumber reports the conflict and refreshes the route', async () => {
+  const user = userEvent.setup()
+  const { get, post } = renderModelsPage({
+    failSave: true,
+    order: { ...initialOrder, custom: true, custom_scope: 'group' },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const readsBefore = get.mock.calls.filter(
+    ([url]) => url === '/api/channel/model_key_route/order'
+  ).length
+  await user.click(
+    await screen.findByRole('button', { name: 'Renumber Key priorities' })
+  )
+  expect(
+    await screen.findByText('Key route changed. Refresh and try again.')
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledTimes(1)
+  await waitFor(() =>
+    expect(
+      get.mock.calls.filter(
+        ([url]) => url === '/api/channel/model_key_route/order'
+      ).length
+    ).toBeGreaterThan(readsBefore)
+  )
+  expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+})
+
+test('renumbering channel priorities writes N down to 1 and its Undo restores the previous scope', async () => {
+  const user = userEvent.setup()
+  const { post } = renderModelsPage({
+    priorityOrder: {
+      ...priorityOrder,
+      items: priorityOrder.items.map((item) => ({
+        ...item,
+        effective_priority: 0,
+        group_priority: null,
+        all_groups_priority: null,
+      })),
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await screen.findByRole('region', { name: 'Model priority' })
+  // The existing mock's restore branch clears overrides, so assert the exact
+  // restore payload in both directions and verify the committed order.
+  await user.click(
+    screen.getByRole('button', { name: 'Renumber channel priorities' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_priority/reorder',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-priority-v1',
+        restore: [
+          { id: 10, previous: null, priority: 4 },
+          { id: 20, previous: null, priority: 3 },
+          { id: 30, previous: null, priority: 2 },
+          { id: 40, previous: null, priority: 1 },
+        ],
+      },
+      expect.anything()
+    )
+  )
+  expect(await screen.findByText('Channel priorities renumbered')).toBeVisible()
+  expect(screen.queryByText('Model priorities saved')).not.toBeInTheDocument()
+  const undo = await screen.findByRole('button', { name: 'Undo' })
+  // jsdom has no pointer capture; clicking the sonner action calls it.
+  Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+    configurable: true,
+    value: () => undefined,
+  })
+  await user.click(undo)
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/model_priority/reorder',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-priority-v1-saved',
+        restore: [
+          { id: 10, previous: 4, priority: null },
+          { id: 20, previous: 3, priority: null },
+          { id: 30, previous: 2, priority: null },
+          { id: 40, previous: 1, priority: null },
+        ],
+      },
+      expect.anything()
+    )
+  )
+  expect(
+    await screen.findByText('Channel priority renumber undone')
+  ).toBeVisible()
+  expect(screen.queryByText('Model priorities saved')).not.toBeInTheDocument()
+})
+
+test('renumbering channel priorities follows the write permission', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({ canWrite: false })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await screen.findByRole('region', { name: 'Model priority' })
+  expect(
+    await screen.findByRole('button', { name: 'Renumber channel priorities' })
+  ).toBeDisabled()
+})
+
+test('renumbering is unavailable without write permission or while saving', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    canWrite: false,
+    order: { ...initialOrder, custom: true, custom_scope: 'group' },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  expect(
+    await screen.findByRole('button', { name: 'Renumber Key priorities' })
+  ).toBeDisabled()
+})
 
 test('fallback responses preserve the requested model scope', async () => {
   const user = userEvent.setup()
@@ -3414,7 +3640,7 @@ test('dragging a Key into a lower tier saves the order and the matching priority
   ).toHaveLength(0)
 })
 
-test('dragging a Key between siblings of one tier keeps the tier and sends no priority change', async () => {
+test('dragging a Key between siblings of one tier splits the tier so the drop takes effect', async () => {
   const user = userEvent.setup()
   const siblingA: ModelKeyRouteItem = {
     ...firstKey,
@@ -3500,16 +3726,19 @@ test('dragging a Key between siblings of one tier keeps the tier and sends no pr
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: [siblingB.entry_id, siblingA.entry_id, siblingC.entry_id],
+        priority_changes: [
+          { entry_id: siblingA.entry_id, priority: 31 },
+          { entry_id: siblingB.entry_id, priority: 32 },
+        ],
       },
       expect.anything()
     )
   )
-  // Same tier means a pure permutation: no priority field rides along at all.
   expect(
-    post.mock.calls
-      .filter(([url]) => url === '/api/channel/model_key_route/order')
-      .every(([, body]) => !('priority_changes' in (body as object)))
-  ).toBe(true)
+    post.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/order'
+    )
+  ).toHaveLength(1)
   expect(routeListIDs(list)).toEqual([
     siblingB.entry_id,
     siblingA.entry_id,

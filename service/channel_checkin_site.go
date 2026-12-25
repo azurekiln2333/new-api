@@ -16,7 +16,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 const (
@@ -30,15 +29,11 @@ var (
 	ErrChannelCheckinUnavailable       = errors.New("channel check-in is unavailable")
 	ErrChannelCheckinNotConfirmed      = errors.New("channel check-in result is not confirmed")
 	ErrChannelCheckinSiteDisabled      = errors.New("channel check-in is disabled by the site")
+	ErrChannelCheckinSiteUnsupported   = errors.New("channel check-in is not supported by the site")
 	ErrChannelCheckinCredential        = errors.New("channel check-in account credential is unavailable")
 	ErrChannelCheckinCredentialExpired = errors.New("channel check-in account credential requires renewal")
 	ErrChannelCheckinSiteRequest       = errors.New("channel check-in site request failed")
 )
-
-type channelCheckinCredentials struct {
-	AccessToken string
-	UserID      string
-}
 
 type channelCheckinHTTPResult struct {
 	StatusCode int
@@ -46,37 +41,176 @@ type channelCheckinHTTPResult struct {
 }
 
 type channelCheckinSiteAdapter struct {
-	client          *http.Client
-	validateTarget  func(context.Context, ChannelCheckinTarget) error
-	validateURL     func(string) error
-	loadCredentials func(context.Context, ChannelCheckinTarget) (channelCheckinCredentials, error)
+	client         *http.Client
+	clientFactory  func(ChannelCheckinTarget) (*http.Client, error)
+	validateTarget func(context.Context, ChannelCheckinTarget) error
+	validateURL    func(string) error
+	loadSession    func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error)
+	saveSession    func(context.Context, ChannelCheckinTarget, channelCheckinSession) error
+	nowFunc        func() time.Time
+	lockAccount    func(context.Context, int) (func(), error)
+	egress         func(context.Context, ChannelCheckinTarget) (*model.Proxy, error)
 }
 
 // NewChannelCheckinSiteAdapter returns the production provider implementation
-// for the runner's ChannelCheckinExecutor registration. It never performs
-// password login, token refresh, or interactive challenge automation.
+// for the runner's ChannelCheckinExecutor registration. It uses the stored
+// access token; when it is missing or near expiry it renews it with the
+// refresh token, then with the account password (TOTP included). A human
+// verification challenge stops renewal and surfaces as requires_human.
 func NewChannelCheckinSiteAdapter() ChannelCheckinExecutor {
 	return &channelCheckinSiteAdapter{}
+}
+
+// channelCheckinRequest is one site HTTP call. The authenticated calls of
+// CheckStatus / SubmitReserved carry the session access token; renewal calls
+// (refresh, login, encryption key) never send the expired token.
+type channelCheckinRequest struct {
+	method         string
+	endpoint       string
+	body           []byte
+	sessionID      string
+	newAPIRefresh  bool
+	sub2APIHeaders bool
+	auth           bool
+	session        channelCheckinSession
+}
+
+// httpClient returns the HTTP client for one site request. A channel with a
+// bound egress proxy sends check-in, login and renewal through it; without a
+// bind the SSRF-protected client is used. A bound egress that cannot be
+// resolved fails closed: the request never falls back to a direct connection.
+func (adapter *channelCheckinSiteAdapter) httpClient(ctx context.Context, target ChannelCheckinTarget) (*http.Client, error) {
+	if adapter.clientFactory != nil {
+		client, err := adapter.clientFactory(target)
+		if err != nil || client == nil {
+			return nil, ErrChannelCheckinSiteRequest
+		}
+		return client, nil
+	}
+	// A failed egress lookup never degrades to a direct connection: when the
+	// account has a bound proxy every request goes through it or fails.
+	if adapter.egress != nil {
+		proxy, err := adapter.egressProxy(ctx, target)
+		if err != nil {
+			return nil, ErrChannelCheckinSiteRequest
+		}
+		if proxy == nil {
+			return adapter.directClient(ctx, target)
+		}
+		client, clientErr := NewManagedProxyHTTPClient(proxy)
+		if clientErr != nil {
+			return nil, ErrChannelCheckinSiteRequest
+		}
+		return client, nil
+	}
+	if adapter.client != nil {
+		return adapter.client, nil
+	}
+	proxy, err := adapter.egressProxy(ctx, target)
+	if err != nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	if proxy == nil {
+		return adapter.directClient(ctx, target)
+	}
+	client, clientErr := NewManagedProxyHTTPClient(proxy)
+	if clientErr != nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	return client, nil
+}
+
+// directClient is the SSRF-protected client used when the account has no bound
+// proxy. A channel bound to cluster nodes sends check-in, login and renewal
+// through its node with the check-in purpose.
+func (adapter *channelCheckinSiteAdapter) directClient(ctx context.Context, target ChannelCheckinTarget) (*http.Client, error) {
+	client := adapter.client
+	if client == nil {
+		client = GetSSRFProtectedHTTPClient()
+	}
+	if client == nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	if adapter.client != nil {
+		return client, nil
+	}
+	channel, err := model.GetChannelById(target.ChannelID, false)
+	if err != nil || channel == nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	settings, err := model.ReadChannelEgressSettings(channel.Setting)
+	if err != nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	if settings.EgressNodeMode == "" || settings.EgressNodeMode == "direct" {
+		return client, nil
+	}
+	bound, err := ChannelEgressClient(ctx, ChannelEgressRequest{
+		ChannelID: target.ChannelID, Settings: settings, Purpose: ChannelEgressCheckin, AllowDisabled: true,
+	})
+	if err != nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	return bound, nil
+}
+
+// egressProxy resolves the egress node bound to the account of the target, or
+// nil when the account has no bound proxy (the site is then fetched directly
+// through the SSRF-protected client). Every check-in, login and renewal request
+// of a bound account goes through that proxy; an unavailable proxy fails closed.
+func (adapter *channelCheckinSiteAdapter) egressProxy(ctx context.Context, target ChannelCheckinTarget) (*model.Proxy, error) {
+	if adapter.egress != nil {
+		return adapter.egress(ctx, target)
+	}
+	account, err := model.GetAccount(ctx, target.AccountID)
+	if err != nil || account == nil || account.DeletedAt.Valid {
+		return nil, ErrChannelCheckinCredential
+	}
+	if account.ProxyId == nil || *account.ProxyId <= 0 {
+		return nil, nil
+	}
+	proxy, err := model.GetProxy(ctx, *account.ProxyId)
+	if err != nil || proxy == nil {
+		return nil, ErrChannelCheckinSiteRequest
+	}
+	return proxy, nil
 }
 
 func (adapter *channelCheckinSiteAdapter) CheckStatus(ctx context.Context, target ChannelCheckinTarget) (ChannelCheckinSiteStatus, error) {
 	if err := adapter.validate(ctx, target); err != nil {
 		return ChannelCheckinSiteStatus{}, err
 	}
-	credentials, err := adapter.credentials(ctx, target)
+	session, err := adapter.resolveSession(ctx, target)
 	if err != nil {
-		return ChannelCheckinSiteStatus{}, err
+		status, mapped := channelCheckinRenewStatus(err)
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return status, mapped
+		}
+		// Every other renewal failure is a credential or site problem, never
+		// an explicit human challenge.
+		return ChannelCheckinSiteStatus{}, mapped
 	}
+	defer session.wipe()
 	switch target.SiteType {
 	case "sub2api":
-		status, _, err := adapter.checkSub2APIStatus(ctx, target, credentials)
+		status, _, err := adapter.checkSub2APIStatus(ctx, target, session)
 		return status, err
 	case "newapi":
-		status, _, err := adapter.checkNewAPIStatus(ctx, target, credentials)
+		status, _, err := adapter.checkNewAPIStatus(ctx, target, session)
 		return status, err
 	default:
 		return ChannelCheckinSiteStatus{}, ErrChannelCheckinUnavailable
 	}
+}
+
+// channelCheckinRenewStatus maps a renewal failure to the adapter contract: an
+// account that needs a human is reported as requires_human, not an error, so
+// the runner records it as such.
+func channelCheckinRenewStatus(err error) (ChannelCheckinSiteStatus, error) {
+	if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+		return ChannelCheckinSiteStatus{RequiresHuman: true, Result: "requires_human"}, ErrChannelCheckinRequiresHuman
+	}
+	return ChannelCheckinSiteStatus{}, err
 }
 
 // SubmitReserved performs the single reserved POST and remembers the outcome
@@ -108,19 +242,33 @@ func (adapter *channelCheckinSiteAdapter) SubmitReserved(ctx context.Context, ta
 	if !preflight.Eligible || preflight.Result != "eligible" {
 		return preflight, ErrChannelCheckinUnavailable
 	}
-	credentials, err := adapter.credentials(ctx, target)
+	credentials, err := adapter.resolveSession(ctx, target)
 	if err != nil {
-		return preflight, err
+		status, mapped := channelCheckinRenewStatus(err)
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return status, mapped
+		}
+		return ChannelCheckinSiteStatus{}, mapped
 	}
-	defer channelCheckinWipeString(&credentials.AccessToken)
-	postErr := adapter.postClaim(ctx, target, credentials, "/api/user/checkin")
-	if errors.Is(postErr, ErrChannelCheckinRequiresHuman) || errors.Is(postErr, ErrChannelCheckinSiteDisabled) {
-		return preflight, postErr
+	defer credentials.wipe()
+	postRoute, postErr := adapter.postClaim(ctx, target, credentials, channelCheckinSubmitRoute(target.SiteType, preflight))
+	if postErr != nil {
+		switch {
+		case errors.Is(postErr, ErrChannelCheckinRequiresHuman):
+			return ChannelCheckinSiteStatus{Result: ChannelCheckinResultRequiresHuman, RequiresHuman: true}, postErr
+		case errors.Is(postErr, ErrChannelCheckinSiteUnsupported), errors.Is(postErr, ErrChannelCheckinSiteDisabled), errors.Is(postErr, ErrChannelCheckinUnavailable):
+			// The site answered the single POST with a definitive refusal; the
+			// reason is kept so the result reads unavailable with a cause.
+			return ChannelCheckinSiteStatus{Result: ChannelCheckinResultUnavailable, FailureReason: channelCheckinSubmitFailureReason(postErr, postRoute)}, postErr
+		}
 	}
 	// One read-only confirmation of the outcome; never a second POST.
 	confirmed, confirmErr := adapter.confirmAfterSubmit(ctx, target, credentials, period)
 	if confirmErr != nil {
-		if errors.Is(confirmErr, ErrChannelCheckinRequiresHuman) || errors.Is(confirmErr, ErrChannelCheckinSiteDisabled) {
+		if errors.Is(confirmErr, ErrChannelCheckinRequiresHuman) {
+			return confirmed, confirmErr
+		}
+		if errors.Is(confirmErr, ErrChannelCheckinSiteDisabled) || errors.Is(confirmErr, ErrChannelCheckinSiteUnsupported) {
 			return confirmed, confirmErr
 		}
 		if errors.Is(confirmErr, ErrChannelCheckinNotConfirmed) {
@@ -139,7 +287,7 @@ func (adapter *channelCheckinSiteAdapter) SubmitReserved(ctx context.Context, ta
 // confirmAfterSubmit performs the one confirmation read after the POST. It
 // never treats a read failure, an incomplete payload or a result for another
 // period as success.
-func (adapter *channelCheckinSiteAdapter) confirmAfterSubmit(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinCredentials, period string) (ChannelCheckinSiteStatus, error) {
+func (adapter *channelCheckinSiteAdapter) confirmAfterSubmit(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinSession, period string) (ChannelCheckinSiteStatus, error) {
 	confirmed, err := adapter.readStatus(ctx, target, credentials)
 	if err != nil {
 		return confirmed, ErrChannelCheckinNotConfirmed
@@ -164,7 +312,8 @@ func (adapter *channelCheckinSiteAdapter) confirmAfterSubmit(ctx context.Context
 	}
 	return confirmed, nil
 }
-func (adapter *channelCheckinSiteAdapter) readStatus(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinCredentials) (ChannelCheckinSiteStatus, error) {
+
+func (adapter *channelCheckinSiteAdapter) readStatus(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinSession) (ChannelCheckinSiteStatus, error) {
 	switch target.SiteType {
 	case "sub2api":
 		status, _, err := adapter.checkSub2APIStatus(ctx, target, credentials)
@@ -216,62 +365,6 @@ func (adapter *channelCheckinSiteAdapter) validate(ctx context.Context, target C
 	return nil
 }
 
-func (adapter *channelCheckinSiteAdapter) credentials(ctx context.Context, target ChannelCheckinTarget) (channelCheckinCredentials, error) {
-	if adapter.loadCredentials != nil {
-		credentials, err := adapter.loadCredentials(ctx, target)
-		if err != nil || strings.TrimSpace(credentials.AccessToken) == "" ||
-			target.SiteType == "newapi" && strings.TrimSpace(credentials.UserID) == "" {
-			channelCheckinWipeString(&credentials.AccessToken)
-			return channelCheckinCredentials{}, ErrChannelCheckinCredential
-		}
-		return credentials, nil
-	}
-	account, err := model.GetAccount(ctx, target.AccountID)
-	if err != nil || account.DeletedAt.Valid || account.Status != "active" ||
-		account.Platform != target.SiteType || (account.Type != "upstream" && account.Type != "apikey" && account.Type != "oauth") ||
-		account.ExpiresAt > 0 && account.ExpiresAt <= time.Now().Unix() {
-		return channelCheckinCredentials{}, ErrChannelCheckinCredential
-	}
-	values, err := account.OpenCredentials()
-	if err != nil {
-		return channelCheckinCredentials{}, ErrChannelCheckinCredential
-	}
-	defer clearAccountCredentialValues(values)
-	var accessToken string
-	for _, key := range []string{"access_token", "api_key"} {
-		if common.Unmarshal(values[key], &accessToken) == nil && strings.TrimSpace(accessToken) != "" {
-			break
-		}
-	}
-	if accessToken == "" && (account.Type == "upstream" || account.Type == "apikey") {
-		_ = common.Unmarshal(values["token"], &accessToken)
-	}
-	if strings.TrimSpace(accessToken) == "" || len(accessToken) > 8192 || strings.ContainsAny(accessToken, "\r\n\x00") {
-		channelCheckinWipeString(&accessToken)
-		return channelCheckinCredentials{}, ErrChannelCheckinCredential
-	}
-	if expiry, expiryErr := accountCredentialExpiry(values); expiryErr != nil {
-		channelCheckinWipeString(&accessToken)
-		return channelCheckinCredentials{}, ErrChannelCheckinCredential
-	} else if expiry > 0 && expiry <= time.Now().Unix() {
-		channelCheckinWipeString(&accessToken)
-		return channelCheckinCredentials{}, ErrChannelCheckinCredentialExpired
-	}
-	credentials := channelCheckinCredentials{AccessToken: accessToken}
-	if target.SiteType == "newapi" {
-		for _, key := range []string{"user_id", "new_api_user_id"} {
-			if credentials.UserID = channelCheckinCredentialIdentity(values[key]); credentials.UserID != "" {
-				break
-			}
-		}
-		if credentials.UserID == "" {
-			channelCheckinWipeString(&credentials.AccessToken)
-			return channelCheckinCredentials{}, ErrChannelCheckinCredential
-		}
-	}
-	return credentials, nil
-}
-
 func channelCheckinCredentialIdentity(raw common.RawMessage) string {
 	var text string
 	if common.Unmarshal(raw, &text) == nil {
@@ -284,7 +377,7 @@ func channelCheckinCredentialIdentity(raw common.RawMessage) string {
 	return ""
 }
 
-func (adapter *channelCheckinSiteAdapter) checkSub2APIStatus(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinCredentials) (ChannelCheckinSiteStatus, string, error) {
+func (adapter *channelCheckinSiteAdapter) checkSub2APIStatus(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinSession) (ChannelCheckinSiteStatus, string, error) {
 	for _, variant := range []struct {
 		name string
 		path string
@@ -294,7 +387,8 @@ func (adapter *channelCheckinSiteAdapter) checkSub2APIStatus(ctx context.Context
 		{name: "user", path: "/api/v1/user/checkin"},
 		{name: "redeem", path: "/api/v1/redeem/checkin"},
 	} {
-		response, err := adapter.get(ctx, target, credentials, variant.path)
+		response, renewed, err := adapter.getWithRenewal(ctx, target, credentials, variant.path)
+		credentials = renewed
 		if errors.Is(err, errChannelCheckinRouteMissing) {
 			continue
 		}
@@ -305,9 +399,10 @@ func (adapter *channelCheckinSiteAdapter) checkSub2APIStatus(ctx context.Context
 		if parseErr != nil {
 			return ChannelCheckinSiteStatus{}, "", ErrChannelCheckinSiteRequest
 		}
+		status.CheckinVariant = variant.name
 		return status, strings.TrimSuffix(variant.path, "/status"), nil
 	}
-	return ChannelCheckinSiteStatus{Result: "unavailable"}, "", nil
+	return ChannelCheckinSiteStatus{Result: ChannelCheckinResultUnsupported}, "", nil
 }
 
 func parseSub2APICheckinStatus(body []byte, variant string) (ChannelCheckinSiteStatus, error) {
@@ -402,11 +497,19 @@ func parseSub2APICheckinStatus(body []byte, variant string) (ChannelCheckinSiteS
 	return status, nil
 }
 
-func (adapter *channelCheckinSiteAdapter) checkNewAPIStatus(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinCredentials) (ChannelCheckinSiteStatus, string, error) {
-	response, err := adapter.get(ctx, target, credentials, "/api/user/checkin")
+func (adapter *channelCheckinSiteAdapter) checkNewAPIStatus(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinSession) (ChannelCheckinSiteStatus, string, error) {
+	response, credentials, err := adapter.getWithRenewal(ctx, target, credentials, "/api/user/checkin")
 	if err != nil {
-		if errors.Is(err, ErrChannelCheckinCredential) {
-			return ChannelCheckinSiteStatus{RequiresHuman: true, Result: "requires_human"}, "/api/user/checkin", nil
+		// An explicit human challenge must stop the run and surface as
+		// requires_human; it is never retried as a transient failure.
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return ChannelCheckinSiteStatus{RequiresHuman: true, Result: "requires_human"}, "", err
+		}
+		// A rejected or unusable credential is never a human challenge: it
+		// asks for a new login while only an explicit site challenge stops
+		// renewal for a person.
+		if errors.Is(err, ErrChannelCheckinCredential) || errors.Is(err, ErrChannelCheckinCredentialExpired) {
+			return ChannelCheckinSiteStatus{}, "", ErrChannelCheckinCredentialExpired
 		}
 		return ChannelCheckinSiteStatus{}, "", err
 	}
@@ -414,10 +517,11 @@ func (adapter *channelCheckinSiteAdapter) checkNewAPIStatus(ctx context.Context,
 	if parseErr != nil {
 		return ChannelCheckinSiteStatus{}, "", ErrChannelCheckinSiteRequest
 	}
+	status.CheckinVariant = "newapi"
 	if status.RequiresHuman || !status.Eligible && !status.CheckedIn {
 		return status, "/api/user/checkin", nil
 	}
-	quotaResponse, quotaErr := adapter.get(ctx, target, credentials, "/api/user/self")
+	quotaResponse, _, quotaErr := adapter.getWithRenewal(ctx, target, credentials, "/api/user/self")
 	if quotaErr != nil {
 		return ChannelCheckinSiteStatus{}, "", quotaErr
 	}
@@ -572,28 +676,73 @@ func parseNewAPIQuota(body, siteBody []byte) (*float64, string, error) {
 	}
 }
 
-func (adapter *channelCheckinSiteAdapter) postClaim(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinCredentials, route string) error {
-	response, err := adapter.request(ctx, target, credentials, http.MethodPost, route)
+// channelCheckinSubmitRoute returns the check-in POST endpoint matching the
+// status route that produced the preflight: a New API site always posts to
+// /api/user/checkin, while a sub2api site posts to the variant its status was
+// read from (legacy /api/checkin, v1 /api/v1/check-in, user /api/v1/user/checkin,
+// redeem /api/v1/redeem/checkin).
+func channelCheckinSubmitRoute(siteType string, preflight ChannelCheckinSiteStatus) string {
+	if siteType != "sub2api" {
+		return "/api/user/checkin"
+	}
+	for _, variant := range []struct {
+		name  string
+		route string
+	}{
+		{name: "legacy", route: "/api/checkin"},
+		{name: "v1", route: "/api/v1/check-in"},
+		{name: "user", route: "/api/v1/user/checkin"},
+		{name: "redeem", route: "/api/v1/redeem/checkin"},
+	} {
+		if preflight.CheckinVariant == variant.name {
+			return variant.route
+		}
+	}
+	// The legacy layout is the sub2api default.
+	return "/api/checkin"
+}
+
+// channelCheckinSubmitFailureReason names the cause for an unavailable submit
+// result without echoing provider text.
+func channelCheckinSubmitFailureReason(err error, route string) string {
+	switch {
+	case errors.Is(err, ErrChannelCheckinSiteUnsupported):
+		return fmt.Sprintf("site does not support check-in at %s", route)
+	case errors.Is(err, ErrChannelCheckinSiteDisabled):
+		return "site reports check-in disabled"
+	default:
+		return "site reports check-in unavailable"
+	}
+}
+
+func (adapter *channelCheckinSiteAdapter) postClaim(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinSession, route string) (string, error) {
+	response, err := adapter.request(ctx, target, channelCheckinRequest{method: http.MethodPost, endpoint: route, body: []byte("{}"), auth: true, session: credentials, sub2APIHeaders: target.SiteType == "sub2api"})
 	if err != nil {
 		if errors.Is(err, ErrChannelCheckinRequiresHuman) || errors.Is(err, ErrChannelCheckinAlreadyDone) || errors.Is(err, ErrChannelCheckinUnavailable) {
-			return err
+			return route, err
 		}
-		return ErrChannelCheckinSiteRequest
+		return route, ErrChannelCheckinSiteRequest
+	}
+	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed {
+		// The site has no POST at the route its status came from: the check-in
+		// endpoint is not supported. A second POST to another route would be
+		// guessing and could double-claim, so the run stops here.
+		return route, ErrChannelCheckinSiteUnsupported
 	}
 	if response.StatusCode == http.StatusConflict {
-		return ErrChannelCheckinSiteRequest
+		return route, ErrChannelCheckinSiteRequest
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		if channelCheckinBodyNeedsHuman(response.Body) {
-			return ErrChannelCheckinRequiresHuman
+			return route, ErrChannelCheckinRequiresHuman
 		}
 		if channelCheckinBodyAlreadyDone(response.Body) {
-			return ErrChannelCheckinAlreadyDone
+			return route, ErrChannelCheckinAlreadyDone
 		}
 		if channelCheckinBodyUnavailable(response.Body) {
-			return ErrChannelCheckinUnavailable
+			return route, ErrChannelCheckinUnavailable
 		}
-		return ErrChannelCheckinSiteRequest
+		return route, ErrChannelCheckinSiteRequest
 	}
 	var outcome struct {
 		Code    common.RawMessage `json:"code"`
@@ -601,18 +750,18 @@ func (adapter *channelCheckinSiteAdapter) postClaim(ctx context.Context, target 
 		Message string            `json:"message"`
 	}
 	if len(response.Body) == 0 || common.Unmarshal(response.Body, &outcome) != nil {
-		return ErrChannelCheckinSiteRequest
+		return route, ErrChannelCheckinSiteRequest
 	}
 	if outcome.Success != nil {
 		if !*outcome.Success {
-			return channelCheckinResultFromMessage(outcome.Message)
+			return route, channelCheckinResultFromMessage(outcome.Message)
 		}
-		return nil
+		return route, nil
 	}
 	if channelCheckinSuccessCode(outcome.Code) {
-		return nil
+		return route, nil
 	}
-	return channelCheckinResultFromMessage(outcome.Message)
+	return route, channelCheckinResultFromMessage(outcome.Message)
 }
 
 func channelCheckinResultFromMessage(message string) error {
@@ -630,8 +779,8 @@ func channelCheckinResultFromMessage(message string) error {
 
 var errChannelCheckinRouteMissing = errors.New("channel check-in route missing")
 
-func (adapter *channelCheckinSiteAdapter) get(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinCredentials, endpoint string) (channelCheckinHTTPResult, error) {
-	response, err := adapter.request(ctx, target, credentials, http.MethodGet, endpoint)
+func (adapter *channelCheckinSiteAdapter) get(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinSession, endpoint string) (channelCheckinHTTPResult, error) {
+	response, err := adapter.request(ctx, target, channelCheckinRequest{method: http.MethodGet, endpoint: endpoint, auth: true, session: credentials, sub2APIHeaders: target.SiteType == "sub2api"})
 	if err != nil {
 		return channelCheckinHTTPResult{}, err
 	}
@@ -650,30 +799,128 @@ func (adapter *channelCheckinSiteAdapter) get(ctx context.Context, target Channe
 	return response, nil
 }
 
-// channelCheckinTargetEgress loads the checked-in channel's settings so the
-// site request uses the channel proxy and, on a channel bound to an egress
-// node, leaves from that node. A channel that cannot be read fails closed
-// instead of checking in from this process.
-func channelCheckinTargetEgress(ctx context.Context, channelID int) (dto.ChannelSettings, error) {
-	if channelID <= 0 {
-		return dto.ChannelSettings{}, ErrChannelCheckinSiteRequest
+// getWithRenewal reads one authenticated endpoint and, when the site rejects
+// the access token with 401, renews the session once (refresh token first,
+// then the stored password login) and replays the same read with the rotated
+// token. A second 401 is reported as a renewal failure, never retried again.
+func (adapter *channelCheckinSiteAdapter) getWithRenewal(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinSession, endpoint string) (channelCheckinHTTPResult, channelCheckinSession, error) {
+	response, err := adapter.get(ctx, target, credentials, endpoint)
+	if err == nil {
+		return response, credentials, nil
 	}
-	channel, err := model.CacheGetChannel(channelID)
-	if err != nil || channel == nil {
-		return dto.ChannelSettings{}, ErrChannelCheckinSiteRequest
+	if !errors.Is(err, ErrChannelCheckinCredentialExpired) {
+		return channelCheckinHTTPResult{}, credentials, err
 	}
-	_ = ctx
-	return channel.GetSetting(), nil
+	// The token was revoked after the session resolved: renew it again. The
+	// failing token is not usable any more, so a still-valid copy must not
+	// be kept either.
+	rerun, err := adapter.renewAfterRejected(ctx, target, credentials)
+	if err != nil {
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return channelCheckinHTTPResult{}, credentials, ErrChannelCheckinRequiresHuman
+		}
+		return channelCheckinHTTPResult{}, credentials, ErrChannelCheckinCredentialExpired
+	}
+	response, err = adapter.get(ctx, target, rerun, endpoint)
+	if err != nil {
+		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
+			return channelCheckinHTTPResult{}, rerun, ErrChannelCheckinRequiresHuman
+		}
+		return channelCheckinHTTPResult{}, rerun, err
+	}
+	return response, rerun, nil
 }
 
-func (adapter *channelCheckinSiteAdapter) request(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinCredentials, method, endpoint string) (channelCheckinHTTPResult, error) {
+// renewAfterRejected renews a session exactly once after the site rejected its
+// access token with 401: the refresh token first, then the stored password
+// login (TOTP included). The still-rejected token is never kept; a human
+// challenge returns ErrChannelCheckinRequiresHuman and a rejected credential
+// ErrChannelCheckinCredential, so the two are never conflated.
+func (adapter *channelCheckinSiteAdapter) renewAfterRejected(ctx context.Context, target ChannelCheckinTarget, credentials channelCheckinSession) (channelCheckinSession, error) {
+	source := adapter.sessionSource()
+	unlock, err := adapter.acquireRenewLock(ctx, target.AccountID)
+	if err != nil {
+		return channelCheckinSession{}, channelCheckinRejectError(err)
+	}
+	defer unlock()
+	var lastErr error
+	if credentials.RefreshToken != "" && (target.SiteType == "sub2api" || credentials.SessionID != "" && credentials.UserID != "") {
+		refreshed, refreshErr := adapter.refreshSession(ctx, target, credentials)
+		if refreshErr == nil {
+			return adapter.persistRenewal(ctx, target, refreshed, credentials.AccessToken, source)
+		}
+		lastErr = refreshErr
+		if errors.Is(refreshErr, ErrChannelCheckinRequiresHuman) {
+			return channelCheckinSession{}, ErrChannelCheckinRequiresHuman
+		}
+		if !errors.Is(refreshErr, errChannelCheckinRenewAuth) {
+			// A transient site failure neither proves the token revoked nor
+			// permits another attempt in this run.
+			return channelCheckinSession{}, ErrChannelCheckinCredentialExpired
+		}
+	}
+	if channelCheckinCanPasswordLogin(target, credentials) {
+		loggedIn, loginErr := adapter.loginSession(ctx, target, credentials)
+		if loginErr == nil {
+			return adapter.persistRenewal(ctx, target, loggedIn, credentials.AccessToken, source)
+		}
+		lastErr = loginErr
+		if errors.Is(loginErr, ErrChannelCheckinRequiresHuman) {
+			return channelCheckinSession{}, ErrChannelCheckinRequiresHuman
+		}
+	}
+	if lastErr != nil {
+		return channelCheckinSession{}, channelCheckinRenewError(lastErr)
+	}
+	return channelCheckinSession{}, ErrChannelCheckinCredential
+}
+
+// channelCheckinRejectError keeps a canceled context visible; any other lock
+// failure leaves the rejected token unrenewed and is reported as a credential
+// that still requires renewal.
+func channelCheckinRejectError(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return ErrChannelCheckinCredentialExpired
+}
+
+// persistRenewal writes a rotated token pair back before any follow-up request
+// uses it, so a crash never loses the new tokens. On a write conflict it
+// reloads the store: a pair that changed is the winner of the rotation, while
+// an unchanged pair means the other writer has not committed yet, and the
+// previous token, which the site already consumed, is not used again.
+func (adapter *channelCheckinSiteAdapter) persistRenewal(ctx context.Context, target ChannelCheckinTarget, session channelCheckinSession, previousAccessToken string, source channelCheckinSessionSource) (channelCheckinSession, error) {
+	if !session.Renewed {
+		return session, nil
+	}
+	if err := source.Save(ctx, target, session); err != nil {
+		session.wipe()
+		if errors.Is(err, model.ErrAccountConflict) {
+			stored, loadErr := source.Load(ctx, target)
+			if loadErr != nil || stored.AccessToken == "" || stored.AccessToken == previousAccessToken {
+				return channelCheckinSession{}, ErrChannelCheckinCredential
+			}
+			return stored, nil
+		}
+		return channelCheckinSession{}, ErrChannelCheckinCredential
+	}
+	return session, nil
+}
+
+func (adapter *channelCheckinSiteAdapter) request(ctx context.Context, target ChannelCheckinTarget, call channelCheckinRequest) (channelCheckinHTTPResult, error) {
 	if err := ctx.Err(); err != nil {
 		return channelCheckinHTTPResult{}, err
+	}
+	switch call.method {
+	case http.MethodGet, http.MethodPost:
+	default:
+		return channelCheckinHTTPResult{}, ErrChannelCheckinUnavailable
 	}
 	if err := adapter.validate(ctx, target); err != nil {
 		return channelCheckinHTTPResult{}, err
 	}
-	requestURL, err := channelCheckinEndpoint(target.SiteURL, endpoint)
+	requestURL, err := channelCheckinEndpoint(target.SiteURL, call.endpoint)
 	if err != nil {
 		return channelCheckinHTTPResult{}, ErrChannelCheckinUnavailable
 	}
@@ -685,39 +932,36 @@ func (adapter *channelCheckinSiteAdapter) request(ctx context.Context, target Ch
 		return channelCheckinHTTPResult{}, ErrChannelCheckinUnavailable
 	}
 	var requestBody io.Reader
-	if method == http.MethodPost {
-		requestBody = strings.NewReader("{}")
+	if len(call.body) > 0 {
+		requestBody = bytes.NewReader(call.body)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, requestURL, requestBody)
+	request, err := http.NewRequestWithContext(ctx, call.method, requestURL, requestBody)
 	if err != nil {
 		return channelCheckinHTTPResult{}, ErrChannelCheckinUnavailable
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Cache-Control", "no-store")
-	if method == http.MethodPost {
+	if len(call.body) > 0 {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	request.Header.Set("Origin", channelCheckinOrigin(model.CanonicalChannelCheckinSiteURL(target.SiteURL)))
 	request.Header.Set("Referer", model.CanonicalChannelCheckinSiteURL(target.SiteURL)+"/")
 	request.Header.Set("X-Requested-With", "XMLHttpRequest")
-	request.Header.Set("Authorization", "Bearer "+credentials.AccessToken)
-	if target.SiteType == "newapi" {
-		request.Header.Set("New-Api-User", credentials.UserID)
+	if call.sub2APIHeaders {
+		request.Header.Set("X-User-UI-Request", "1")
 	}
-	client := adapter.client
-	if client == nil {
-		settings, settingsErr := channelCheckinTargetEgress(ctx, target.ChannelID)
-		if settingsErr != nil {
-			return channelCheckinHTTPResult{}, ErrChannelCheckinSiteRequest
+	if call.auth {
+		request.Header.Set("Authorization", "Bearer "+call.session.AccessToken)
+		if target.SiteType == "newapi" {
+			request.Header.Set("New-Api-User", call.session.UserID)
 		}
-		egressClient, egressErr := ChannelEgressClient(ctx, ChannelEgressRequest{
-			ChannelID: target.ChannelID, Settings: settings, Purpose: ChannelEgressCheckin,
-		})
-		if egressErr != nil {
-			// A bound channel refuses rather than checking in from this process.
-			return channelCheckinHTTPResult{}, ErrChannelCheckinSiteRequest
-		}
-		client = egressClient
+	}
+	if call.newAPIRefresh && call.sessionID != "" {
+		request.Header.Set("X-Auth-Session", call.sessionID)
+	}
+	client, err := adapter.httpClient(ctx, target)
+	if err != nil {
+		return channelCheckinHTTPResult{}, err
 	}
 	if client == nil {
 		return channelCheckinHTTPResult{}, ErrChannelCheckinSiteRequest
@@ -743,7 +987,7 @@ func (adapter *channelCheckinSiteAdapter) request(ctx context.Context, target Ch
 }
 
 func channelCheckinEndpoint(base, endpoint string) (string, error) {
-	base = model.CanonicalChannelCheckinSiteURL(base)
+	base = model.ChannelCheckinSiteRoot(base)
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", ErrChannelCheckinUnavailable

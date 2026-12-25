@@ -1246,6 +1246,70 @@ func TestNodeEgressCertificateIdentityIsExactAndBoundToPeer(t *testing.T) {
 		"a URI SAN without a verified chain is not an authenticated peer")
 }
 
+// TestNodeEgressProbeRefreshLargeClusterCoversAllTargets covers a directory
+// larger than the round window: every round takes its bounded, contiguous
+// window from the rotating cursor, never more than the worker budget at once,
+// and successive rounds reach the targets the first round could not.
+func TestNodeEgressProbeRefreshLargeClusterCoversAllTargets(t *testing.T) {
+	const totalTargets = 300
+	const pageSize = 64
+	const maxPages = 4
+	const concurrency = 16
+	window := pageSize * maxPages
+	now := common.GetTimestamp()
+	targets := make([]nodeEgressProbeTarget, totalTargets)
+	for index := range targets {
+		targets[index] = nodeEgressProbeTarget{
+			instance: &model.SystemInstance{NodeName: "probe-cluster-node-" + strconv.Itoa(index), StartedAt: int64(index + 1), LastSeenAt: now},
+			info:     &SystemInstanceEgressInfo{RelayURL: "https://probe-cluster-" + strconv.Itoa(index) + ".invalid", Ready: true, ProtocolVersion: NodeEgressProtocolVersion},
+		}
+	}
+	t.Cleanup(func() {
+		nodeEgressProbes.Lock()
+		defer nodeEgressProbes.Unlock()
+		for _, target := range targets {
+			delete(nodeEgressProbes.observations, nodeEgressProbeIdentity(target.instance, target.info))
+		}
+	})
+
+	var cursor atomic.Uint64
+	var calls atomic.Int32
+	var active atomic.Int32
+	var maximumActive atomic.Int32
+	probe := func(_ context.Context, _ *model.SystemInstance, _ *SystemInstanceEgressInfo) NodeEgressProbeObservation {
+		calls.Add(1)
+		current := active.Add(1)
+		for previous := maximumActive.Load(); current > previous && !maximumActive.CompareAndSwap(previous, current); previous = maximumActive.Load() {
+		}
+		defer active.Add(-1)
+		checkedAt := now
+		return NodeEgressProbeObservation{Eligible: true, CheckedAt: &checkedAt}
+	}
+
+	visited := make(map[string]bool, totalTargets)
+	for round := range 2 {
+		calls.Store(0)
+		roundNow := now + int64(round)
+		count := refreshNodeEgressProbeTargetsWithLimits(t.Context(), targets, roundNow, pageSize, maxPages, concurrency, &cursor, probe)
+		assert.Equal(t, window, count, "one round takes its full bounded window")
+		assert.EqualValues(t, window, calls.Load())
+		assert.LessOrEqual(t, maximumActive.Load(), int32(concurrency), "the window never widens the worker budget")
+		assert.Equal(t, uint64((round+1)*window), cursor.Load(), "the cursor advances by the round window")
+		roundVisited := make(map[string]bool, window)
+		for index := range window {
+			target := targets[(round*window+index)%totalTargets]
+			observation := NodeEgressProbeState(target.instance, target.info, roundNow)
+			require.NotNil(t, observation.CheckedAt, "a probed target must carry its timestamp")
+			roundVisited[target.instance.NodeName] = true
+			visited[target.instance.NodeName] = true
+		}
+		assert.Len(t, roundVisited, window, "each round visits 256 distinct targets")
+		assert.False(t, roundVisited[targets[(round*window+window)%totalTargets].instance.NodeName],
+			"a round stops at its bounded window")
+	}
+	assert.Len(t, visited, totalTargets, "successive rounds cover every target in a 300-node directory")
+}
+
 func TestNodeEgressProbeRefreshRenewsExpiredObservationsWithinBounds(t *testing.T) {
 	const now int64 = 1_900_000_000
 	instance := &model.SystemInstance{NodeName: "probe-refresh-test-node", StartedAt: 100, LastSeenAt: now}

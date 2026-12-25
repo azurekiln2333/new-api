@@ -22,6 +22,7 @@ const (
 	ChannelCheckinResultPending       = "pending"
 	ChannelCheckinResultUnavailable   = "unavailable"
 	ChannelCheckinResultRequiresHuman = "requires_human"
+	ChannelCheckinResultUnsupported   = "unsupported"
 )
 
 // CheckinDisabledError marks a site that explicitly turned check-in off. It is a
@@ -43,15 +44,17 @@ type ChannelCheckinTarget struct {
 // response data do not cross this boundary. NextRunAt is the provider-reported
 // reset instant when one is returned (0 when unknown).
 type ChannelCheckinSiteStatus struct {
-	Period        string
-	CheckedIn     bool
-	Eligible      bool
-	Disabled      bool
-	RequiresHuman bool
-	Result        string
-	Balance       *float64
-	BalanceUnit   string
-	NextRunAt     int64
+	Period         string
+	CheckedIn      bool
+	Eligible       bool
+	Disabled       bool
+	RequiresHuman  bool
+	Result         string
+	Balance        *float64
+	BalanceUnit    string
+	NextRunAt      int64
+	CheckinVariant string
+	FailureReason  string
 }
 
 // ChannelCheckinExecutor is the provider adapter contract used by the runner.

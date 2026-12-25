@@ -517,8 +517,9 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Model(&Channel{}).Where("id = ?", hidden.Id).UpdateColumn("hidden", true).Error)
 				visible, err := GetModelKeyRouteOrder(name, "default")
 				require.NoError(t, err)
+				priority := func(value int64) *int64 { return &value }
 				order := []int64{third, second, first}
-				priorities := map[int64]int64{third: 10, second: 0}
+				priorities := map[int64]*int64{third: priority(10), second: priority(0)}
 				moved, err := SaveModelKeyRouteOrderWithPriorities(name, "default", visible.Revision, order, priorities)
 				require.NoError(t, err)
 				require.Equal(t, order, modelKeyRouteTestEntryIDs(moved))
@@ -540,15 +541,21 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				require.Equal(t, []int64{third, first, second}, modelKeyRouteTestEntryIDs(legacy))
 				assert.Equal(t, &weight, legacy.Items[2].WeightOverride)
 				assert.Equal(t, int64(10), legacy.Items[0].EffectivePriority)
-				for _, invalid := range []map[int64]int64{{hidden.KeyEntryIDs[0]: 50}, {999999: 50}, {first: MaxKeyRoutingPriority + 1}, {second: -MaxKeyRoutingPriority - 1}} {
+				for _, invalid := range []map[int64]*int64{{hidden.KeyEntryIDs[0]: priority(50)}, {999999: priority(50)}, {first: priority(MaxKeyRoutingPriority + 1)}, {second: priority(-MaxKeyRoutingPriority - 1)}} {
 					_, err := SaveModelKeyRouteOrderWithPriorities(name, "default", legacy.Revision, order, invalid)
 					assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
 				}
-				_, err = SaveModelKeyRouteOrderWithPriorities(name, "default", moved.Revision, order, priorities)
-				assert.ErrorIs(t, err, ErrModelKeyRouteConflict)
+				// An explicit null restores the inherited priority while keeping the
+				// order, the other overrides and every weight.
+				reverted, err := SaveModelKeyRouteOrderWithPriorities(name, "default", legacy.Revision, order, map[int64]*int64{third: nil})
+				require.NoError(t, err)
+				require.Equal(t, order, modelKeyRouteTestEntryIDs(reverted))
+				assert.Nil(t, reverted.Items[0].PriorityOverride)
+				assert.Equal(t, common.GetPointer(int64(0)), reverted.Items[1].PriorityOverride)
+				assert.Equal(t, &weight, reverted.Items[1].WeightOverride)
 				after, err := GetModelKeyRouteOrder(name, "default")
 				require.NoError(t, err)
-				assert.Equal(t, legacy, after)
+				assert.Equal(t, reverted, after)
 			})
 
 			t.Run("new Keys retain replacement mapping in console and routing", func(t *testing.T) {

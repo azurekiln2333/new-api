@@ -21,6 +21,9 @@ const (
 	SyncTopicOAuthProviders    = "oauth_providers"
 	SyncTopicModels            = "models"
 	SyncTopicSubscriptionPlans = "subscription_plans"
+	// SyncTopicFingerprintBank tells every instance to reload the reference
+	// fingerprint bank selected in fingerprint_bank_active.
+	SyncTopicFingerprintBank = "fingerprint_bank"
 )
 
 // syncTaskTypePrefix starts the type of every sync task; the topic follows.

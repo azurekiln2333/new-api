@@ -808,6 +808,85 @@ func TestRootConsoleIgnoresGlobalAPICeiling(t *testing.T) {
 	}
 }
 
+func TestTokenListRoutesAcceptOwnTokensAndRequireAPITokenReadForAll(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, fixture.database.Create(&model.Token{UserId: fixture.adminId, Name: "admin-key", Key: "admin-key-route-1", Status: common.TokenStatusEnabled, ExpiredTime: -1}).Error)
+	require.NoError(t, fixture.database.Create(&model.Token{UserId: fixture.ordinaryId, Name: "ordinary-key", Key: "ordinary-key-route-1", Status: common.TokenStatusEnabled, ExpiredTime: -1}).Error)
+	root := &model.User{Username: "token-root", Password: "password-placeholder", Role: common.RoleRootUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "token-root-aff", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	require.NoError(t, fixture.database.Create(&model.Token{UserId: root.Id, Name: "root-key", Key: "root-key-route-1", Status: common.TokenStatusEnabled, ExpiredTime: -1}).Error)
+	rootBundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "token-root")
+	require.NoError(t, err)
+	adminOwnPAT := createAdminSurfacePAT(t, fixture.adminId, authz.Permission{Resource: "api_key", Action: authz.ActionRead})
+	adminAllPAT := createAdminSurfacePAT(t, fixture.adminId, authz.Permission{Resource: "api_key", Action: authz.ActionRead}, authz.APITokenRead)
+	adminAPITokenOnlyPAT := createAdminSurfacePAT(t, fixture.adminId, authz.APITokenRead)
+	adminNoPermission := &model.User{Username: "token-admin-no-read", Password: "password-placeholder", Role: common.RoleSupport,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "token-admin-no-read-aff", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(adminNoPermission).Error)
+	require.NoError(t, authz.SetUserPermissions(adminNoPermission.Id, authz.PermissionsMap{authz.ResourceAPIToken: {authz.ActionRead: false}}))
+	noReadBundle, err := service.CreateLoginSession(adminNoPermission.Id, "password", "127.0.0.1", "token-admin-no-read")
+	require.NoError(t, err)
+	for _, path := range []string{"/api/token/?p=1&size=10", "/api/token/search?keyword=%25key%25&p=1&size=10"} {
+		t.Run(path, func(t *testing.T) {
+			own := fixture.request(http.MethodGet, path, adminOwnPAT, "")
+			require.Equal(t, http.StatusOK, own.Code, own.Body.String())
+			assert.Contains(t, own.Body.String(), "admin-key")
+			assert.NotContains(t, own.Body.String(), "ordinary-key")
+			assert.NotContains(t, own.Body.String(), "root-key")
+			assert.NotContains(t, own.Body.String(), `"username"`)
+
+			all := fixture.request(http.MethodGet, path+"&scope=all", adminAllPAT, "")
+			require.Equal(t, http.StatusOK, all.Code, all.Body.String())
+			assert.Contains(t, all.Body.String(), `"username":"surface-ordinary"`)
+			assert.Contains(t, all.Body.String(), `"username":"token-root"`)
+
+			denied := fixture.request(http.MethodGet, path+"&scope=all", adminOwnPAT, "")
+			assert.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+			assert.Contains(t, denied.Body.String(), `"code":"ACCESS_TOKEN_SCOPE_DENIED"`)
+
+			baseDenied := fixture.request(http.MethodGet, path, adminAPITokenOnlyPAT, "")
+			assert.Equal(t, http.StatusForbidden, baseDenied.Code, baseDenied.Body.String())
+
+			rootOwn := fixture.request(http.MethodGet, path, rootBundle.AccessToken, "")
+			require.Equal(t, http.StatusOK, rootOwn.Code, rootOwn.Body.String())
+			assert.Contains(t, rootOwn.Body.String(), "root-key")
+			assert.NotContains(t, rootOwn.Body.String(), "admin-key")
+			assert.NotContains(t, rootOwn.Body.String(), `"username"`)
+
+			rootAll := fixture.request(http.MethodGet, path+"&scope=all", rootBundle.AccessToken, "")
+			require.Equal(t, http.StatusOK, rootAll.Code, rootAll.Body.String())
+			assert.Contains(t, rootAll.Body.String(), `"username":"surface-ordinary"`)
+			assert.Contains(t, rootAll.Body.String(), `"username":"surface-admin"`)
+
+			adminOwn := fixture.request(http.MethodGet, path, fixture.adminSession, "")
+			require.Equal(t, http.StatusOK, adminOwn.Code, adminOwn.Body.String())
+			assert.Contains(t, adminOwn.Body.String(), "admin-key")
+			assert.NotContains(t, adminOwn.Body.String(), "ordinary-key")
+
+			adminAll := fixture.request(http.MethodGet, path+"&scope=all", fixture.adminSession, "")
+			require.Equal(t, http.StatusOK, adminAll.Code, adminAll.Body.String())
+			assert.Contains(t, adminAll.Body.String(), `"username":"surface-ordinary"`)
+
+			noReadOwn := fixture.request(http.MethodGet, path, noReadBundle.AccessToken, "")
+			assert.Equal(t, http.StatusOK, noReadOwn.Code, noReadOwn.Body.String())
+			noReadAll := fixture.request(http.MethodGet, path+"&scope=all", noReadBundle.AccessToken, "")
+			assert.Equal(t, http.StatusForbidden, noReadAll.Code, noReadAll.Body.String())
+
+			ordinary := fixture.request(http.MethodGet, path, fixture.ordinarySession, "")
+			require.Equal(t, http.StatusOK, ordinary.Code, ordinary.Body.String())
+			assert.Contains(t, ordinary.Body.String(), "ordinary-key")
+			assert.NotContains(t, ordinary.Body.String(), "admin-key")
+			ordinaryAll := fixture.request(http.MethodGet, path+"&scope=all", fixture.ordinarySession, "")
+			assert.Equal(t, http.StatusForbidden, ordinaryAll.Code, ordinaryAll.Body.String())
+
+			invalid := fixture.request(http.MethodGet, path+"&scope=global", fixture.adminSession, "")
+			assert.Contains(t, invalid.Body.String(), `"success":false`)
+			assert.NotContains(t, invalid.Body.String(), `"items"`)
+		})
+	}
+}
+
 func TestSiteUsageSummaryRequiresAdminAndLogReadScope(t *testing.T) {
 	fixture := setupAdminChannelSurfaceFixture(t)
 	const path = "/api/data/site-summary"
@@ -1964,4 +2043,79 @@ func TestStatusInstancesIsViewerSafeAndAuthenticated(t *testing.T) {
 	assert.NotContains(t, body, "surface-secret-host")
 	assert.NotContains(t, body, "schema_version")
 	assert.NotContains(t, body, "hostname")
+}
+
+// A group-level AdminAuth on /api/data blocked the ordinary user's own
+// dashboard before its UserAuth route handlers ever ran. The two self routes
+// must stay reachable for ordinary users while the admin aggregate routes
+// remain guarded, with no-store headers on every denial.
+func TestUserDashboardSelfRoutesRemainAvailableToOrdinaryUsers(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, fixture.database.AutoMigrate(&model.QuotaData{}, &model.Token{}, &model.Log{}))
+	testutil.MigrateUsageStatisticsForTestDatabase(t, fixture.database)
+	const query = "?start_timestamp=1000&end_timestamp=2000"
+	require.NoError(t, fixture.database.Create(&model.QuotaData{
+		UserID: fixture.ordinaryId, Username: "surface-ordinary", ModelName: "ordinary-model",
+		UseGroup: "default", TokenID: 1, CreatedAt: 1500, Count: 1, Quota: 11, TokenUsed: 13,
+	}).Error)
+	require.NoError(t, fixture.database.Create(&model.QuotaData{
+		UserID: fixture.adminId, Username: "surface-admin", ModelName: "admin-model",
+		UseGroup: "default", TokenID: 2, CreatedAt: 1500, Count: 1, Quota: 29, TokenUsed: 31,
+	}).Error)
+
+	for _, path := range []string{"/api/data/self", "/api/data/flow/self"} {
+		t.Run(path, func(t *testing.T) {
+			anonymous := fixture.request(http.MethodGet, path+query, "", "")
+			assert.Equal(t, http.StatusUnauthorized, anonymous.Code, anonymous.Body.String())
+			assert.Contains(t, anonymous.Header().Get("Cache-Control"), "no-store")
+
+			ordinary := fixture.request(http.MethodGet, path+query, fixture.ordinarySession, "")
+			require.Equal(t, http.StatusOK, ordinary.Code, ordinary.Body.String())
+			assert.Contains(t, ordinary.Header().Get("Cache-Control"), "no-store")
+			assert.Contains(t, ordinary.Body.String(), `"ordinary-model"`)
+			assert.NotContains(t, ordinary.Body.String(), "admin-model")
+			assert.NotContains(t, ordinary.Body.String(), "surface-admin")
+
+			admin := fixture.request(http.MethodGet, path+query, fixture.adminSession, "")
+			require.Equal(t, http.StatusOK, admin.Code, admin.Body.String())
+		})
+	}
+
+	for _, path := range []string{"/api/data/", "/api/data/users", "/api/data/flow", "/api/data/perf-metrics/summary", "/api/data/site-summary"} {
+		t.Run("admin "+path, func(t *testing.T) {
+			denied := fixture.request(http.MethodGet, path+query, fixture.ordinarySession, "")
+			assert.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+			assert.Contains(t, denied.Header().Get("Cache-Control"), "no-store")
+		})
+	}
+}
+
+// Catch any future /self GET route accidentally mounted behind AdminAuth.
+func TestOrdinaryUserCanReachEverySelfGetRoute(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	allRoutes := newAccessTokenScopeTestEngine(t).Routes()
+	checked := 0
+	for _, route := range allRoutes {
+		if route.Method != http.MethodGet || !strings.HasPrefix(route.Path, "/api/") {
+			continue
+		}
+		if !strings.Contains(route.Path, "/self/") && !strings.HasSuffix(route.Path, "/self") {
+			continue
+		}
+		path := route.Path
+		for strings.Contains(path, ":") {
+			start := strings.Index(path, ":")
+			end := strings.Index(path[start:], "/")
+			if end < 0 {
+				path = path[:start] + "1"
+			} else {
+				path = path[:start] + "1" + path[start+end:]
+			}
+		}
+		checked++
+		response := fixture.request(http.MethodGet, path+"?start_timestamp=1000&end_timestamp=2000", fixture.ordinarySession, "")
+		assert.NotContains(t, response.Body.String(), "AUTH_INSUFFICIENT_PRIVILEGE",
+			"ordinary user rejected from self route %s: HTTP %d", route.Path, response.Code)
+	}
+	require.Greater(t, checked, 0)
 }
