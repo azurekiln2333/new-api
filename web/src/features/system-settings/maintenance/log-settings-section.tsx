@@ -65,6 +65,7 @@ const logSettingsSchema = z.object({
       .int()
       .min(0)
       .max(Number.MAX_SAFE_INTEGER),
+    total_capacity_bytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     request_content_max_bytes: z.number().int().min(256).max(134217728),
     record_ip_enabled: z.boolean(),
   }),
@@ -86,6 +87,7 @@ type LogSettingsSectionProps = {
     'log_setting.request_content_retention_days': number
     'log_setting.request_content_enabled': boolean
     'log_setting.request_content_capacity_bytes': number
+    'log_setting.total_capacity_bytes': number
     'log_setting.request_content_max_bytes': number
     'log_setting.record_ip_enabled': boolean
     'system_task_setting.retention_days': number
@@ -140,6 +142,8 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
           props.defaultValues['log_setting.request_content_enabled'],
         request_content_capacity_bytes:
           props.defaultValues['log_setting.request_content_capacity_bytes'],
+        total_capacity_bytes:
+          props.defaultValues['log_setting.total_capacity_bytes'],
         request_content_max_bytes:
           props.defaultValues['log_setting.request_content_max_bytes'],
         record_ip_enabled: props.defaultValues['log_setting.record_ip_enabled'],
@@ -199,6 +203,10 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         [
           'log_setting.request_content_capacity_bytes',
           values.log_setting.request_content_capacity_bytes,
+        ],
+        [
+          'log_setting.total_capacity_bytes',
+          values.log_setting.total_capacity_bytes,
         ],
         [
           'log_setting.request_content_max_bytes',
@@ -553,6 +561,42 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                       <FormDescription>
                         {t(
                           'Zero disables the capacity limit. 1 GB is 1,000,000,000 captured bytes. Capacity and day retention remove the oldest eligible content independently.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name='log_setting.total_capacity_bytes'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Total log capacity (GB)')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type='number'
+                          min={0}
+                          max={Number.MAX_SAFE_INTEGER / 1e9}
+                          step='any'
+                          name={field.name}
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                          value={field.value / 1e9}
+                          onChange={(event) => {
+                            const gb = event.target.valueAsNumber
+                            if (Number.isFinite(gb)) {
+                              field.onChange(gb < 0 ? -1 : Math.round(gb * 1e9))
+                            }
+                          }}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Zero disables the total limit. 1 GB is 1,000,000,000 bytes. When estimated usage is over the limit, the oldest original request content, then usage logs and usage event detail are removed until usage falls below 90% of the limit.'
+                        )}{' '}
+                        {t(
+                          'Usage event detail from the last 7 days always stays. A longer usage event retention setting takes precedence.'
                         )}
                       </FormDescription>
                       <FormMessage />

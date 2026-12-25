@@ -42,6 +42,7 @@ export function LogStorageSummary() {
   })
 
   const capacity = summary.data?.request_content_capacity
+  const totalCapacity = summary.data?.total_capacity
   const usageRetention = summary.data?.usage_event_retention
   let maintenance = t('Request content maintenance is pending')
   let maintenanceToneClass = 'border-border bg-background text-muted-foreground'
@@ -71,6 +72,57 @@ export function LogStorageSummary() {
     )
     maintenanceToneClass =
       'border-destructive/30 bg-destructive/10 text-destructive'
+  }
+
+  let totalSweep = t('No sweep yet')
+  if (totalCapacity) {
+    switch (totalCapacity.reason) {
+      case 'unlimited':
+        totalSweep = t('Unlimited; no automatic cleanup')
+        break
+      case 'below_limit':
+        totalSweep = t('Below the limit; nothing removed')
+        break
+      case 'swept':
+        totalSweep = t('Removed oldest data to stay below the limit')
+        break
+      case 'unmeasurable':
+        totalSweep = t(
+          'Usage could not be estimated for {{table}}; nothing removed',
+          { table: totalCapacity.unmeasured_table || t('a log table') }
+        )
+        break
+      case 'blocked':
+        totalSweep = t('Still over the limit; no other data can be removed')
+        break
+      case 'protected_over_limit':
+        totalSweep = t(
+          'Data that must stay takes {{protected}}, more than the {{limit}} limit; nothing more was removed',
+          {
+            protected: formatBytes(totalCapacity.protected_bytes, locale),
+            limit: formatBytes(totalCapacity.limit_bytes, locale),
+          }
+        )
+        break
+      case 'measurement_failed':
+        totalSweep = t(
+          'Usage measurement failed; it is retried within 20 minutes'
+        )
+        break
+      case 'batch_limit':
+        totalSweep = t(
+          'Stopped at the per-run batch limit; cleanup continues at the next check'
+        )
+        break
+      case 'context_done':
+        totalSweep = t(
+          'Stopped at the per-run time limit; cleanup continues at the next check'
+        )
+        break
+      case 'not_run':
+      default:
+        break
+    }
   }
 
   return (
@@ -116,6 +168,105 @@ export function LogStorageSummary() {
               <p className='text-xs leading-relaxed'>
                 {t(
                   'Capacity counts original captured JSON bytes. Database allocation is shown separately below.'
+                )}
+              </p>
+            </div>
+          )}
+
+          {totalCapacity && (
+            <div className='bg-background/70 flex min-w-0 flex-col gap-1 rounded-md border px-3 py-2 text-xs'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <p className='text-foreground font-medium tabular-nums'>
+                  {t('Total log capacity: {{limit}}', {
+                    limit:
+                      totalCapacity.limit_bytes === 0
+                        ? t('Unlimited')
+                        : formatBytes(totalCapacity.limit_bytes, locale),
+                  })}
+                </p>
+                {totalCapacity.limit_bytes > 0 && (
+                  <p>
+                    {t('Target {{percent}}% of the limit', {
+                      percent: totalCapacity.target_percent,
+                    })}
+                  </p>
+                )}
+              </div>
+              <p className='tabular-nums'>
+                {totalCapacity.used_bytes == null
+                  ? t('Estimated usage has not been measured yet')
+                  : t('Estimated usage: {{used}}', {
+                      used: formatBytes(totalCapacity.used_bytes, locale),
+                    })}
+              </p>
+              <p className='tabular-nums'>
+                {t('Database disk size: {{disk}}', {
+                  disk:
+                    totalCapacity.disk_bytes == null
+                      ? t('Unknown')
+                      : formatBytes(totalCapacity.disk_bytes, locale),
+                })}
+              </p>
+              <p>
+                {totalCapacity.measured_at > 0
+                  ? t('Usage estimated at {{time}}', {
+                      time: formatTimestampToDate(totalCapacity.measured_at),
+                    })
+                  : t('Usage not estimated yet')}
+              </p>
+              {totalCapacity.measurement_failed_at > 0 &&
+                totalCapacity.used_bytes != null && (
+                  <p className='text-amber-700 dark:text-amber-300'>
+                    {t(
+                      'Usage measurement failed at {{time}} for {{table}}; the numbers above are from the last successful measurement',
+                      {
+                        time: formatTimestampToDate(
+                          totalCapacity.measurement_failed_at
+                        ),
+                        table:
+                          totalCapacity.unmeasured_table || t('a log table'),
+                      }
+                    )}
+                  </p>
+                )}
+              <p>
+                {totalCapacity.last_sweep_at > 0
+                  ? t('Last cleanup check: {{time}}', {
+                      time: formatTimestampToDate(totalCapacity.last_sweep_at),
+                    })
+                  : t('No cleanup check yet')}
+              </p>
+              <p>
+                {t('Last cleanup result: {{result}}', {
+                  result: totalSweep,
+                })}
+              </p>
+              {totalCapacity.blocked_rows > 0 && (
+                <p>
+                  {t('{{rows}} usage logs without matching usage detail stay', {
+                    rows: totalCapacity.blocked_rows.toLocaleString(locale),
+                  })}
+                </p>
+              )}
+              {(totalCapacity.deleted_logs > 0 ||
+                totalCapacity.deleted_events > 0 ||
+                totalCapacity.deleted_contents > 0) && (
+                <p>
+                  {t(
+                    'Last cleanup removed {{logs}} logs, {{events}} usage events and {{contents}} request contents',
+                    {
+                      logs: totalCapacity.deleted_logs.toLocaleString(locale),
+                      events:
+                        totalCapacity.deleted_events.toLocaleString(locale),
+                      contents:
+                        totalCapacity.deleted_contents.toLocaleString(locale),
+                    }
+                  )}
+                </p>
+              )}
+              <p className='leading-relaxed'>
+                {t(
+                  'Total capacity counts all log tables shown below. Usage is estimated from row counts and samples. Deleted space is reused by the database instead of shrinking the database file immediately.'
                 )}
               </p>
             </div>

@@ -329,6 +329,7 @@ func InitLogDB() (err error) {
 		LOG_DB = DB
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
+		registerLogTotalCapacityWriteCallbacks()
 		if common.IsMasterNode {
 			if err := migrateLOGDB(); err != nil {
 				return err
@@ -345,6 +346,7 @@ func InitLogDB() (err error) {
 			db = db.Debug()
 		}
 		LOG_DB = db
+		registerLogTotalCapacityWriteCallbacks()
 		// If log DB is MySQL, also ensure Chinese-capable charset
 		if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
 			if err := checkMySQLChineseSupport(LOG_DB); err != nil {
