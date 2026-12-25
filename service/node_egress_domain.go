@@ -234,47 +234,52 @@ func nodeDomainClientTLSConfig(localNodeName, targetNodeName string) (*tls.Confi
 }
 
 // wsNetConn adapts a binary WebSocket stream into a full-duplex net.Conn for
-// the inner TLS 1.3 handshake and single HTTP/1.1 request/response exchange.
+// the inner TLS 1.3 handshake and the HTTP/1.1 exchange or WebSocket bridge it
+// carries. Received bytes pass through a pipe because a read deadline on the
+// WebSocket itself is permanent: net/http interrupts its pending read with an
+// expired deadline when a handler hijacks the connection, and reads must work
+// again afterwards.
 type wsNetConn struct {
-	ws      *websocket.Conn
-	readMu  sync.Mutex
-	reader  io.Reader
-	writeMu sync.Mutex
-	closeMu sync.Mutex
-	closed  bool
+	ws         *websocket.Conn
+	received   net.Conn
+	receiveErr error
+	writeMu    sync.Mutex
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 func newWSNetConn(ws *websocket.Conn) *wsNetConn {
-	return &wsNetConn{ws: ws}
+	received, feed := net.Pipe()
+	c := &wsNetConn{ws: ws, received: received}
+	go func() {
+		// Closing feed publishes receiveErr to the reader.
+		defer feed.Close()
+		buffer := make([]byte, 16<<10)
+		for {
+			messageType, reader, err := ws.NextReader()
+			if err == nil && messageType != websocket.BinaryMessage {
+				err = ErrNodeEgressUnavailable
+			}
+			if err == nil {
+				_, err = io.CopyBuffer(feed, reader, buffer)
+			}
+			if err != nil {
+				if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+					c.receiveErr = err
+				}
+				return
+			}
+		}
+	}()
+	return c
 }
 
 func (c *wsNetConn) Read(p []byte) (int, error) {
-	c.readMu.Lock()
-	defer c.readMu.Unlock()
-	for {
-		if c.reader == nil {
-			messageType, reader, err := c.ws.NextReader()
-			if err != nil {
-				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-					return 0, io.EOF
-				}
-				return 0, err
-			}
-			if messageType != websocket.BinaryMessage {
-				return 0, ErrNodeEgressUnavailable
-			}
-			c.reader = reader
-		}
-		n, err := c.reader.Read(p)
-		if errors.Is(err, io.EOF) {
-			c.reader = nil
-			if n > 0 {
-				return n, nil
-			}
-			continue
-		}
-		return n, err
+	n, err := c.received.Read(p)
+	if errors.Is(err, io.EOF) && c.receiveErr != nil {
+		err = c.receiveErr
 	}
+	return n, err
 }
 
 func (c *wsNetConn) Write(p []byte) (int, error) {
@@ -290,25 +295,22 @@ func (c *wsNetConn) Write(p []byte) (int, error) {
 }
 
 func (c *wsNetConn) Close() error {
-	c.closeMu.Lock()
-	if c.closed {
-		c.closeMu.Unlock()
-		return nil
-	}
-	c.closed = true
-	c.closeMu.Unlock()
-	c.writeMu.Lock()
-	_ = c.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
-	c.writeMu.Unlock()
-	return c.ws.Close()
+	c.closeOnce.Do(func() {
+		c.writeMu.Lock()
+		_ = c.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		c.writeMu.Unlock()
+		c.closeErr = c.ws.Close()
+		_ = c.received.Close()
+	})
+	return c.closeErr
 }
 
 func (c *wsNetConn) LocalAddr() net.Addr                { return c.ws.LocalAddr() }
 func (c *wsNetConn) RemoteAddr() net.Addr               { return c.ws.RemoteAddr() }
-func (c *wsNetConn) SetReadDeadline(t time.Time) error  { return c.ws.SetReadDeadline(t) }
+func (c *wsNetConn) SetReadDeadline(t time.Time) error  { return c.received.SetReadDeadline(t) }
 func (c *wsNetConn) SetWriteDeadline(t time.Time) error { return c.ws.SetWriteDeadline(t) }
 func (c *wsNetConn) SetDeadline(t time.Time) error {
-	if err := c.ws.SetReadDeadline(t); err != nil {
+	if err := c.SetReadDeadline(t); err != nil {
 		return err
 	}
 	return c.ws.SetWriteDeadline(t)

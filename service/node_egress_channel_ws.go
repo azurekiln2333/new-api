@@ -7,13 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -451,26 +451,27 @@ var nodeEgressUpstreamWSDial = func(dialer websocket.Dialer, targetURL string, h
 	return conn, nil
 }
 
-// nodeEgressUpstreamWSCloseAll lets a test close the bound node's upstream
-// WebSocket without reaching into the receiver handler.
-var nodeEgressUpstreamWSCloseAll = func() {}
-
 // bridgeNodeEgressWebSockets forwards frames in both directions until either
-// side closes. Every goroutine it starts ends when the first close completes,
-// so a dropped node, upstream or client leaves nothing running.
+// side closes. The close frame of the side that ended is passed on, so the
+// other side sees the same close code as on a direct connection. Every
+// goroutine it starts ends when the first close completes, so a dropped node,
+// upstream or client leaves nothing running.
 func bridgeNodeEgressWebSockets(client, upstream *websocket.Conn) {
-	var once sync.Once
-	closeBoth := func() {
-		once.Do(func() {
+	pump := func(source, destination *websocket.Conn) {
+		defer func() {
 			_ = client.Close()
 			_ = upstream.Close()
-		})
-	}
-	pump := func(source, destination *websocket.Conn) {
-		defer closeBoth()
+		}()
 		for {
 			messageType, reader, err := source.NextReader()
 			if err != nil {
+				code, text := websocket.CloseGoingAway, ""
+				var closed *websocket.CloseError
+				// An abnormal closure is a dropped connection and has no frame.
+				if errors.As(err, &closed) && closed.Code != websocket.CloseAbnormalClosure {
+					code, text = closed.Code, closed.Text
+				}
+				_ = destination.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, text), time.Now().Add(time.Second))
 				return
 			}
 			writer, err := destination.NextWriter(messageType)

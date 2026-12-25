@@ -450,9 +450,10 @@ func TestChannelEgressCheckinLeavesFromBoundNode(t *testing.T) {
 	adapter := &channelCheckinSiteAdapter{
 		validateTarget: func(context.Context, ChannelCheckinTarget) error { return nil },
 		validateURL:    func(string) error { return nil },
-		loadCredentials: func(context.Context, ChannelCheckinTarget) (channelCheckinCredentials, error) {
-			return channelCheckinCredentials{AccessToken: "synthetic-checkin-token", UserID: "42"}, nil
+		loadSession: func(context.Context, ChannelCheckinTarget) (channelCheckinSession, error) {
+			return channelCheckinSession{AccessToken: "synthetic-checkin-token", UserID: "42"}, nil
 		},
+		egress: func(context.Context, ChannelCheckinTarget) (*model.Proxy, error) { return nil, nil },
 	}
 	target := ChannelCheckinTarget{ChannelID: fixture.channel.Id, SiteType: "newapi", AccountID: 27, BindingID: "synthetic-binding", SiteURL: "https://api.openai.com"}
 
@@ -742,10 +743,10 @@ func TestChannelEgressRefusesOlderTargetNode(t *testing.T) {
 }
 
 // channelEgressBridgeServer pins the bound node's upstream WebSocket dial to
-// a local echo server and exposes the close hook for upstream-first tests.
+// a local echo server and returns a hook that closes it with one close code.
 // The bridge itself is reached through the real domain tunnel and
 // NodeEgressHTTPHandler, never a substituted dial.
-func channelEgressBridgeServer(t *testing.T, fixture *channelEgressTwoInstances) string {
+func channelEgressBridgeServer(t *testing.T) func(code int) {
 	t.Helper()
 	upstreamConns := sync.Map{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -767,15 +768,6 @@ func channelEgressBridgeServer(t *testing.T, fixture *channelEgressTwoInstances)
 		}
 	}))
 	t.Cleanup(upstream.Close)
-	previousClose := nodeEgressUpstreamWSCloseAll
-	nodeEgressUpstreamWSCloseAll = func() {
-		upstreamConns.Range(func(_, value any) bool {
-			if conn, ok := value.(*websocket.Conn); ok {
-				_ = conn.Close()
-			}
-			return true
-		})
-	}
 	previousUpstream := nodeEgressUpstreamWSDial
 	nodeEgressUpstreamWSDial = func(_ websocket.Dialer, _ string, header http.Header) (*websocket.Conn, error) {
 		dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: nodeEgressWSHandshake}
@@ -786,17 +778,23 @@ func channelEgressBridgeServer(t *testing.T, fixture *channelEgressTwoInstances)
 		return conn, err
 	}
 	t.Cleanup(func() {
-		nodeEgressUpstreamWSCloseAll = previousClose
 		nodeEgressUpstreamWSDial = previousUpstream
 	})
-	return fixture.target.origin
+	return func(code int) {
+		upstreamConns.Range(func(_, value any) bool {
+			if conn, ok := value.(*websocket.Conn); ok {
+				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, "done"), time.Now().Add(time.Second))
+			}
+			return true
+		})
+	}
 }
 
 // TestChannelEgressWebSocketBidirectional proves a channel-bound WebSocket is
 // dialed by the bound node and carries frames in both directions.
 func TestChannelEgressWebSocketBidirectional(t *testing.T) {
 	fixture := setupChannelEgressTwoInstances(t, nil)
-	channelEgressBridgeServer(t, fixture)
+	channelEgressBridgeServer(t)
 
 	conn, err := DialChannelEgressWebSocket(ChannelEgressRequest{
 		ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: ChannelEgressWebSocket,
@@ -823,7 +821,7 @@ func TestChannelEgressWebSocketClosesWithEitherSide(t *testing.T) {
 		{name: "upstream closes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			channelEgressBridgeServer(t, fixture)
+			closeUpstream := channelEgressBridgeServer(t)
 			conn, err := DialChannelEgressWebSocket(ChannelEgressRequest{
 				ChannelID: fixture.channel.Id, Settings: fixture.settings, Purpose: ChannelEgressWebSocket,
 			}, "wss://api.openai.com/v1/realtime", http.Header{})
@@ -837,13 +835,9 @@ func TestChannelEgressWebSocketClosesWithEitherSide(t *testing.T) {
 				require.NoError(t, conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "")))
 				_ = conn.Close()
 			} else {
-				nodeEgressUpstreamWSCloseAll()
-			}
-			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
-			for range 5 {
-				if _, _, err := conn.ReadMessage(); err != nil {
-					break
-				}
+				closeUpstream(4001)
+				_, _, err = conn.ReadMessage()
+				assert.True(t, websocket.IsCloseError(err, 4001), "the upstream close code must reach the caller, got %v", err)
 			}
 			_ = conn.Close()
 		})
@@ -858,7 +852,8 @@ func TestChannelEgressWebSocketClosesWithEitherSide(t *testing.T) {
 // the bridge has no bridge endpoint at all, so there is no older accepted form.
 func TestChannelEgressWebSocketVersionMatrix(t *testing.T) {
 	fixture := setupChannelEgressTwoInstances(t, nil)
-	bridgeWS := "wss://" + strings.TrimPrefix(channelEgressBridgeServer(t, fixture), "https://") + NodeEgressWSInternalPath
+	channelEgressBridgeServer(t)
+	bridgeWS := "wss://" + strings.TrimPrefix(fixture.target.origin, "https://") + NodeEgressWSInternalPath
 
 	buildControl := func(digestVersion int) []byte {
 		now := common.GetTimestamp()
@@ -916,7 +911,8 @@ func TestChannelEgressWebSocketVersionMatrix(t *testing.T) {
 // bridge keeps single-hop, replay and origin protection for WebSockets.
 func TestChannelEgressWebSocketRejectsReplaySecondHopAndUnknownOrigin(t *testing.T) {
 	fixture := setupChannelEgressTwoInstances(t, nil)
-	bridgeWS := "wss://" + strings.TrimPrefix(channelEgressBridgeServer(t, fixture), "https://") + NodeEgressWSInternalPath
+	channelEgressBridgeServer(t)
+	bridgeWS := "wss://" + strings.TrimPrefix(fixture.target.origin, "https://") + NodeEgressWSInternalPath
 
 	buildControl := func(mutate func(*nodeEgressWSRequest)) []byte {
 		now := common.GetTimestamp()
