@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 const (
@@ -29,31 +30,28 @@ type codexClientVersionCache struct {
 
 var latestCodexClientVersion codexClientVersionCache
 
-func lookupCodexModelClientVersion(ctx context.Context, proxy string) (string, error) {
-	client, err := GetHttpClientWithProxy(proxy)
+func lookupCodexModelClientVersion(ctx context.Context, channelID int, settings dto.ChannelSettings) (string, error) {
+	transport, err := ChannelEgressTransport(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressUpdateCheck}, nil)
 	if err != nil {
 		return "", common.NewMessage("Invalid channel proxy")
 	}
 	// Channel TLS/headers never apply to GitHub. Even the deployment-wide
 	// insecure relay setting must not disable verification on the lookup.
-	releaseClient := *client
-	if transport, ok := client.Transport.(*http.Transport); ok && transport.TLSClientConfig != nil && transport.TLSClientConfig.InsecureSkipVerify {
-		verified := transport.Clone()
-		verified.TLSClientConfig.InsecureSkipVerify = false
-		defer verified.CloseIdleConnections()
-		releaseClient.Transport = verified
+	releaseClient := &http.Client{Transport: transport}
+	if verified, ok := transport.(*http.Transport); ok && verified.TLSClientConfig != nil && verified.TLSClientConfig.InsecureSkipVerify {
+		clone := verified.Clone()
+		clone.TLSClientConfig.InsecureSkipVerify = false
+		defer clone.CloseIdleConnections()
+		releaseClient.Transport = clone
 	}
 	releaseClient.Timeout = 0 // the caller's discovery deadline bounds the lookup
 	releaseClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 || req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, via[0].URL.Host) || req.URL.User != nil {
 			return http.ErrUseLastResponse
 		}
-		if client.CheckRedirect != nil {
-			return client.CheckRedirect(req, via)
-		}
 		return nil
 	}
-	return GetLatestCodexClientVersion(ctx, &releaseClient)
+	return GetLatestCodexClientVersion(ctx, releaseClient)
 }
 
 func GetLatestCodexClientVersion(ctx context.Context, client *http.Client) (string, error) {

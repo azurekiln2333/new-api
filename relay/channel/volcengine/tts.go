@@ -13,6 +13,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -209,14 +210,11 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 	header := http.Header{}
 	header.Set("Authorization", fmt.Sprintf("Bearer;%s", token))
 
-	conn, resp, dialErr := websocket.DefaultDialer.DialContext(context.Background(), requestURL, header)
+	conn, dialErr := dialVolcengineTTSWebSocket(c, requestURL, header, info)
 	if dialErr != nil {
-		if resp != nil {
-			return nil, types.NewErrorWithStatusCode(
-				fmt.Errorf("failed to connect to websocket: %w, status: %d", dialErr, resp.StatusCode),
-				types.ErrorCodeBadResponseStatusCode,
-				http.StatusBadGateway,
-			)
+		var apiErr *types.NewAPIError
+		if errors.As(dialErr, &apiErr) {
+			return nil, apiErr
 		}
 		return nil, types.NewErrorWithStatusCode(
 			fmt.Errorf("failed to connect to websocket: %w", dialErr),
@@ -302,4 +300,31 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 		TotalTokens:      info.GetEstimatePromptTokens(),
 	}
 	return usage, nil
+}
+
+// dialVolcengineTTSWebSocket opens the TTS request WebSocket. A channel bound
+// to an egress node is dialed by that node; every other channel keeps its own
+// dial.
+func dialVolcengineTTSWebSocket(_ *gin.Context, requestURL string, header http.Header, info *relaycommon.RelayInfo) (*websocket.Conn, error) {
+	if info != nil && info.ChannelSetting.EgressNodeMode != "" && info.ChannelSetting.EgressNodeMode != dto.EgressNodeModeDirect {
+		conn, err := service.DialChannelEgressWebSocket(service.ChannelEgressRequest{
+			ChannelID: info.ChannelId, Settings: info.ChannelSetting, Purpose: service.ChannelEgressWebSocket,
+		}, requestURL, header)
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
+	}
+	conn, resp, err := websocket.DefaultDialer.DialContext(context.Background(), requestURL, header)
+	if err != nil {
+		if resp != nil {
+			return nil, types.NewErrorWithStatusCode(
+				fmt.Errorf("failed to connect to websocket: %w, status: %d", err, resp.StatusCode),
+				types.ErrorCodeBadResponseStatusCode,
+				http.StatusBadGateway,
+			)
+		}
+		return nil, err
+	}
+	return conn, nil
 }

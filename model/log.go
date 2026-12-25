@@ -1196,6 +1196,10 @@ func CountOldLog(ctx context.Context, targetTimestamp int64) (int64, error) {
 	return total, nil
 }
 
+// DeleteOldLogBatch removes at most limit of the oldest logs before
+// targetTimestamp. Billing rows without exact usage proof stay, and the walk
+// continues to the rows behind them. It returns ErrUsageStatisticsNotReady only
+// when every row it reached is unproven.
 func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
 	if ctx == nil || LOG_DB == nil || targetTimestamp <= 0 {
 		return 0, ErrUsageEventInvalid
@@ -1222,10 +1226,53 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		return 0, ErrUsageStatisticsNotReady
 	}
 
+	var page logDeletionPage
+	for range maxOldLogVerificationPages {
+		page, err = deleteProvenLogPage(ctx, page.last, targetTimestamp, min(limit, 100), installed)
+		if err != nil {
+			return 0, err
+		}
+		if page.deleted > 0 {
+			reclaimRequestContentAfterLogDeletion(ctx, targetTimestamp)
+			return page.deleted, nil
+		}
+		if page.walked < min(limit, 100) {
+			break
+		}
+	}
+	if page.last != (logDeletionCursor{}) {
+		return 0, ErrUsageStatisticsNotReady
+	}
+	return 0, nil
+}
+
+// maxOldLogVerificationPages bounds how far one DeleteOldLogBatch call walks
+// past unproven rows.
+const maxOldLogVerificationPages = 64
+
+// logDeletionCursor is the last (created_at, id) position a deletion walked.
+type logDeletionCursor struct {
+	createdAt int64
+	id        int
+}
+
+type logDeletionPage struct {
+	walked  int
+	deleted int64
+	blocked int64
+	last    logDeletionCursor
+}
+
+// deleteProvenLogPage reads one page of logs after the cursor and before the
+// timestamp, oldest first, and deletes the rows that may go. A consume or
+// refund row needs the installed usage lineage and a matching usage_events row:
+// a log can carry an event key whose detail was never stored, so neither the
+// key nor an archived hour proves it. Every cleanup path uses this function.
+func deleteProvenLogPage(ctx context.Context, after logDeletionCursor, before int64, limit int, installed bool) (logDeletionPage, error) {
+	page := logDeletionPage{last: after}
 	// DELETE LIMIT is ignored by PostgreSQL. Materialize only one bounded page
 	// of IDs first; this also avoids MySQL's LIMIT-in-IN-subquery restriction.
-	var deleted int64
-	err = LOG_DB.WithContext(ctx).Transaction(func(sourceTx *gorm.DB) error {
+	err := LOG_DB.WithContext(ctx).Transaction(func(sourceTx *gorm.DB) error {
 		if sourceTx.Dialector.Name() == "sqlite" {
 			if err := sourceTx.Model(&Log{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
 				return err
@@ -1233,8 +1280,12 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		}
 		var candidates []Log
 		// Read numeric dimensions and transient metadata only; never Content.
-		if err := lockForUpdateLogDB(sourceTx).Select("id", "user_id", "created_at", "type", "username", "token_name", "model_name", "quota", "prompt_tokens", "completion_tokens", "channel_id", "token_id", "group", "request_id", "upstream_request_id", "other").
-			Where("created_at < ?", targetTimestamp).Order("created_at, id").Limit(min(limit, 100)).Find(&candidates).Error; err != nil {
+		query := lockForUpdateLogDB(sourceTx).Select("id", "user_id", "created_at", "type", "username", "token_name", "model_name", "quota", "prompt_tokens", "completion_tokens", "channel_id", "token_id", "group", "request_id", "upstream_request_id", "other").
+			Where("created_at < ?", before)
+		if after != (logDeletionCursor{}) {
+			query = query.Where("created_at >= ? AND (created_at > ? OR id > ?)", after.createdAt, after.createdAt, after.id)
+		}
+		if err := query.Order("created_at, id").Limit(limit).Find(&candidates).Error; err != nil {
 			return err
 		}
 		proofDB := DB.WithContext(ctx)
@@ -1248,7 +1299,7 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 					continue // serving legacy readers still require this numeric row
 				}
 				if err := verifyUsageLogDeletion(proofDB, candidate); err != nil {
-					if errors.Is(err, ErrUsageStatisticsNotReady) {
+					if errors.Is(err, ErrUsageStatisticsNotReady) || errors.Is(err, ErrUsageBackfillManifestConflict) {
 						continue // leave this unproven row intact
 					}
 					return err
@@ -1256,23 +1307,23 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 			}
 			verifiedIDs = append(verifiedIDs, candidate.Id)
 		}
+		page.walked = len(candidates)
+		page.blocked = int64(len(candidates) - len(verifiedIDs))
+		if len(candidates) > 0 {
+			last := candidates[len(candidates)-1]
+			page.last = logDeletionCursor{createdAt: last.CreatedAt, id: last.Id}
+		}
 		if len(verifiedIDs) == 0 {
-			if len(candidates) > 0 {
-				return ErrUsageStatisticsNotReady
-			}
 			return nil
 		}
-		result := sourceTx.Where("id IN ? AND created_at < ?", verifiedIDs, targetTimestamp).Delete(&Log{})
-		deleted = result.RowsAffected
+		result := sourceTx.Where("id IN ? AND created_at < ?", verifiedIDs, before).Delete(&Log{})
+		page.deleted = result.RowsAffected
 		return result.Error
 	})
 	if err != nil {
-		return 0, err
+		return logDeletionPage{last: after}, err
 	}
-	if deleted > 0 {
-		reclaimRequestContentAfterLogDeletion(ctx, targetTimestamp)
-	}
-	return deleted, nil
+	return page, nil
 }
 
 func reclaimRequestContentAfterLogDeletion(ctx context.Context, cutoff int64) {

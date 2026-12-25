@@ -16,6 +16,7 @@ const TABS = [
   'Anomalies',
   'Interception log',
   'Risk control',
+  'Flagged messages',
   'Settings',
 ] as const
 const savedThemes = new WeakMap<Page, string>()
@@ -1280,6 +1281,90 @@ test.describe('security audit console', () => {
     await expect(panel.getByText('Only the current segment is verified. 12 earlier rows remain stored but cannot be verified without the previous key.')).toBeVisible()
     await expect(panel.getByText('1 / 13', { exact: true })).toBeVisible()
     await expect(start).toHaveCount(0)
+  })
+
+  test('lets a root operator clear the flagged prehash list only after step-up verification', async ({ page }) => {
+    await loginAsRoot(page)
+    const state = {
+      items: [
+        {
+          hash: 'a'.repeat(64),
+          user_id: 7,
+          category: 'malware',
+          source: 'auto',
+          rune_len: 30,
+          preview: 'first flagged message',
+          created_at: 1788600000,
+        },
+      ],
+    }
+    await page.route((url) => url.pathname === `${BASE}/prehash`, async (route) => {
+      if (route.request().method() !== 'GET') return route.continue()
+      await route.fulfill({
+        json: {
+          success: true,
+          data: {
+            items: state.items,
+            total: state.items.length,
+            page: 1,
+            page_size: 20,
+          },
+        },
+      })
+    })
+    let clearRequests = 0
+    await page.route(`**${BASE}/prehash/clear`, async (route) => {
+      clearRequests += 1
+      expect(route.request().method()).toBe('POST')
+      expect(Boolean(await route.request().headerValue('x-security-proof'))).toBe(true)
+      state.items = []
+      await route.fulfill({ json: { success: true, data: { removed: 1 } } })
+    })
+    await openAuditPage(page)
+    await page.getByRole('tab', { name: 'Flagged messages', exact: true }).click()
+    const panel = page.getByRole('tabpanel')
+    await expect(panel.getByText('first flagged message', { exact: true })).toBeVisible()
+    await panel.getByRole('button', { name: 'Clear flagged messages', exact: true }).click()
+    const confirm = page.getByRole('alertdialog')
+    await expect(confirm).toBeVisible()
+    await confirm.getByRole('button', { name: 'Clear flagged messages', exact: true }).click()
+    await expect(
+      page.getByRole('dialog', { name: 'Clear flagged messages', exact: true })
+    ).toBeVisible()
+    expect(clearRequests).toBe(0)
+    await submitRootVerification(page, 'Clear flagged messages')
+    await expect.poll(() => clearRequests).toBe(1)
+    await expect(panel.getByText('first flagged message', { exact: true })).toHaveCount(0)
+    await expect(
+      panel.getByText('No flagged message has been added to the global list yet.', { exact: true })
+    ).toBeVisible()
+  })
+
+  test('shows the flagged prehash list and the root-only admit and clear actions', async ({ page }) => {
+    await loginAsRoot(page)
+    await page.route((url) => url.pathname === `${BASE}/prehash`, async (route) => {
+      if (route.request().method() !== 'GET') return route.continue()
+      await route.fulfill({
+        json: {
+          success: true,
+          data: { items: [], total: 0, page: 1, page_size: 20 },
+        },
+      })
+    })
+    await openAuditPage(page)
+    await page.getByRole('tab', { name: 'Flagged messages', exact: true }).click()
+    const panel = page.getByRole('tabpanel')
+    await expect(panel.getByText('Flagged messages', { exact: true })).toBeVisible()
+    await expect(
+      panel.getByText('No flagged message has been added to the global list yet.', { exact: true })
+    ).toBeVisible()
+    await expect(
+      panel.getByRole('button', { name: 'Add to flagged list', exact: true })
+    ).toBeVisible()
+    await expect(
+      panel.getByRole('button', { name: 'Clear flagged messages', exact: true })
+    ).toBeVisible()
+    await expect(panel.getByLabel('Message text', { exact: true })).toBeVisible()
   })
 
   // Workers=1 and serial mode exclude concurrent suite mutations. Keep the

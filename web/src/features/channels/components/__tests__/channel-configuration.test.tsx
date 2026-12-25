@@ -6823,3 +6823,104 @@ test('places the egress node policy above the proxy address field', async () => 
     egress.compareDocumentPosition(proxy) & Node.DOCUMENT_POSITION_FOLLOWING
   ).toBeTruthy()
 })
+
+test('fetch models sends the unsaved egress node policy from the channel form', async () => {
+  useAuthStore.getState().auth.setBundle({
+    access_token: 'synthetic-browser-access',
+    token_type: 'Bearer',
+    access_expires_at: 2100000000,
+    user: { id: 1, username: 'root', role: ROLE.SUPER_ADMIN },
+    session: {
+      sid: 'sid-egress-draft',
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: 1,
+      last_active_at: 1,
+      expires_at: 2100000000,
+    },
+  } as never)
+  const originalGet = vi.mocked(api.get).getMockImplementation()
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/proxy/egress/endpoints') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: '12',
+                kind: 'cluster_node',
+                source_key: 'hk-1',
+                name: 'hk-1',
+                group_ids: [],
+                enabled: true,
+                online: true,
+                eligible: true,
+                unavailable_reason: '',
+                relay_url: 'https://hk-1.example.invalid',
+                exit_ip: null,
+                region: 'HK',
+                latency_ms: null,
+                checked_at: null,
+                bound_channel_count: 0,
+              },
+            ],
+            total: 1,
+            page: 1,
+            page_size: 100,
+          },
+        },
+      }
+    }
+    if (url === '/api/proxy/egress/groups') {
+      return {
+        data: {
+          success: true,
+          data: { items: [], total: 0, page: 1, page_size: 100 },
+        },
+      }
+    }
+    return originalGet
+      ? originalGet(url, config)
+      : Promise.reject(new Error(`Unexpected GET ${url}`))
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: ['gpt-4.1'] },
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: 'OpenAI Built-in #1' }))
+  fireEvent.change(screen.getByLabelText('API Key *'), {
+    target: { value: 'draft-key' },
+  })
+  await user.click(screen.getByRole('tab', { name: /Other Settings/ }))
+  await user.click(screen.getByRole('combobox', { name: 'Egress node policy' }))
+  await user.click(
+    screen.getByRole('option', {
+      name: 'Only through selected nodes or groups',
+    })
+  )
+  await user.click(
+    screen.getByRole('combobox', { name: 'Egress nodes or region groups' })
+  )
+  const hk = [...document.querySelectorAll('[role="option"]')].find((item) =>
+    item.textContent?.includes('hk-1')
+  )
+  expect(hk).toBeTruthy()
+  await user.click(hk as HTMLElement)
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('tab', { name: /Connection & Models/ }))
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/fetch_models',
+      expect.objectContaining({
+        egress_node_mode: 'include',
+        egress_node_refs: ['member:12'],
+      }),
+      expect.anything()
+    )
+  )
+})

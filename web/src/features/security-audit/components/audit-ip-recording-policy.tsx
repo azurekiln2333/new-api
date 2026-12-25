@@ -87,6 +87,7 @@ export function AuditIpRecordingPolicy(props: { recordIpEnabled: boolean }) {
               'log_setting.request_content_retention_days': 0,
               'log_setting.request_content_enabled': true,
               'log_setting.request_content_capacity_bytes': 0,
+              'log_setting.total_capacity_bytes': 0,
               'log_setting.request_content_max_bytes': 262144,
               'log_setting.record_ip_enabled': props.recordIpEnabled,
               'system_task_setting.retention_days': 30,

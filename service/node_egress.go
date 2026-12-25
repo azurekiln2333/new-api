@@ -94,6 +94,12 @@ const (
 var (
 	nodeEgressSnapshotWaitWindow   = 2 * time.Second
 	nodeEgressSnapshotPollInterval = 50 * time.Millisecond
+	// nodeEgressWSReadLimit bounds the pre-upgrade HTTP handshake, never an
+	// established WebSocket bridge, which can stay idle far longer.
+	nodeEgressWSReadLimit atomic.Int64
+	// nodeEgressWSTunnelHandshake bounds the tunnel dial used to open a
+	// WebSocket bridge.
+	nodeEgressWSTunnelHandshake atomic.Int64
 )
 
 // Forwarding failure reasons. They name the concrete cause in the relay error
@@ -201,7 +207,18 @@ func configuredNodeEgress() *SystemInstanceEgressInfo {
 		return nil
 	}
 	return &SystemInstanceEgressInfo{RelayURL: origin, Ready: nodeEgressReceiverReady.Load() && len(nodeEgressSigningKey()) != 0 && common.RedisEnabled && common.RDB != nil,
-		ProtocolVersion: NodeEgressProtocolVersion}
+		ProtocolVersion: NodeEgressProtocolVersion, Purposes: nodeEgressAdvertisedPurposes()}
+}
+
+// nodeEgressAdvertisedPurposes lists the channel purposes this build can serve
+// as a bound egress node. A sender refuses a purpose a target does not list, so
+// a node running an older protocol is never sent a control with a new field.
+func nodeEgressAdvertisedPurposes() []string {
+	purposes := make([]string, 0, len(channelEgressPurposes))
+	for _, purpose := range channelEgressPurposes {
+		purposes = append(purposes, string(purpose))
+	}
+	return purposes
 }
 
 type nodeEgressReadyListener struct {
@@ -614,6 +631,9 @@ func nodeEgressLiveInstance(nodeName string, now int64) *model.SystemInstance {
 type nodeEgressPublication struct {
 	runtime         *model.EgressRuntimeSnapshot
 	channelRevision int64
+	// awsRegions holds only the parsed region names of AWS channels. The
+	// channel keys themselves never enter the snapshot, digest or logs.
+	awsRegions map[int]map[string]bool
 }
 
 func currentNodeEgressRuntimeSnapshot() *model.EgressRuntimeSnapshot {
@@ -662,13 +682,17 @@ func PublishNodeEgressRuntimeSnapshot(ctx context.Context) error {
 		if err := model.DB.WithContext(ctx).Select("id", "type", "base_url", "setting", "status", "settings", "header_override").Order("id").Find(&runtime.Channels).Error; err != nil {
 			return ErrNodeEgressUnavailable
 		}
+		awsRegions, err := loadNodeEgressAWSRegions(ctx)
+		if err != nil {
+			return ErrNodeEgressUnavailable
+		}
 		after, err := model.GetLatestSyncRevisions()
 		if err != nil {
 			return ErrNodeEgressUnavailable
 		}
 		if runtime.Revision == after[model.SyncTopicEgress] && before[model.SyncTopicEgress] == after[model.SyncTopicEgress] && before[model.SyncTopicChannels] == after[model.SyncTopicChannels] {
 			runtime.LoadedAt = time.Now().Unix()
-			nodeEgressSnapshotPublication.Store(&nodeEgressPublication{runtime: &runtime, channelRevision: after[model.SyncTopicChannels]})
+			nodeEgressSnapshotPublication.Store(&nodeEgressPublication{runtime: &runtime, channelRevision: after[model.SyncTopicChannels], awsRegions: awsRegions})
 			return nil
 		}
 	}
@@ -848,10 +872,15 @@ func refreshNodeEgressProbeTargetsWithLimits(ctx context.Context, targets []node
 	return started
 }
 
+func init() {
+	nodeEgressWSReadLimit.Store(int64(30 * time.Second))
+	nodeEgressWSTunnelHandshake.Store(int64(nodeEgressWSHandshake))
+}
+
 func NodeEgressHTTPHandler(next http.Handler) http.Handler {
 	domainHandler := NodeDomainRelayHandler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == NodeEgressInternalPath {
+		if r.URL.Path == NodeEgressInternalPath || r.URL.Path == NodeEgressArtifactInternalPath || r.URL.Path == NodeEgressWSInternalPath {
 			domainHandler.ServeHTTP(w, r)
 			return
 		}
@@ -859,20 +888,37 @@ func NodeEgressHTTPHandler(next http.Handler) http.Handler {
 	})
 }
 
+// NodeEgressRelayHandler serves the internal mTLS listener for HTTP, artifact
+// and WebSocket forwarding.
 func NodeEgressRelayHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != NodeEgressInternalPath {
+		if !nodeEgressInternalRoute(w, r, "", false, common.GetNodeIdentity().Name, common.StartTime) {
 			http.NotFound(w, r)
-			return
 		}
-		if r.URL.RawPath != "" && r.URL.RawPath != NodeEgressInternalPath {
-			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
-		defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-		HandleNodeEgressRelay(w, r)
 	})
+}
+
+// nodeEgressInternalRoute serves one internal forwarding path. It returns false
+// when the request is not an internal forwarding request at all.
+func nodeEgressInternalRoute(w http.ResponseWriter, r *http.Request, expectedOrigin string, domainMode bool, localNodeName string, localStartTime int64) bool {
+	switch r.URL.Path {
+	case NodeEgressInternalPath, NodeEgressArtifactInternalPath, NodeEgressWSInternalPath:
+		if r.URL.RawPath != "" && r.URL.RawPath != r.URL.Path {
+			http.Error(w, "node egress unavailable", http.StatusServiceUnavailable)
+			return true
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(time.Duration(nodeEgressWSReadLimit.Load())))
+		switch r.URL.Path {
+		case NodeEgressInternalPath:
+			handleNodeEgressRelayWithIdentity(w, r, expectedOrigin, domainMode, localNodeName, localStartTime)
+		case NodeEgressArtifactInternalPath:
+			HandleNodeEgressArtifactRelay(w, r, expectedOrigin, domainMode, localNodeName, localStartTime)
+		case NodeEgressWSInternalPath:
+			nodeEgressWSHandlerForIdentity(expectedOrigin, localNodeName, localStartTime, domainMode).ServeHTTP(w, r)
+		}
+		return true
+	}
+	return false
 }
 
 type nodeEgressProbeKey struct {
@@ -1677,6 +1723,7 @@ type nodeEgressDecision struct {
 	digest          string
 	legacyDigest    string
 	allowed         map[string]*model.SystemInstance
+	awsRegions      map[string]bool
 }
 
 // nodeEgressLegacyDecisionDigest is the pre-version digest: every endpoint,
@@ -1986,10 +2033,12 @@ func resolveNodeEgressPolicyFor(snapshot *model.EgressRuntimeSnapshot, channel *
 	// rows never change the digest.
 	publication := nodeEgressSnapshotPublication.Load()
 	channelRevision := int64(0)
+	var awsRegions map[string]bool
 	if publication != nil && publication.runtime == snapshot {
 		channelRevision = publication.channelRevision
+		awsRegions = publication.awsRegions[channel.Id]
 	}
-	decision := &nodeEgressDecision{channel: channel, settings: current, revision: snapshot.Revision, channelRevision: channelRevision, allowed: allowed}
+	decision := &nodeEgressDecision{channel: channel, settings: current, revision: snapshot.Revision, channelRevision: channelRevision, allowed: allowed, awsRegions: awsRegions}
 	digest, err := nodeEgressDecisionDigest(snapshot, decision)
 	if err != nil {
 		return nil, ErrNodeEgressUnavailable
@@ -2053,18 +2102,31 @@ func nodeEgressInstanceApplied(instance *model.SystemInstance, egressRevision, c
 // WithNodeEgressTransport composes only the attempt's shallow client copy.
 // Legacy/direct requests return the original transport with zero extra I/O.
 func WithNodeEgressTransport(ctx context.Context, channelID int, settings dto.ChannelSettings, next http.RoundTripper) (http.RoundTripper, error) {
+	return withNodeEgressRequestTransport(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressRelayRequest}, next)
+}
+
+func withNodeEgressRequestTransport(ctx context.Context, request ChannelEgressRequest, next http.RoundTripper) (http.RoundTripper, error) {
+	channelID, settings, purpose := request.ChannelID, request.Settings, request.Purpose
+	allowDisabled := request.AllowDisabled && purpose == ChannelEgressRelayRequest
 	if err := settings.NormalizeEgressNodePolicy(); err != nil {
 		return nil, nodeEgressErrorf(nodeEgressReasonRejected, channelID, "")
 	}
 	if settings.EgressNodeMode == "" || settings.EgressNodeMode == dto.EgressNodeModeDirect {
-		return next, nil
+		if next != nil {
+			return next, nil
+		}
+		client, err := GetHttpClientWithProxySettings(settings.Proxy, settings)
+		if err != nil {
+			return nil, channelEgressReasonError(channelEgressReasonInvalidPolicy)
+		}
+		return client.Transport, nil
 	}
-	if ctx.Value(nodeEgressHopKey{}) != nil || common.IsSiteReview(ctx) {
+	if ctx != nil && (ctx.Value(nodeEgressHopKey{}) != nil || common.IsSiteReview(ctx)) {
 		return nil, nodeEgressErrorf(nodeEgressReasonRejected, channelID, "")
 	}
 	// The administrator test mark travels on the attempt context, so a channel
 	// test of a disabled channel resolves here exactly as it does downstream.
-	channelTest := nodeEgressIsChannelTest(ctx)
+	channelTest := nodeEgressIsChannelTest(ctx) || allowDisabled
 	snapshot := nodeEgressSnapshotWait(ctx)
 	if !nodeEgressSnapshotIsCurrent(snapshot) {
 		return nil, nodeEgressErrorf(nodeEgressReasonSyncing, channelID, "")
@@ -2073,7 +2135,7 @@ func WithNodeEgressTransport(ctx context.Context, channelID int, settings dto.Ch
 	if _, err := resolveNodeEgressPolicyForSnapshot(snapshot, channelID, settings, now, channelTest); err != nil {
 		return nil, nodeEgressErrorf(nodeEgressPolicyFailureReason(snapshot, channelID, settings, now, channelTest), channelID, "")
 	}
-	return &nodeEgressTransport{next: next, channelID: channelID, settings: settings}, nil
+	return &nodeEgressTransport{next: next, channelID: channelID, settings: settings, purpose: purpose, channelTest: channelTest}, nil
 }
 
 // nodeEgressPolicyFailureReason names why a policy could not be resolved for one
@@ -2111,9 +2173,11 @@ func nodeEgressPolicyFailureReason(snapshot *model.EgressRuntimeSnapshot, channe
 }
 
 type nodeEgressTransport struct {
-	next      http.RoundTripper
-	channelID int
-	settings  dto.ChannelSettings
+	next        http.RoundTripper
+	channelID   int
+	settings    dto.ChannelSettings
+	purpose     ChannelEgressPurpose
+	channelTest bool
 }
 
 func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -2131,7 +2195,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		return nil, nodeEgressErrorf(nodeEgressReasonSyncing, transport.channelID, "")
 	}
 	now := common.GetTimestamp()
-	channelTest := nodeEgressIsChannelTest(req.Context())
+	channelTest := nodeEgressIsChannelTest(req.Context()) || transport.channelTest
 	decision, err := resolveNodeEgressPolicyForSnapshot(snapshot, transport.channelID, transport.settings, now, channelTest)
 	if err != nil {
 		// A channel this node has not applied yet reports syncing so the caller
@@ -2158,7 +2222,11 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	if decision.allowed[sourceName] != nil {
 		next := transport.next
 		if next == nil {
-			next = http.DefaultTransport
+			client, clientErr := GetHttpClientWithProxySettings(transport.settings.Proxy, transport.settings)
+			if clientErr != nil {
+				return nil, channelEgressReasonError(channelEgressReasonInvalidPolicy)
+			}
+			next = client.Transport
 		}
 		closeBody = false // The original transport owns an asynchronously written body.
 		return next.RoundTrip(req)
@@ -2169,7 +2237,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	if (len(nodeEgressSigningKey()) == 0 && !domainSecretReady) || !common.RedisEnabled || common.RDB == nil {
 		return nil, nodeEgressErrorf(nodeEgressReasonNotConfigured, transport.channelID, "")
 	}
-	if _, err = nodeEgressUpstreamURL(decision, req.Method, req.URL.String(), req.Host); err != nil {
+	if _, err = nodeEgressSenderDestination(decision, transport.purpose, req.Method, req.URL.String(), req.Host); err != nil {
 		return nil, nodeEgressErrorf(nodeEgressReasonRejected, transport.channelID, "")
 	}
 	type egressCandidate struct {
@@ -2179,6 +2247,7 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		digestVersion int
 	}
 	var candidates []egressCandidate
+	purposeUnsupported := false
 	for name, instance := range decision.allowed {
 		if name == sourceName {
 			continue
@@ -2189,7 +2258,19 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		if live == nil || live.StartedAt != instance.StartedAt {
 			continue
 		}
+		// A purpose the target does not advertise is never put on the wire: an
+		// older receiver re-encodes the control and rejects the extra field.
+		if !channelEgressTargetSupports(live, transport.purpose) {
+			purposeUnsupported = true
+			continue
+		}
 		digestVersion := nodeEgressPeerDigestVersion(live)
+		// A receiver that cannot read the scoped digest has no bridge endpoint at
+		// all, so a non-relay purpose needs a target that advertises it.
+		if transport.purpose != "" && channelEgressPurposeNeedsWire(transport.purpose, decision.channel.Type) && digestVersion != NodeEgressDigestVersion {
+			purposeUnsupported = true
+			continue
+		}
 		// A receiver that cannot read the scoped digest still needs both applied
 		// revisions; requiring that here keeps a new sender from sending a
 		// format the old receiver would reject.
@@ -2216,6 +2297,11 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		}
 	}
 	if len(candidates) == 0 {
+		// A live target that cannot carry this purpose is a version gap, not an
+		// outage, and it is reported as such instead of falling back locally.
+		if transport.purpose != "" && channelEgressPurposeNeedsWire(transport.purpose, decision.channel.Type) && purposeUnsupported {
+			return nil, channelEgressTooOldError()
+		}
 		return nil, nodeEgressErrorf(nodeEgressReasonOffline, transport.channelID, "")
 	}
 	headers, err := nodeEgressBusinessHeaders(req.Header)
@@ -2225,8 +2311,21 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 	bodyHash := sha256.New()
 	var size int64
 	if req.Body != nil && req.Body != http.NoBody {
+		var reader io.ReadCloser
 		if req.GetBody == nil {
-			return nil, nodeEgressErrorf(nodeEgressReasonRejected, transport.channelID, "")
+			// SDK-built requests attach a body without GetBody; copy it once so the
+			// sender can hash it and still forward the exact bytes downstream.
+			payload, readErr := io.ReadAll(io.LimitReader(req.Body, nodeEgressRequestLimit()+1))
+			_ = req.Body.Close()
+			if readErr != nil || int64(len(payload)) > nodeEgressRequestLimit() {
+				return nil, nodeEgressErrorf(nodeEgressReasonRejected, transport.channelID, "")
+			}
+			// http.RoundTripper must not mutate the caller's request; SDK retries
+			// reuse it. Work on a shallow copy and leave req.GetBody untouched.
+			req = req.Clone(req.Context())
+			req.Body = io.NopCloser(bytes.NewReader(payload))
+			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(payload)), nil }
+			req.ContentLength = int64(len(payload))
 		}
 		reader, err := req.GetBody()
 		if err != nil {
@@ -2238,9 +2337,19 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 			return nil, nodeEgressErrorf(nodeEgressReasonRejected, transport.channelID, "")
 		}
 	}
+	// Plain relay of a channel whose paths are reviewed keeps the old wire
+	// format so an older target can still serve it. Every other request names its
+	// purpose and is only sent after candidate filtering confirmed the target
+	// advertises it.
+	purposeOnWire := transport.purpose
+	if purposeOnWire == ChannelEgressRelayRequest && channelEgressRelayKeepsPathRules(decision.channel.Type) {
+		purposeOnWire = ""
+	}
 	control := nodeEgressRelayRequest{Version: NodeEgressProtocolVersion, Action: "relay", Source: sourceName, SourceStartedAt: source.StartedAt,
 		Hop: 1, ChannelID: transport.channelID, Revision: decision.revision, ChannelRevision: decision.channelRevision,
-		Method: req.Method, URL: req.URL.String(), Host: req.Host, Headers: headers, BodySize: size, BodyHash: hex.EncodeToString(bodyHash.Sum(nil))}
+		PolicyDigest: decision.digest, PolicyDigestVersion: NodeEgressDigestVersion,
+		ChannelTest: channelTest, Purpose: string(purposeOnWire), Method: req.Method, URL: req.URL.String(), Host: req.Host,
+		Headers: headers, BodySize: size, BodyHash: hex.EncodeToString(bodyHash.Sum(nil))}
 	var lastErr error
 	for attempt := range min(2, len(candidates)) {
 		index, err := rand.Int(rand.Reader, big.NewInt(int64(len(candidates))))
@@ -2256,10 +2365,10 @@ func (transport *nodeEgressTransport) RoundTrip(req *http.Request) (*http.Respon
 		} else {
 			// An old receiver re-encodes the control and compares the digest it
 			// recomputes itself, so the legacy shape needs the legacy digest, not
-			// an empty field that can never match. It also predates channel_test,
-			// so that field must stay absent for this candidate.
+			// an empty field that can never match. Channel testing and purposes are
+			// newer than that shape, so a relay request keeps them absent.
 			control.PolicyDigestVersion, control.PolicyDigest = 0, decision.legacyDigest
-			control.ChannelTest = false
+			control.ChannelTest, control.Purpose = false, ""
 		}
 		control.Timestamp, control.Nonce = common.GetTimestamp(), rand.Text()
 		control.MAC = control.signatureWithMode(target.domainMode)
@@ -2329,14 +2438,17 @@ type nodeEgressRelayRequest struct {
 	// ChannelTest marks an administrator channel test, which may run against a
 	// disabled channel. It is inside the MAC-covered control; ordinary traffic
 	// never sets it and a user request cannot inject it.
-	ChannelTest bool               `json:"channel_test,omitempty"`
-	Method      string             `json:"method"`
-	URL         string             `json:"url"`
-	Host        string             `json:"host"`
-	Headers     []nodeEgressHeader `json:"headers"`
-	BodySize    int64              `json:"body_size"`
-	BodyHash    string             `json:"body_hash"`
-	MAC         string             `json:"mac"`
+	ChannelTest bool `json:"channel_test,omitempty"`
+	// Purpose names the channel's outbound operation so the receiver applies
+	// the matching destination allowlist. It is omitted for legacy traffic.
+	Purpose  string             `json:"purpose,omitempty"`
+	Method   string             `json:"method"`
+	URL      string             `json:"url"`
+	Host     string             `json:"host"`
+	Headers  []nodeEgressHeader `json:"headers"`
+	BodySize int64              `json:"body_size"`
+	BodyHash string             `json:"body_hash"`
+	MAC      string             `json:"mac"`
 }
 
 func (request nodeEgressRelayRequest) signature() string {
@@ -2725,10 +2837,16 @@ func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, e
 		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
 		return
 	}
-	upstreamURL, err := nodeEgressUpstreamURL(decision, control.Method, control.URL, control.Host)
+	upstreamURL, err := nodeEgressReceiverURL(decision, control.Purpose, control.Method, control.URL, control.Host)
 	if err != nil {
 		writeNodeEgressRelayStatus(w, nodeEgressStatusRejected)
 		return
+	}
+	if decision.awsRegions == nil {
+		publication := nodeEgressSnapshotPublication.Load()
+		if publication != nil && publication.runtime == snapshot {
+			decision.awsRegions = publication.awsRegions[channel.Id]
+		}
 	}
 	headers, err := nodeEgressRestoreHeaders(control.Headers)
 	if err != nil || headers.Get("Content-Encoding") != "" {
@@ -2836,11 +2954,56 @@ func handleNodeEgressRelayWithIdentity(w http.ResponseWriter, r *http.Request, e
 	}
 }
 
+// nodeEgressSenderDestination validates the destination of a channel request
+// before it is sent to a bound node. A blank purpose keeps the original relay
+// path check, so an unupgraded sender is handled exactly as before.
+func nodeEgressSenderDestination(decision *nodeEgressDecision, purpose ChannelEgressPurpose, method, raw, host string) (*url.URL, error) {
+	if purpose == "" {
+		return nodeEgressUpstreamURL(decision, method, raw, host)
+	}
+	if !ChannelEgressAllowedDestination(decision, purpose, method, raw, host) {
+		return nil, ErrNodeEgressUnavailable
+	}
+	return url.Parse(raw)
+}
+
+// nodeEgressReceiverURL validates the destination a bound node received. The
+// purpose is authenticated because it is part of the signed control; an unknown
+// purpose is refused instead of guessed, so the new entry points cannot widen
+// the relay path rules of an older node.
+func nodeEgressReceiverURL(decision *nodeEgressDecision, purpose, method, raw, host string) (*url.URL, error) {
+	if purpose == "" {
+		return nodeEgressUpstreamURL(decision, method, raw, host)
+	}
+	if !ChannelEgressAllowedDestination(decision, ChannelEgressPurpose(purpose), method, raw, host) {
+		return nil, ErrNodeEgressUnavailable
+	}
+	return url.Parse(raw)
+}
+
+// channelEgressRelayKeepsPathRules reports whether a relay request of this
+// channel type is restricted to the reviewed provider path list. The list only
+// covers the OpenAI and Anthropic shapes, so every other channel type relays
+// under the same channel-host and safe-path check as a named purpose; otherwise
+// a bound channel of any other provider could never be relayed at all.
+func channelEgressRelayKeepsPathRules(channelType int) bool {
+	return channelType == constant.ChannelTypeOpenAI || channelType == constant.ChannelTypeAnthropic
+}
+
+// channelEgressPurposeNeedsWire reports whether a purpose has to travel in the
+// signed control. A relay request of a reviewed channel shape is the only case
+// that still fits the older wire format, so an unchanged target keeps serving
+// it; every other request names its purpose and therefore needs a target that
+// can read it back.
+func channelEgressPurposeNeedsWire(purpose ChannelEgressPurpose, channelType int) bool {
+	return purpose != ChannelEgressRelayRequest || !channelEgressRelayKeepsPathRules(channelType)
+}
+
 // P1 verifies only provider paths whose URL rules have been reviewed here.
 // SDKs, absolute-path overrides, proxy-side DNS and internal upstreams are not
 // inferred from the signed URL; unsupported paths fail before either dial.
 func nodeEgressUpstreamURL(decision *nodeEgressDecision, method, raw, host string) (*url.URL, error) {
-	if decision == nil || !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions}, method) || decision.settings.Proxy != "" || len(raw) > 8192 || strings.ContainsAny(raw, "\\#") || strings.ContainsFunc(raw, unicode.IsControl) ||
+	if decision == nil || !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions}, method) || len(raw) > 8192 || strings.ContainsAny(raw, "\\#") || strings.ContainsFunc(raw, unicode.IsControl) ||
 		(decision.channel.Type != constant.ChannelTypeOpenAI && decision.channel.Type != constant.ChannelTypeAnthropic) {
 		return nil, ErrNodeEgressUnavailable
 	}
@@ -2909,9 +3072,46 @@ func nodeEgressUpstreamURL(decision *nodeEgressDecision, method, raw, host strin
 	return nil, ErrNodeEgressUnavailable
 }
 
+// nodeEgressFailingClient is the client a bound channel gets when its own
+// snapshot cannot build a usable upstream client. It fails instead of dialing.
+func nodeEgressFailingClient() *http.Client {
+	return &http.Client{Transport: failingRoundTripper{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+type failingRoundTripper struct{}
+
+func (failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, ErrNodeEgressUnavailable
+}
+
 func newNodeEgressUpstreamClient(settings dto.ChannelSettings, target *url.URL) *http.Client {
+	// The channel proxy is part of the receiver's own channel snapshot, so using
+	// it here cannot widen what the sender chose. It is the same proxy client the
+	// channel would use without a bound node; the direct case keeps the dial-time
+	// address pin below.
+	if strings.TrimSpace(settings.Proxy) != "" {
+		proxyURL, _, proxyErr := common.ParseProxyURLRuntime(strings.TrimSpace(settings.Proxy))
+		if proxyErr != nil || proxyURL == nil {
+			return nodeEgressFailingClient()
+		}
+		policy := NormalizeHTTPTransportPolicy(settings)
+		policy.UpstreamFirstByteTimeoutSeconds = EffectiveUpstreamFirstByteTimeoutSeconds(settings)
+		client, err := newHTTPClientFromPolicy(policy, proxyURL, nodeEgressUpstreamTLSConfig(target))
+		if err != nil {
+			return nodeEgressFailingClient()
+		}
+		// Refuse only local destinations the proxy must not reach; a domain is
+		// resolved by the proxy itself, never by this node's DNS (which may be
+		// unavailable or return fake-ip addresses). Relay redirects stay
+		// unfollowed exactly as on the direct branch.
+		if !nodeEgressProxyDestinationAllowed(target) {
+			return nodeEgressFailingClient()
+		}
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return client
+	}
 	transport := &http.Transport{Proxy: nil, DisableCompression: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: time.Duration(max(0, min(common.RelayResponseHeaderTimeout, maxTimeoutSeconds))) * time.Second,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: target.Hostname()},
+		TLSClientConfig: nodeEgressUpstreamTLSConfig(target),
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil || !strings.EqualFold(host, target.Hostname()) {
@@ -2936,4 +3136,32 @@ func newNodeEgressUpstreamClient(settings dto.ChannelSettings, target *url.URL) 
 	client := newRelayHTTPClient(withUpstreamFirstByteTimeout(transport, EffectiveUpstreamFirstByteTimeoutSeconds(settings)))
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return client
+}
+
+// nodeEgressUpstreamTLSConfig pins the TLS server name to the destination host,
+// so a proxy or a redirect cannot silently serve another host's certificate.
+func nodeEgressUpstreamTLSConfig(target *url.URL) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: target.Hostname()}
+}
+
+// nodeEgressProxyDestinationAllowed rejects a local target on a proxy branch
+// without doing local DNS: an administrator's channel proxy may be the only
+// working resolver, and fake-ip ranges like 198.18.0.0/15 must still reach it.
+func nodeEgressProxyDestinationAllowed(target *url.URL) bool {
+	host := strings.ToLower(strings.TrimSuffix(target.Hostname(), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil && v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+		// Benchmark/fake-ip range used by local proxy resolvers.
+		return true
+	}
+	protection := common.SSRFProtection{}
+	return protection.IsIPAccessAllowed(ip) && !ip.IsLoopback() && !ip.IsUnspecified() &&
+		!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsMulticast() &&
+		!(ip.To4() == nil && strings.HasPrefix(ip.String(), "64:ff9b:"))
 }

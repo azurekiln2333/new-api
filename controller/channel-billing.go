@@ -174,6 +174,7 @@ func sendBalanceRequest(ctx context.Context, method, requestURL string, channel 
 		Request:   req,
 		Settings:  channel.GetSetting(),
 		ChannelID: channel.Id,
+		Purpose:   service.ChannelEgressBalance,
 		Timeout:   balanceQueryTimeout,
 	})
 }

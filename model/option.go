@@ -71,6 +71,10 @@ var announcementPublicationMutex sync.Mutex
 // Lock order: request-policy, passkey-domain, announcement, capacity, OptionMap.
 var requestContentCapacityPublicationMutex sync.Mutex
 
+// Total log capacity is destructive too, so it shares the same post-commit
+// readback discipline as the request-content capacity.
+var totalLogCapacityPublicationMutex sync.Mutex
+
 func AllOption() ([]*Option, error) {
 	if DB == nil {
 		return nil, ErrProxyStorage
@@ -740,10 +744,15 @@ func updateOptionsBatch(ctx context.Context, options []Option, audit AuditEventD
 	}
 	announcementChanged := false
 	capacityChanged := false
+	totalCapacityChanged := false
 	common.OptionMapRWMutex.Lock()
 	for _, option := range options {
 		if option.Key == operation_setting.RequestContentCapacityBytesOptionKey {
 			capacityChanged = true
+			continue
+		}
+		if option.Key == operation_setting.TotalCapacityBytesOptionKey {
+			totalCapacityChanged = true
 			continue
 		}
 		if isAnnouncementOption(option.Key) {
@@ -759,6 +768,11 @@ func updateOptionsBatch(ctx context.Context, options []Option, audit AuditEventD
 	common.OptionMapRWMutex.Unlock()
 	if capacityChanged {
 		if err := publishCommittedRequestContentCapacity(); err != nil {
+			common.SysLog(common.LogText("failed to publish saved options: %s", err.Error()))
+		}
+	}
+	if totalCapacityChanged {
+		if err := publishCommittedTotalLogCapacity(); err != nil {
 			common.SysLog(common.LogText("failed to publish saved options: %s", err.Error()))
 		}
 	}
@@ -829,9 +843,46 @@ func publishCommittedRequestContentCapacity() error {
 	return publicationErr
 }
 
+// publishCommittedTotalLogCapacity mirrors publishCommittedRequestContentCapacity
+// for the total log ceiling: an older save that publishes late can never
+// regress the value a newer committed save durably stored. A failed readback
+// publishes zero, which stops deletion, until durable sync repairs it.
+func publishCommittedTotalLogCapacity() error {
+	totalLogCapacityPublicationMutex.Lock()
+	defer totalLogCapacityPublicationMutex.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var option Option
+	value := "0"
+	var publicationErr error
+	read := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
+		Where(&Option{Key: operation_setting.TotalCapacityBytesOptionKey}).Limit(1).Find(&option)
+	if read.Error != nil {
+		publicationErr = common.NewMessage("Failed to update settings")
+	} else if read.RowsAffected == 0 {
+		value = "0"
+	} else if read.RowsAffected == 1 {
+		if operation_setting.ValidateLogStorageOption(operation_setting.TotalCapacityBytesOptionKey, option.Value) != nil {
+			publicationErr = common.NewMessage("Failed to update settings")
+		} else {
+			value = option.Value
+		}
+	}
+	common.OptionMapRWMutex.Lock()
+	_ = updateOptionMapLocked(operation_setting.TotalCapacityBytesOptionKey, value)
+	common.OptionMapRWMutex.Unlock()
+	return publicationErr
+}
+
 func updateOptionMap(key string, value string) error {
 	if key == operation_setting.RequestContentCapacityBytesOptionKey {
 		if err := publishCommittedRequestContentCapacity(); err != nil {
+			common.SysLog(common.LogText("failed to publish saved options: %s", err.Error()))
+		}
+		return nil
+	}
+	if key == operation_setting.TotalCapacityBytesOptionKey {
+		if err := publishCommittedTotalLogCapacity(); err != nil {
 			common.SysLog(common.LogText("failed to publish saved options: %s", err.Error()))
 		}
 		return nil

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUpRight,
   Cpu,
@@ -24,14 +24,19 @@ import {
   ShieldCheck,
   ShieldOff,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { listRequestPluginInstances } from '@/features/task-plugins/api'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { REQUEST_PLUGIN_INSTANCES_QUERY_KEY } from '@/features/task-plugins/lib/request-plugins'
@@ -43,10 +48,12 @@ import { resolveLocalizedText } from '@/lib/localized-text'
 import { ROLE } from '@/lib/roles'
 import {
   getServerErrorStatus,
+  getServerErrorMessage,
   requireServerSuccess,
 } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { unbanAuditUser } from '../api'
 import type { ApiEnvelope } from '../types'
 import { EmptyPanel } from './audit-primitives'
 
@@ -227,6 +234,9 @@ export function AuditRiskControlTab() {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const role = useAuthStore((state) => state.auth.user?.role ?? 0)
   const isRoot = role >= ROLE.SUPER_ADMIN
+  const queryClient = useQueryClient()
+  const verification = useSecureVerification()
+  const [unbanningUserId, setUnbanningUserId] = useState<number | null>(null)
   const instancesQuery = useQuery({
     queryKey: REQUEST_PLUGIN_INSTANCES_QUERY_KEY,
     queryFn: () => listRequestPluginInstances(),
@@ -270,6 +280,36 @@ export function AuditRiskControlTab() {
   const enabled = relevant.filter((instance) => instance.enabled).length
   const runtimeUnsupported =
     runtimeQuery.error instanceof RiskControlRuntimeUnsupportedError
+
+  const unbanAccount = async (account: {
+    user_id: number
+    username: string
+  }) => {
+    if (!isRoot || unbanningUserId !== null) return
+    setUnbanningUserId(account.user_id)
+    try {
+      const proof = await verification.requestVerification({
+        scope: 'audit.unban',
+        context: { user_id: account.user_id },
+        title: t('Unban account'),
+        description: t('Confirm your identity before unbanning {{username}}.', {
+          username: account.username || `#${account.user_id}`,
+        }),
+      })
+      if (!proof) return
+      await unbanAuditUser(account.user_id, proof.proof_token)
+      toast.success(t('Account unbanned'))
+      await queryClient.invalidateQueries({
+        queryKey: ['security-audit-risk-control'],
+      })
+    } catch (error) {
+      toast.error(
+        getServerErrorMessage(error, t('Failed to unban the account'))
+      )
+    } finally {
+      setUnbanningUserId(null)
+    }
+  }
 
   return (
     <div className='space-y-3'>
@@ -518,20 +558,26 @@ export function AuditRiskControlTab() {
                           count: formatNumber(account.violations, locale),
                         })}
                       </span>
-                      <UnbanEntry isRoot={isRoot} />
+                      <UnbanEntry
+                        isRoot={isRoot}
+                        isBusy={unbanningUserId !== null}
+                        onUnban={() => void unbanAccount(account)}
+                      />
                     </li>
                   ))}
                 </ul>
               )}
               <p className='text-muted-foreground mt-2 text-xs'>
-                {t(
-                  'Unban is a root action and needs re-authentication. It stays disabled until the audited endpoint is available.'
-                )}
+                {t('Unban is a root action and needs re-authentication.')}
               </p>
             </>
           )}
         </RuntimePanelState>
       </section>
+
+      {verification.isActive && (
+        <SecureVerificationDialog {...verification.dialogProps} />
+      )}
     </div>
   )
 }
@@ -755,12 +801,15 @@ function RuntimePanelState(props: {
 }
 
 /**
- * The unban entry is rendered only for root and stays disabled: the released
- * endpoint does not exist, and a UI that pretends to unban would be a false
- * claim. When the endpoint ships it reuses the shared secure-verification
- * dialog with the `audit.unban` scope and the account id as context.
+ * The unban entry is rendered only for root. It reuses the shared
+ * secure-verification dialog with the `audit.unban` scope and the account id
+ * as the proof context, then calls the audited unban endpoint.
  */
-function UnbanEntry(props: { isRoot: boolean }) {
+function UnbanEntry(props: {
+  isRoot: boolean
+  isBusy: boolean
+  onUnban: () => void
+}) {
   const { t } = useTranslation()
   if (!props.isRoot) return null
   return (
@@ -768,8 +817,8 @@ function UnbanEntry(props: { isRoot: boolean }) {
       type='button'
       variant='outline'
       size='sm'
-      disabled
-      title={t('Available once the audited unban endpoint is released')}
+      disabled={props.isBusy}
+      onClick={props.onUnban}
     >
       {t('Unban')}
     </Button>

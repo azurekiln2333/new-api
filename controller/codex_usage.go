@@ -83,6 +83,7 @@ func (dispatch *codexWhamDispatch) send(request *http.Request) (*http.Response, 
 		Request:    request,
 		Settings:   dispatch.channel.GetSetting(),
 		ChannelID:  dispatch.channel.Id,
+		Purpose:    service.ChannelEgressUsage,
 		Admission:  dispatch.admission,
 		Timeout:    15 * time.Second,
 		NoRedirect: true,
@@ -251,7 +252,7 @@ func fetchCodexChannelWhamData(
 		refreshCtx, refreshCancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 		defer refreshCancel()
 
-		res, refreshErr := service.RefreshCodexOAuthTokenWithProxy(refreshCtx, oauthKey.RefreshToken, ch.GetSetting().Proxy)
+		res, refreshErr := service.RefreshCodexOAuthTokenForChannel(refreshCtx, ch.Id, ch.GetSetting(), oauthKey.RefreshToken)
 		if refreshErr == nil {
 			oauthKey.AccessToken = res.AccessToken
 			oauthKey.RefreshToken = res.RefreshToken

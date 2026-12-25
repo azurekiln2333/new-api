@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -47,6 +48,22 @@ func RefreshCodexCredential(ctx context.Context, source *CodexOAuthKey, proxyURL
 		return nil, errors.New("codex channel: refresh_token is required to refresh credential")
 	}
 	client, err := getCodexOAuthHTTPClient(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	return refreshCodexCredential(ctx, client, codexOAuthTokenURL, source)
+}
+
+// RefreshCodexCredentialForChannel exchanges a credential through the channel's
+// egress policy and channel proxy, loading no channel row.
+func RefreshCodexCredentialForChannel(ctx context.Context, source *CodexOAuthKey, channelID int, settings dto.ChannelSettings) (*CodexOAuthKey, error) {
+	if source == nil {
+		return nil, errors.New("codex channel: empty oauth key")
+	}
+	if strings.TrimSpace(source.RefreshToken) == "" {
+		return nil, errors.New("codex channel: refresh_token is required to refresh credential")
+	}
+	client, err := ChannelEgressClient(ctx, ChannelEgressRequest{ChannelID: channelID, Settings: settings, Purpose: ChannelEgressCredential})
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +128,7 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 	if strings.TrimSpace(oauthKey.RefreshToken) == "" {
 		return nil, nil, errors.New("codex channel: refresh_token is required to refresh credential")
 	}
-	oauthKey, err = RefreshCodexCredential(refreshCtx, oauthKey, ch.GetSetting().Proxy)
+	oauthKey, err = RefreshCodexCredentialForChannel(refreshCtx, oauthKey, ch.Id, ch.GetSetting())
 	if err != nil {
 		return nil, nil, err
 	}

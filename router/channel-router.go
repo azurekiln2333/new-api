@@ -108,6 +108,8 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/:id/checkin", permission: authz.ChannelRead, handler: controller.GetChannelCheckin},
 	{method: http.MethodPost, path: "/:id/checkin/status", permission: authz.ChannelOperate, handler: controller.RequestChannelCheckinStatus},
 	{method: http.MethodPost, path: "/:id/checkin", permission: authz.ChannelOperate, handler: controller.RequestChannelCheckin},
+	{method: http.MethodPut, path: "/:id/checkin/schedule", permission: authz.ChannelOperate, handler: controller.SaveChannelCheckinSchedule},
+	{method: http.MethodPost, path: "/:id/checkin/login", permission: authz.ChannelOperate, handler: controller.LoginChannelCheckin},
 	{method: http.MethodGet, path: "/test", permission: authz.ChannelOperate, handler: controller.TestAllChannels},
 	{method: http.MethodGet, path: "/test/:id", permission: authz.ChannelOperate, handler: controller.TestChannel},
 	{method: http.MethodGet, path: "/update_balance", permission: authz.ChannelOperate, handler: controller.UpdateAllChannelsBalance},

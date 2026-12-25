@@ -79,7 +79,7 @@ func TestParseSub2APICheckinStatus(t *testing.T) {
 			name:    "interactive verification stops automatic work",
 			variant: "v1",
 			body:    `{"code":0,"data":{"enabled":true,"checked_in_today":false,"captcha_enabled":true}}`,
-			want:    ChannelCheckinSiteStatus{RequiresHuman: true, Result: "requires_human"},
+			want:    ChannelCheckinSiteStatus{RequiresHuman: true, HumanReason: ChannelCheckinHumanReasonSiteChallenge, Result: "requires_human"},
 		},
 		{
 			name:    "incomplete status is rejected",

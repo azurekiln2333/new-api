@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -89,9 +90,10 @@ func TestGapsPluginKeyTokenCache(t *testing.T) {
 	server := newTokenServer(t)
 	plugin := registerSourcePlugin(t, "gaps-exchange", exchangePluginSource)
 	noConfig := json.RawMessage(`{}`)
+	setting := dto.ChannelSettings{}
 	token := func(t *testing.T, channelID int, line string, config json.RawMessage) string {
 		t.Helper()
-		exchanged, err := PluginKeyToken(context.Background(), plugin, channelID, line, config, server.URL, "")
+		exchanged, err := PluginKeyToken(context.Background(), plugin, channelID, line, config, server.URL, &setting)
 		require.NoError(t, err)
 		return string(exchanged)
 	}
@@ -157,7 +159,7 @@ func TestGapsPluginKeyTokenCache(t *testing.T) {
 		assert.Zero(t, exchangedDuring(func() { assert.Equal(t, tokens[0], token(t, base+5, "sk-a", eu)) }))
 		otherBaseURL := strings.Replace(server.URL, "127.0.0.1", "localhost", 1)
 		assert.EqualValues(t, 1, exchangedDuring(func() {
-			exchanged, err := PluginKeyToken(context.Background(), plugin, base+5, "sk-a", eu, otherBaseURL, "")
+			exchanged, err := PluginKeyToken(context.Background(), plugin, base+5, "sk-a", eu, otherBaseURL, &setting)
 			require.NoError(t, err)
 			assert.NotEqual(t, tokens[0], string(exchanged), "a changed base URL exchanges again")
 		}))
@@ -172,7 +174,7 @@ func TestGapsPluginKeyTokenCache(t *testing.T) {
 			var group sync.WaitGroup
 			for index := range results {
 				group.Go(func() {
-					exchanged, err := PluginKeyToken(context.Background(), plugin, base+7, "sk-a", noConfig, server.URL, "")
+					exchanged, err := PluginKeyToken(context.Background(), plugin, base+7, "sk-a", noConfig, server.URL, &setting)
 					assert.NoError(t, err)
 					results[index] = string(exchanged)
 				})
@@ -187,14 +189,14 @@ func TestGapsPluginKeyTokenCache(t *testing.T) {
 	t.Run("a throw is a failed exchange and is not cached", func(t *testing.T) {
 		assert.EqualValues(t, 2, exchangedDuring(func() {
 			for range 2 {
-				_, err := PluginKeyToken(context.Background(), plugin, base+8, "sk-broken", noConfig, server.URL, "")
+				_, err := PluginKeyToken(context.Background(), plugin, base+8, "sk-broken", noConfig, server.URL, &setting)
 				require.ErrorIs(t, err, ErrPluginKeyExchangeFailed)
 			}
 		}))
 	})
 
 	t.Run("a returned error keeps its status", func(t *testing.T) {
-		_, err := PluginKeyToken(context.Background(), plugin, base+9, "sk-reject", noConfig, server.URL, "")
+		_, err := PluginKeyToken(context.Background(), plugin, base+9, "sk-reject", noConfig, server.URL, &setting)
 		var upstreamErr *jsplugin.UpstreamError
 		require.ErrorAs(t, err, &upstreamErr)
 		assert.Equal(t, http.StatusUnauthorized, upstreamErr.Status)

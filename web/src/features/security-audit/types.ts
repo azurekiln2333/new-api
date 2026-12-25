@@ -350,3 +350,20 @@ export interface ApiEnvelope<T> {
   code?: string
   data?: T
 }
+
+export interface PrehashEntry {
+  hash: string
+  user_id: number
+  category: string
+  source: string
+  rune_len: number
+  preview: string
+  created_at: number
+}
+
+export interface PrehashPage {
+  items: PrehashEntry[]
+  total: number
+  page: number
+  page_size: number
+}

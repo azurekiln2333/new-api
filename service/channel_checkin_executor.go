@@ -44,11 +44,14 @@ type ChannelCheckinTarget struct {
 // response data do not cross this boundary. NextRunAt is the provider-reported
 // reset instant when one is returned (0 when unknown).
 type ChannelCheckinSiteStatus struct {
-	Period         string
-	CheckedIn      bool
-	Eligible       bool
-	Disabled       bool
-	RequiresHuman  bool
+	Period        string
+	CheckedIn     bool
+	Eligible      bool
+	Disabled      bool
+	RequiresHuman bool
+	// HumanReason names why the site needs a human: code_required,
+	// site_challenge or credentials_invalid. Empty when RequiresHuman is false.
+	HumanReason    string
 	Result         string
 	Balance        *float64
 	BalanceUnit    string

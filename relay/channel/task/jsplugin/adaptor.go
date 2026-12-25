@@ -888,7 +888,8 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, task *model.Task, proxy str
 // hookFetcher sends a driver hook's utils.fetch requests to the hosts its
 // request descriptors may use, through the channel's proxy like poll requests.
 func (a *TaskAdaptor) hookFetcher(baseURL, proxy string) pluginruntime.Fetcher {
-	return service.PluginFetcher(a.plugin, baseURL, proxy, a.channelSetting())
+	setting := a.channelSetting()
+	return service.PluginFetcher(a.plugin, a.channelID(), baseURL, &setting)
 }
 
 func (a *TaskAdaptor) doFetchDescriptor(baseURL, key, proxy string, descriptor requestDescriptor) (*http.Response, error) {
@@ -933,7 +934,9 @@ func (a *TaskAdaptor) doFetchDescriptor(baseURL, key, proxy string, descriptor r
 	if err := a.signTaskRequest(context.Background(), a.channelType(), baseURL, key, credential, method, req.URL, req.Header, bodySHA256(body)); err != nil {
 		return nil, err
 	}
-	client, err := service.GetHttpClientWithProxySettings(proxy, a.channelSetting())
+	client, err := service.ChannelEgressClient(context.Background(), service.ChannelEgressRequest{
+		ChannelID: a.channelID(), Settings: a.channelSetting(), Purpose: service.ChannelEgressRelayRequest,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1534,6 +1537,15 @@ func (a *TaskAdaptor) channelType() int {
 	return a.info.ChannelType
 }
 
+// channelID is the executing channel's id when the adaptor runs with channel
+// metadata; zero otherwise, which is a vendor upstream without a channel row.
+func (a *TaskAdaptor) channelID() int {
+	if a.info == nil || !a.info.HasChannelMeta() {
+		return 0
+	}
+	return a.info.ChannelId
+}
+
 // channelSetting is the executing channel's settings when the adaptor runs
 // with channel metadata; zero otherwise.
 func (a *TaskAdaptor) channelSetting() kitdto.ChannelSettings {
@@ -1549,6 +1561,10 @@ func (a *TaskAdaptor) channelSetting() kitdto.ChannelSettings {
 // channel key is that gateway's token, so it is sent as a Bearer header for
 // every auth type instead of running the plugin's vendor auth scheme.
 func (a *TaskAdaptor) applyUpstreamCredentials(ctx map[string]any, channelType int, key, proxy string) error {
+	return a.applyUpstreamCredentialsForChannel(ctx, channelType, key, proxy, a.channelID(), a.channelSetting())
+}
+
+func (a *TaskAdaptor) applyUpstreamCredentialsForChannel(ctx map[string]any, channelType int, key, proxy string, channelID int, settings kitdto.ChannelSettings) error {
 	a.applyChannelContext(ctx, channelType)
 	if channelType == constant.ChannelTypeNewAPI {
 		ctx["upstream"] = map[string]any{"kind": pluginruntime.UpstreamKindNewAPI}
@@ -1575,7 +1591,7 @@ func (a *TaskAdaptor) applyUpstreamCredentials(ctx map[string]any, channelType i
 		ctx["credential"] = data
 		return nil
 	}
-	auth, err := resolveAuth(a.plugin.Meta.Auth, key, proxy)
+	auth, err := resolveAuthForChannel(a.plugin.Meta.Auth, key, settings, channelID)
 	if err != nil {
 		return err
 	}

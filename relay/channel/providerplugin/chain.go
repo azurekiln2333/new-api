@@ -18,7 +18,9 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -373,20 +375,32 @@ func (a *Adaptor) dialWebSocket(c *gin.Context, info *relaycommon.RelayInfo, req
 	for _, name := range []string{"Upgrade", "Connection", "Sec-Websocket-Key", "Sec-Websocket-Version", "Sec-Websocket-Extensions", "Sec-Websocket-Protocol"} {
 		header.Del(name)
 	}
-	dialer := *websocket.DefaultDialer
-	dialer.Subprotocols = request.Protocols
-	dialer.HandshakeTimeout = 30 * time.Second
-	if info.ChannelSetting.Proxy != "" {
-		proxyURL, _, proxyErr := common2.ParseProxyURLRuntime(info.ChannelSetting.Proxy)
-		if proxyErr != nil {
-			return nil, proxyErr
+	var session *websocket.Conn
+	var resp *http.Response
+	var dialErr error
+	if info.ChannelSetting.EgressNodeMode != "" && info.ChannelSetting.EgressNodeMode != dto.EgressNodeModeDirect {
+		// A WebSocket on a channel bound to an egress node is dialed by that
+		// node and bridged in both directions; this process never dials it.
+		session, dialErr = service.DialChannelEgressWebSocket(service.ChannelEgressRequest{
+			ChannelID: info.ChannelId, Settings: info.ChannelSetting, Purpose: service.ChannelEgressWebSocket,
+		}, target.String(), header)
+	} else {
+		dialer := *websocket.DefaultDialer
+		dialer.Subprotocols = request.Protocols
+		dialer.HandshakeTimeout = 30 * time.Second
+		if info.ChannelSetting.Proxy != "" {
+			proxyURL, _, proxyErr := common2.ParseProxyURLRuntime(info.ChannelSetting.Proxy)
+			if proxyErr != nil {
+				return nil, proxyErr
+			}
+			dialer.Proxy = http.ProxyURL(proxyURL)
 		}
-		dialer.Proxy = http.ProxyURL(proxyURL)
+		if info.ChannelSetting.TLSInsecureSkipVerify {
+			dialer.TLSClientConfig = common2.InsecureTLSConfig
+		}
+		session, resp, dialErr = dialer.DialContext(c.Request.Context(), target.String(), header)
 	}
-	if info.ChannelSetting.TLSInsecureSkipVerify {
-		dialer.TLSClientConfig = common2.InsecureTLSConfig
-	}
-	session, resp, err := dialer.DialContext(c.Request.Context(), target.String(), header)
+	err = dialErr
 	if err != nil {
 		statusCode := http.StatusBadGateway
 		if resp != nil {

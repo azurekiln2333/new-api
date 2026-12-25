@@ -688,3 +688,100 @@ test('a disabled DNS rotation renders only a dash, not the probe and check rows'
     expect(row).not.toHaveTextContent('Not checked yet')
   }
 })
+
+test('a disabled instance shows its badge and a restore action, and disabling asks before calling edge-disable', async () => {
+  const user = userEvent.setup()
+  const disabledNode = { ...instance('node-a', 'online'), disabled: true }
+  const activeNode = { ...instance('node-b', 'online'), disabled: false }
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    let payload: unknown = sync
+    if (url === '/api/system-info/instances') {
+      payload = [disabledNode, activeNode]
+    } else if (url === '/api/system-info/secret-box/status') {
+      payload = healthySecretBox
+    }
+    return { data: { success: true, data: payload } }
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { node_name: 'node-b', disabled: true } },
+  })
+  renderPanel()
+
+  const disabledRow = await screen.findByRole('row', { name: /node-a/ })
+  expect(within(disabledRow).getByText('Disabled')).toBeVisible()
+  expect(
+    within(disabledRow).getByRole('button', { name: 'Restore instance' })
+  ).toBeEnabled()
+  const activeRow = screen.getByRole('row', { name: /node-b/ })
+  const disableButton = within(activeRow).getByRole('button', {
+    name: 'Disable instance',
+  })
+  expect(disableButton).toBeEnabled()
+  await user.click(disableButton)
+  const dialog = await screen.findByRole('alertdialog')
+  expect(within(dialog).getByText(/Disable instance "node-b"/)).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+  await user.click(within(dialog).getByRole('button', { name: 'Disable' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/system-info/instances/node-b/edge-disable',
+      { disabled: true }
+    )
+  )
+})
+
+test('a local master that is already disabled can be restored', async () => {
+  const master = {
+    ...instance('master-node', 'online'),
+    disabled: true,
+    info: {
+      ...instance('master-node', 'online').info,
+      role: { is_master: true },
+    },
+  }
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url === '/api/system-info/instances' ? [master] : sync,
+    },
+  }))
+  renderPanel()
+  const row = await screen.findByRole('row', { name: /master-node/ })
+  expect(
+    within(row).getByRole('button', { name: 'Restore instance' })
+  ).toBeEnabled()
+})
+
+test('the local master instance cannot be disabled from the instance list', async () => {
+  const master = {
+    ...instance('master-node', 'online'),
+    info: {
+      ...instance('master-node', 'online').info,
+      role: { is_master: true },
+    },
+  }
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url === '/api/system-info/instances' ? [master] : sync,
+    },
+  }))
+  renderPanel()
+  const row = await screen.findByRole('row', { name: /master-node/ })
+  expect(
+    within(row).getByRole('button', { name: 'Disable instance' })
+  ).toBeDisabled()
+})
+
+test('a non-root admin session never sees the edge-disable action', async () => {
+  // The instance panel is permission-gated; a non-root role must not get the
+  // root-only edge-disable toggle even if the list renders.
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10 })
+  renderPanel()
+  expect(
+    screen.queryByRole('button', { name: 'Disable instance' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Restore instance' })
+  ).not.toBeInTheDocument()
+})
