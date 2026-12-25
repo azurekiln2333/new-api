@@ -71,6 +71,9 @@ type EntryOptions struct {
 	// PluginKey binds a task plugin channel to this plugin, with Key holding
 	// its credential line instead of a static key.
 	PluginKey string
+	// KeepDatabase runs the entry on the database the test already isolated,
+	// including the MySQL and PostgreSQL ones used in CI.
+	KeepDatabase bool
 }
 
 // SetupChannel creates one saved channel bound to this fixture's healthy
@@ -186,7 +189,9 @@ func SetupEntryFixture(t *testing.T, options EntryOptions) *EntryFixture {
 
 	// The published snapshot seals the cluster relay secret, which needs a key.
 	t.Setenv("CRYPTO_SECRET", "synthetic-egress-entry-key")
-	setupEntryDatabase(t)
+	if !options.KeepDatabase {
+		setupEntryDatabase(t)
+	}
 	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}, &model.Channel{}, &model.EgressEndpoint{},
 		&model.EgressGroup{}, &model.EgressGroupMember{}, &model.SystemTask{}, &model.SystemTaskLock{},
 		&model.Option{}, &model.Midjourney{}, &model.Task{}))

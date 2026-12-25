@@ -42,7 +42,7 @@ func callFetchModelsPayload(t *testing.T, payload fetchModelsRequest) (int, stri
 func TestFetchModelsDraftEgressLeavesNoDirectDial(t *testing.T) {
 	setupChannelCreateTest(t)
 	service.InitHttpClient()
-	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{})
+	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{KeepDatabase: true})
 	status, message, data := callFetchModelsPayload(t, fetchModelsRequest{
 		Type:           constant.ChannelTypeOpenAI,
 		Key:            "sk-draft",
@@ -107,6 +107,7 @@ func TestFetchModelsSavedChannelUsesFormProxy(t *testing.T) {
 	setupChannelCreateTest(t)
 	service.InitHttpClient()
 	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{
+		KeepDatabase: true,
 		Settings: func(settings *dto.ChannelSettings) {
 			settings.BaseURLs = []string{"https://api.openai.com"}
 		},
@@ -277,6 +278,7 @@ func TestFetchModelsChangedEgressPolicyRequiresSave(t *testing.T) {
 	setupChannelCreateTest(t)
 	service.InitHttpClient()
 	fixture := egresstest.SetupEntryFixture(t, egresstest.EntryOptions{
+		KeepDatabase: true,
 		Settings: func(settings *dto.ChannelSettings) {
 			settings.BaseURLs = []string{"https://api.openai.com"}
 		},
