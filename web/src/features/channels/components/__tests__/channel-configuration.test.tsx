@@ -6882,7 +6882,9 @@ test('fetch models sends the unsaved egress node policy from the channel form', 
         },
       }
     }
-    return originalGet ? originalGet(url, config) : Promise.reject(new Error(`Unexpected GET ${url}`))
+    return originalGet
+      ? originalGet(url, config)
+      : Promise.reject(new Error(`Unexpected GET ${url}`))
   })
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: ['gpt-4.1'] },
@@ -6894,11 +6896,11 @@ test('fetch models sends the unsaved egress node policy from the channel form', 
     target: { value: 'draft-key' },
   })
   await user.click(screen.getByRole('tab', { name: /Other Settings/ }))
+  await user.click(screen.getByRole('combobox', { name: 'Egress node policy' }))
   await user.click(
-    screen.getByRole('combobox', { name: 'Egress node policy' })
-  )
-  await user.click(
-    screen.getByRole('option', { name: 'Only through selected nodes or groups' })
+    screen.getByRole('option', {
+      name: 'Only through selected nodes or groups',
+    })
   )
   await user.click(
     screen.getByRole('combobox', { name: 'Egress nodes or region groups' })
