@@ -77,6 +77,8 @@ type ProxyFilter struct {
 	Keyword  string
 	Protocol string
 	Status   string
+	// ExcludeNodes leaves out the listeners the engine created for nodes.
+	ExcludeNodes bool
 }
 
 func (proxy *Proxy) OpenPassword() ([]byte, error) {
@@ -319,6 +321,9 @@ func ListProxies(ctx context.Context, filter ProxyFilter, offset, limit int) ([]
 	}
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
+	}
+	if filter.ExcludeNodes {
+		query = query.Where("node_id IS NULL")
 	}
 	var total int64
 	if query.Count(&total).Error != nil {

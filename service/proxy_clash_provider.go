@@ -43,9 +43,8 @@ func (failure *ClashProviderUnavailableError) Error() string {
 
 func (failure *ClashProviderUnavailableError) Unwrap() error { return ErrClashSubscriptionInvalid }
 
-// fetchClashProviderBody downloads a provider under the same restrictions as a
-// subscription. Tests replace it.
-var fetchClashProviderBody = FetchClashSubscription
+// fetchClashSource downloads a subscription or a provider. Tests replace it.
+var fetchClashSource = FetchClashSubscription
 
 // clashNameFilter applies filter, exclude-filter and exclude-type the way mihomo
 // does: several expressions are separated by a backtick, and look-around is
@@ -124,7 +123,7 @@ func (parsed *ClashSubscription) addProviderNodes(ctx context.Context) error {
 		}
 		list := provider.payload
 		if provider.Type == "http" {
-			body, err := fetchClashProviderBody(ctx, provider.URL)
+			body, err := fetchClashSource(ctx, provider.URL)
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()

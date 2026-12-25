@@ -241,8 +241,8 @@ proxy-groups:
 `
 	calls := map[string]int{}
 	remoteDown := false
-	previous := fetchClashProviderBody
-	fetchClashProviderBody = func(_ context.Context, address string) ([]byte, error) {
+	previous := fetchClashSource
+	fetchClashSource = func(_ context.Context, address string) ([]byte, error) {
 		calls[address]++
 		if remoteDown || !strings.HasPrefix(address, "https://provider.invalid/") {
 			return nil, errors.New("synthetic outage")
@@ -254,7 +254,7 @@ proxy-groups:
   - {name: US-1, type: ss, server: us.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-us}
 `), nil
 	}
-	t.Cleanup(func() { fetchClashProviderBody = previous })
+	t.Cleanup(func() { fetchClashSource = previous })
 
 	preview, err := PreviewClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Providers", Source: "file", Data: []byte(source)})
 	require.NoError(t, err)

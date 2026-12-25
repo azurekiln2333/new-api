@@ -46,6 +46,8 @@ type ProxyProbeResult struct {
 	Region      string `json:"region"`
 	City        string `json:"city"`
 	CheckedAt   int64  `json:"checked_at"`
+	// FailureClass names why the proxy failed the test; empty on success.
+	FailureClass string `json:"failure_class,omitempty"`
 }
 
 type ProxyQualityItem struct {

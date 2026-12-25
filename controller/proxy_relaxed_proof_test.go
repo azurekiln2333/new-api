@@ -31,7 +31,8 @@ func TestProxyRelaxedProofActionsRequireBrowserSessionButNoProof(t *testing.T) {
 	require.NoError(t, err)
 	proxyID := fmt.Sprint(proxy.Id)
 	response := adminUserRequest(http.MethodPost, "/api/proxy/"+proxyID+"/test", "{}", "", identity, common.RoleRootUser, proxyEgressGroupParams(proxyID), TestManagedProxy)
-	assert.Equal(t, http.StatusBadGateway, response.Code, "the probe runs without a proof and reports its real failure")
+	require.Equal(t, http.StatusOK, response.Code, "the probe runs without a proof")
+	assert.Contains(t, response.Body.String(), `"failure_class":"network"`, "the probe reports its real failure")
 
 	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "relaxed-proof-node")
 	require.NoError(t, err)

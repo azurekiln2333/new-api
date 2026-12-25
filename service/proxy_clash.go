@@ -140,6 +140,14 @@ type ClashGroupPreview struct {
 	Catalog           *ClashSubscriptionCatalog `json:"catalog"`
 }
 
+// ClashSourceError says why a subscription could not be downloaded. It never
+// carries the address, which usually holds a token.
+type ClashSourceError struct{ Class string }
+
+func (failure *ClashSourceError) Error() string {
+	return "subscription download failed: " + failure.Class
+}
+
 // ParseClashSubscription retains the entire per-node mapping but only the
 // display-safe group vocabulary. It never returns YAML parser errors: those
 // include snippets of subscription credentials. Providers are listed but not
@@ -165,7 +173,7 @@ func loadClashSubscription(ctx context.Context, input ClashSubscriptionImport) (
 			return nil, ErrClashSubscriptionInvalid
 		}
 		var err error
-		data, err = FetchClashSubscription(ctx, input.URL)
+		data, err = fetchClashSource(ctx, input.URL)
 		if err != nil {
 			return nil, err
 		}
@@ -665,6 +673,58 @@ func ImportClashSubscription(ctx context.Context, input ClashSubscriptionImport)
 		return nil, err
 	}
 	defer parsed.clear()
+	return storeClashSubscription(ctx, input, parsed)
+}
+
+// RefreshClashSubscription downloads the stored link of a subscription again.
+// Groups the source had before without an exit group were left out by the
+// administrator and stay out; groups new to the source are added.
+func RefreshClashSubscription(ctx context.Context, id int) (*ClashImportResult, error) {
+	subscription, err := model.GetProxySubscription(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	known, err := clashGroupNames(subscription)
+	if err != nil {
+		return nil, err
+	}
+	link, err := subscription.OpenURL()
+	if err != nil {
+		return nil, err
+	}
+	defer clear(link)
+	if subscription.Source != "url" || len(link) == 0 {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	input := ClashSubscriptionImport{SubscriptionID: id, Name: subscription.Name, Source: "url", URL: string(link), GroupSelection: []string{}}
+	parsed, err := loadClashSubscription(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	defer parsed.clear()
+	for _, group := range parsed.Groups {
+		if !known[group.Name] {
+			input.GroupSelection = append(input.GroupSelection, group.Name)
+		}
+	}
+	return storeClashSubscription(ctx, input, parsed)
+}
+
+// clashGroupNames lists the source groups a subscription had when it was last
+// imported, including the ones left out.
+func clashGroupNames(subscription *model.ProxySubscription) (map[string]bool, error) {
+	var groups []ClashProxyGroup
+	if subscription.Groups != "" && common.UnmarshalJsonStr(subscription.Groups, &groups) != nil {
+		return nil, model.ErrProxyStorage
+	}
+	names := make(map[string]bool, len(groups))
+	for _, group := range groups {
+		names[group.Name] = true
+	}
+	return names, nil
+}
+
+func storeClashSubscription(ctx context.Context, input ClashSubscriptionImport, parsed *ClashSubscription) (*ClashImportResult, error) {
 	if err := checkClashProvidersStillAnswer(ctx, input.SubscriptionID, parsed); err != nil {
 		return nil, err
 	}
@@ -801,13 +861,20 @@ func FetchClashSubscription(ctx context.Context, sourceURL string) ([]byte, erro
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, &ProxyProbeError{Class: proxyProbeFailureClass(err)}
+		return nil, &ClashSourceError{Class: proxyProbeFailureClass(err)}
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, &ClashSourceError{Class: "response"}
+	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, clashSubscriptionLimit+1))
-	if err != nil || response.StatusCode != 200 || len(data) > clashSubscriptionLimit {
+	if err != nil {
 		clear(data)
-		return nil, ErrClashSubscriptionInvalid
+		return nil, &ClashSourceError{Class: proxyProbeFailureClass(err)}
+	}
+	if len(data) > clashSubscriptionLimit {
+		clear(data)
+		return nil, &ClashSourceError{Class: "size"}
 	}
 	return data, nil
 }

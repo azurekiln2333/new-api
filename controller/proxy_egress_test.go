@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -427,12 +428,115 @@ proxy-groups:
 	assert.Equal(t, http.StatusBadRequest, list("?kind=other").Code)
 }
 
-func TestProxyProviderFailureTellsTheAdministratorNothingChanged(t *testing.T) {
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/api/proxy/subscriptions/import", nil)
-	proxyWriteError(c, fmt.Errorf("import: %w", &service.ClashProviderUnavailableError{Name: "private-provider"}))
-	assert.Equal(t, http.StatusBadGateway, recorder.Code)
-	assert.Contains(t, recorder.Body.String(), "nothing was changed")
-	assert.NotContains(t, recorder.Body.String(), "private-provider")
+// A node's listener is tested from its node row, so the proxy list can leave the
+// engine's own listeners out without losing the test.
+func TestManagedProxyNodeRowsCarryTheirListenerAndStayOutOfTheProxyList(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-controller-listener-secret-32bytes!")
+	_, identity, _ := setupAdminUserTest(t)
+	prepareProxyEgressHandlerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}, &model.Account{}))
+	imported, err := service.ImportClashSubscription(t.Context(), service.ClashSubscriptionImport{
+		Name: "synthetic listeners", Source: "file", Data: []byte(`
+proxies:
+  - {name: Enabled, type: ss, server: enabled.example.com, port: 443, cipher: aes-256-gcm, password: synthetic-listener-password}
+  - {name: Idle, type: ss, server: idle.example.com, port: 443, cipher: aes-256-gcm, password: synthetic-listener-password}
+`),
+	})
+	require.NoError(t, err)
+	_, err = model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{
+		ControllerURL: common.GetPointer(model.ProxyMihomoLocalController), Secret: common.GetPointer("synthetic-controller-secret"),
+		LocalSecret: common.GetPointer("synthetic-local-listener-secret"), LocalEnabled: common.GetPointer(true),
+	})
+	require.NoError(t, err)
+	var enabled model.ProxyNode
+	require.NoError(t, model.DB.Where("subscription_id = ? AND name = ?", imported.SubscriptionID, "Enabled").First(&enabled).Error)
+	_, err = model.SetProxyNodeEnabled(t.Context(), enabled.Id, true)
+	require.NoError(t, err)
+	var listener model.Proxy
+	require.NoError(t, model.DB.Where("node_id = ?", enabled.Id).First(&listener).Error)
+	_, err = model.CreateProxy(t.Context(), model.ProxyInput{Name: common.GetPointer("Manual"), Protocol: common.GetPointer("http"),
+		Host: common.GetPointer("127.0.0.1"), Port: common.GetPointer(8080)})
+	require.NoError(t, err)
+
+	type row struct {
+		Name            string `json:"name"`
+		ProxyID         int    `json:"proxy_id"`
+		LastProbeStatus string `json:"last_probe_status"`
+		LastCheckedAt   int64  `json:"last_checked_at"`
+	}
+	rows := func(response *httptest.ResponseRecorder) (map[string]row, int64) {
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var page struct {
+			Items []row `json:"items"`
+			Total int64 `json:"total"`
+		}
+		require.NoError(t, common.Unmarshal(decodeProxyEgressResponse(t, response).Data, &page))
+		result := make(map[string]row, len(page.Items))
+		for _, item := range page.Items {
+			result[item.Name] = item
+		}
+		return result, page.Total
+	}
+	proxies := func(query string) *httptest.ResponseRecorder {
+		return adminUserRequest(http.MethodGet, "/api/proxy/"+query, "", "", identity, common.RoleRootUser, nil, GetManagedProxies)
+	}
+	nodes := func() map[string]row {
+		id := strconv.Itoa(imported.SubscriptionID)
+		result, _ := rows(adminUserRequest(http.MethodGet, "/api/proxy/subscriptions/"+id+"/nodes", "", "", identity, common.RoleRootUser,
+			gin.Params{{Key: "id", Value: id}}, GetManagedProxyNodes))
+		return result
+	}
+
+	_, total := rows(proxies(""))
+	assert.EqualValues(t, 2, total, "the full list keeps the listener for pickers")
+	manual, total := rows(proxies("?exclude_nodes=true"))
+	assert.EqualValues(t, 1, total, "the total must match the rows an administrator can page through")
+	assert.Contains(t, manual, "Manual")
+	assert.Equal(t, http.StatusBadRequest, proxies("?exclude_nodes=maybe").Code)
+
+	before := nodes()
+	assert.Equal(t, listener.Id, before["Enabled"].ProxyID)
+	assert.Zero(t, before["Idle"].ProxyID, "a node that was never enabled has nothing to test")
+
+	// No engine runs in this test, so the probe cannot leave through the node.
+	// That is a finished test with a reason, not a gateway error.
+	listenerID := strconv.Itoa(listener.Id)
+	response := adminUserRequest(http.MethodPost, "/api/proxy/"+listenerID+"/test", "{}", "", identity, common.RoleRootUser,
+		gin.Params{{Key: "id", Value: listenerID}}, TestManagedProxy)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result service.ProxyProbeResult
+	require.NoError(t, common.Unmarshal(decodeProxyEgressResponse(t, response).Data, &result))
+	assert.False(t, result.Success)
+	assert.Equal(t, "unavailable", result.FailureClass)
+	after := nodes()["Enabled"]
+	assert.Equal(t, "unavailable", after.LastProbeStatus, "the reason survives a page reload")
+	assert.Equal(t, result.CheckedAt, after.LastCheckedAt)
+}
+
+// A CDN replaces a 502 or 504 from this server with its own page, so a failure
+// behind the gateway needs another status for its reason to reach the console.
+func TestProxyDependencyFailuresKeepTheirReason(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		err     error
+		message string
+	}{
+		{"provider", &service.ClashProviderUnavailableError{Name: "private-provider"}, "nothing was changed"},
+		{"slow subscription", &service.ClashSourceError{Class: "timeout"}, "did not answer in time"},
+		{"unknown address", &service.ClashSourceError{Class: "dns"}, "could not be resolved"},
+		{"refused download", &service.ClashSourceError{Class: "response"}, "did not return a subscription"},
+		{"other network failure", &service.ClashSourceError{Class: "network"}, "could not be reached"},
+		{"no proxy", service.ErrManagedProxyUnavailable, "Proxy is unavailable"},
+		{"deadline", context.DeadlineExceeded, "timed out"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/proxy/subscriptions/import", nil)
+			proxyWriteError(c, fmt.Errorf("import: %w", test.err))
+			assert.Equal(t, http.StatusFailedDependency, recorder.Code)
+			assert.Contains(t, recorder.Body.String(), test.message)
+			assert.NotContains(t, recorder.Body.String(), "private-provider")
+		})
+	}
 }

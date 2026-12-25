@@ -138,11 +138,35 @@ func recordProxyActionAudit(c *gin.Context, action string, params map[string]any
 	return err
 }
 
+// proxyDependencyFailed is the status for a failure behind this server. A CDN
+// replaces a 502 or 504 with its own page, which would hide the reason.
+const proxyDependencyFailed = http.StatusFailedDependency
+
+func clashSourceFailure(class string) string {
+	switch class {
+	case "timeout":
+		return "The subscription server did not answer in time"
+	case "dns":
+		return "The subscription address could not be resolved"
+	case "tls":
+		return "The subscription server certificate could not be verified"
+	case "response":
+		return "The subscription server did not return a subscription"
+	case "size":
+		return "The subscription is too large"
+	default:
+		return "The subscription server could not be reached"
+	}
+}
+
 func proxyWriteError(c *gin.Context, err error) {
 	var providerDown *service.ClashProviderUnavailableError
+	var sourceDown *service.ClashSourceError
 	switch {
 	case errors.As(err, &providerDown):
-		proxyRequestFailure(c, http.StatusBadGateway, "A proxy provider could not be loaded; nothing was changed")
+		proxyRequestFailure(c, proxyDependencyFailed, "A proxy provider could not be loaded; nothing was changed")
+	case errors.As(err, &sourceDown):
+		proxyRequestFailure(c, proxyDependencyFailed, clashSourceFailure(sourceDown.Class))
 	case errors.Is(err, model.ErrProxyInvalid), errors.Is(err, service.ErrClashSubscriptionInvalid):
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 	case errors.Is(err, model.ErrProxyNodeNotFound), errors.Is(err, gorm.ErrRecordNotFound):
@@ -164,9 +188,9 @@ func proxyWriteError(c *gin.Context, err error) {
 	case errors.Is(err, context.Canceled):
 		proxyRequestFailure(c, http.StatusRequestTimeout, "Proxy operation was cancelled")
 	case errors.Is(err, context.DeadlineExceeded):
-		proxyRequestFailure(c, http.StatusGatewayTimeout, "Proxy operation timed out")
+		proxyRequestFailure(c, proxyDependencyFailed, "Proxy operation timed out")
 	case errors.Is(err, service.ErrManagedProxyUnavailable), errors.Is(err, service.ErrManagedMihomoUnavailable):
-		proxyRequestFailure(c, http.StatusBadGateway, "Proxy is unavailable")
+		proxyRequestFailure(c, proxyDependencyFailed, "Proxy is unavailable")
 	default:
 		proxyRequestFailure(c, http.StatusInternalServerError, "Please try again later.")
 	}
@@ -354,13 +378,14 @@ func GetManagedProxies(c *gin.Context) {
 	}
 	protocol, status := strings.TrimSpace(c.Query("protocol")), strings.TrimSpace(c.Query("status"))
 	keyword := strings.TrimSpace(c.Query("keyword"))
-	if len(keyword) > 100 ||
+	excludeNodes := c.Query("exclude_nodes")
+	if len(keyword) > 100 || excludeNodes != "" && excludeNodes != "true" ||
 		protocol != "" && !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, protocol) ||
 		status != "" && !slices.Contains([]string{"active", "disabled"}, status) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	rows, total, err := model.ListProxies(c.Request.Context(), model.ProxyFilter{Keyword: keyword, Protocol: protocol, Status: status}, (page-1)*size, size)
+	rows, total, err := model.ListProxies(c.Request.Context(), model.ProxyFilter{Keyword: keyword, Protocol: protocol, Status: status, ExcludeNodes: excludeNodes != ""}, (page-1)*size, size)
 	if err != nil {
 		proxyWriteError(c, err)
 		return
@@ -640,26 +665,31 @@ func runManagedProxyProbe(c *gin.Context, quality bool) {
 	} else {
 		probeResult, err := prober.Probe(c.Request.Context(), proxy)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				proxyWriteError(c, err)
+			if requestErr := c.Request.Context().Err(); requestErr != nil {
+				proxyWriteError(c, requestErr)
 				return
 			}
-			status := "unavailable"
+			class := "unavailable"
 			var probeErr *service.ProxyProbeError
-			if errors.As(err, &probeErr) {
-				status = probeErr.Class
+			switch {
+			case errors.As(err, &probeErr):
+				class = probeErr.Class
+			case errors.Is(err, context.DeadlineExceeded):
+				class = "timeout"
 			}
+			failed := service.ProxyProbeResult{CheckedAt: time.Now().Unix(), FailureClass: class}
 			if saveErr := model.SaveProxyProbeResult(c.Request.Context(), proxy,
-				model.ProxyProbeSnapshot{CheckedAt: time.Now().Unix(), Status: status}); saveErr != nil {
+				model.ProxyProbeSnapshot{CheckedAt: failed.CheckedAt, Status: class}); saveErr != nil {
 				proxyWriteError(c, saveErr)
 				return
 			}
-			if auditErr := recordProxyActionAudit(c, action, map[string]any{"proxy_id": id, "success": false, "class": status}); auditErr != nil {
+			if auditErr := recordProxyActionAudit(c, action, map[string]any{"proxy_id": id, "success": false, "class": class}); auditErr != nil {
 				proxyWriteError(c, auditErr)
 				return
 			}
 			markAuditLogged(c)
-			proxyRequestFailure(c, http.StatusBadGateway, "Proxy probe failed")
+			// The test ran and has a result, so the request itself succeeded.
+			common.ApiSuccess(c, failed)
 			return
 		}
 		snapshot = model.ProxyProbeSnapshot{Success: probeResult.Success, LatencyMs: probeResult.LatencyMs, ExitIP: probeResult.ExitIP,
@@ -750,7 +780,11 @@ func GetManagedProxyNodes(c *gin.Context) {
 		proxyWriteError(c, err)
 		return
 	}
-	latencyByNode := nodeLatencyByNode(c.Request.Context(), rows)
+	listeners, err := nodeListeners(c.Request.Context(), rows)
+	if err != nil {
+		proxyWriteError(c, err)
+		return
+	}
 	items := make([]gin.H, 0, len(rows))
 	for i := range rows {
 		node := &rows[i]
@@ -773,9 +807,7 @@ func GetManagedProxyNodes(c *gin.Context) {
 			view["group_names"] = membership.names
 		}
 		runtime.forNode(node).apply(view)
-		if latency, ok := latencyByNode[node.Id]; ok {
-			view["last_latency_ms"] = latency
-		}
+		listeners.apply(view, node.Id)
 		items = append(items, view)
 	}
 	common.ApiSuccess(c, managedProxyPage{Items: items, Total: total, Page: page, PageSize: size})
@@ -790,7 +822,11 @@ func writeManagedProxyNodeGroups(c *gin.Context, subscriptionID int) {
 		return
 	}
 	runtime := collectNodeRuntimeState(c.Request.Context())
-	latencyByNode := nodeLatencyByNode(c.Request.Context(), rows)
+	listeners, err := nodeListeners(c.Request.Context(), rows)
+	if err != nil {
+		proxyWriteError(c, err)
+		return
+	}
 	items := make([]gin.H, 0, len(rows))
 	for i := range rows {
 		members, err := service.ProxyGroupMembers(&rows[i])
@@ -801,9 +837,7 @@ func writeManagedProxyNodeGroups(c *gin.Context, subscriptionID int) {
 		view := managedProxyNodeView(&rows[i])
 		view["members"] = members
 		runtime.forNode(&rows[i]).apply(view)
-		if latency, ok := latencyByNode[rows[i].Id]; ok {
-			view["last_latency_ms"] = latency
-		}
+		listeners.apply(view, rows[i].Id)
 		items = append(items, view)
 	}
 	common.ApiSuccess(c, managedProxyPage{Items: items, Total: int64(len(items)), Page: 1, PageSize: len(items)})
@@ -814,12 +848,17 @@ type nodeMembership struct {
 	names []string
 }
 
-// nodeLatencyByNode returns the best non-nil latency of each node's managed
-// proxy rows, keyed by node ID, for the node list's latency column.
-func nodeLatencyByNode(ctx context.Context, rows []model.ProxyNode) map[int]int64 {
-	result := map[int]int64{}
+// nodeListenerSet holds the listener proxy of each enabled node and how many
+// accounts use it.
+type nodeListenerSet struct {
+	byNode map[int]model.Proxy
+	bound  map[int]int64
+}
+
+func nodeListeners(ctx context.Context, rows []model.ProxyNode) (nodeListenerSet, error) {
+	set := nodeListenerSet{byNode: map[int]model.Proxy{}}
 	if len(rows) == 0 || model.DB == nil {
-		return result
+		return set, nil
 	}
 	ids := make([]int, 0, len(rows))
 	for i := range rows {
@@ -827,18 +866,34 @@ func nodeLatencyByNode(ctx context.Context, rows []model.ProxyNode) map[int]int6
 	}
 	var proxies []model.Proxy
 	if model.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
-		Select("id", "node_id", "last_latency_ms").Where("node_id IN ?", ids).Find(&proxies).Error != nil {
-		return result
+		Select("id", "node_id", "last_latency_ms", "last_exit_ip", "last_country", "last_region", "last_city", "last_checked_at", "last_probe_status").
+		Where("node_id IN ?", ids).Find(&proxies).Error != nil {
+		return set, model.ErrProxyStorage
 	}
+	proxyIDs := make([]int, 0, len(proxies))
 	for _, proxy := range proxies {
-		if proxy.NodeId == nil || proxy.LastLatencyMs == nil {
-			continue
-		}
-		if current, ok := result[*proxy.NodeId]; !ok || *proxy.LastLatencyMs < current {
-			result[*proxy.NodeId] = *proxy.LastLatencyMs
-		}
+		set.byNode[*proxy.NodeId] = proxy
+		proxyIDs = append(proxyIDs, proxy.Id)
 	}
-	return result
+	var err error
+	set.bound, err = model.ManagedProxyAccountCounts(ctx, proxyIDs)
+	return set, err
+}
+
+// apply adds the last test of the node's listener. proxy_id is what the list
+// tests, so the listener itself never has to be shown.
+func (set nodeListenerSet) apply(view gin.H, nodeID int) {
+	proxy, ok := set.byNode[nodeID]
+	if !ok {
+		return
+	}
+	view["proxy_id"], view["bound_account_count"] = proxy.Id, set.bound[proxy.Id]
+	view["last_checked_at"], view["last_probe_status"] = proxy.LastCheckedAt, safeProxyProbeStatus(proxy.LastProbeStatus)
+	view["last_exit_ip"], view["last_country"] = proxy.LastExitIp, proxy.LastCountry
+	view["last_region"], view["last_city"] = proxy.LastRegion, proxy.LastCity
+	if proxy.LastLatencyMs != nil {
+		view["last_latency_ms"] = *proxy.LastLatencyMs
+	}
 }
 
 // nodeGroupMembership maps each node's mihomo_node endpoint to the egress
@@ -1383,6 +1438,9 @@ type clashSubscriptionRequest struct {
 	// Preview runs the import parse and reports nodes and groups without
 	// writing anything, so the dialog can preview before committing.
 	Preview bool `json:"preview"`
+	// Refresh downloads the stored link of SubscriptionID again; the other
+	// fields are ignored.
+	Refresh bool `json:"refresh"`
 }
 
 func ImportManagedClash(c *gin.Context) {
@@ -1410,15 +1468,21 @@ func ImportManagedClash(c *gin.Context) {
 		common.ApiSuccess(c, preview)
 		return
 	}
-	result, err := service.ImportClashSubscription(c.Request.Context(), service.ClashSubscriptionImport{
-		SubscriptionID: request.SubscriptionID, Name: request.Name, Source: request.Source,
-		URL: request.URL, Data: []byte(request.Data), GroupSelection: request.GroupSelection,
-	})
+	var result *service.ClashImportResult
+	var err error
+	if request.Refresh {
+		result, err = service.RefreshClashSubscription(c.Request.Context(), request.SubscriptionID)
+	} else {
+		result, err = service.ImportClashSubscription(c.Request.Context(), service.ClashSubscriptionImport{
+			SubscriptionID: request.SubscriptionID, Name: request.Name, Source: request.Source,
+			URL: request.URL, Data: []byte(request.Data), GroupSelection: request.GroupSelection,
+		})
+	}
 	if err != nil {
 		proxyWriteError(c, err)
 		return
 	}
-	if err := recordProxyActionAudit(c, "subscription_import", map[string]any{"subscription_id": result.SubscriptionID,
+	if err := recordProxyActionAudit(c, "subscription_import", map[string]any{"subscription_id": result.SubscriptionID, "refresh": request.Refresh,
 		"created": result.Created, "updated": result.Updated, "unsupported": len(result.Unsupported),
 		"groups_created": result.GroupsCreated, "groups_updated": result.GroupsUpdated}); err != nil {
 		proxyWriteError(c, err)

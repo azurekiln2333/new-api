@@ -2930,3 +2930,79 @@ proxy-groups:
 	require.NoError(t, err)
 	require.Len(t, ids, 2, "a group that already existed and is omitted from group_selection is still synced")
 }
+
+func TestManagedProxySubscriptionRefreshUsesTheStoredLinkAndKeepsDeclinedGroupsOut(t *testing.T) {
+	managedProxyStoreFixture(t)
+	const link = "https://airport.invalid/sub?token=synthetic-link-token"
+	source := `proxies:
+  - {name: HK-1, type: ss, server: hk.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk}
+  - {name: US-1, type: ss, server: us.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-us}
+proxy-groups:
+  - {name: HK, type: select, proxies: [HK-1]}
+  - {name: US, type: select, proxies: [US-1]}
+`
+	var asked []string
+	var outage error
+	previous := fetchClashSource
+	fetchClashSource = func(_ context.Context, address string) ([]byte, error) {
+		asked = append(asked, address)
+		return []byte(source), outage
+	}
+	t.Cleanup(func() { fetchClashSource = previous })
+	first, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Airport", Source: "url", URL: link, GroupSelection: []string{"HK"}})
+	require.NoError(t, err)
+	groups := egressGroupsBySource(t, first.SubscriptionID)
+	require.Contains(t, groups, "HK")
+	require.NotContains(t, groups, "US")
+
+	source = `proxies:
+  - {name: HK-1, type: ss, server: hk.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk}
+  - {name: HK-2, type: ss, server: hk2.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-hk2}
+  - {name: US-1, type: ss, server: us.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-us}
+proxy-groups:
+  - {name: HK, type: select, proxies: [HK-1, HK-2]}
+  - {name: US, type: select, proxies: [US-1]}
+  - {name: JP, type: select, proxies: [HK-2]}
+`
+	// The preview of an update tells which groups the subscription already owns
+	// and leaves the declined one unticked.
+	preview, err := PreviewClashSubscription(t.Context(), ClashSubscriptionImport{SubscriptionID: first.SubscriptionID, Name: "Airport", Source: "file", Data: []byte(source)})
+	require.NoError(t, err)
+	plan := map[string]ClashGroupPlanEntry{}
+	for _, entry := range preview.GroupPlan {
+		plan[entry.Source] = entry
+	}
+	assert.True(t, plan["HK"].Exists && plan["HK"].Selected && !plan["HK"].Renamed)
+	assert.Equal(t, groups["HK"].Name, plan["HK"].Name)
+	assert.False(t, plan["US"].Exists || plan["US"].Selected)
+	assert.True(t, !plan["JP"].Exists && plan["JP"].Selected)
+
+	refreshed, err := RefreshClashSubscription(t.Context(), first.SubscriptionID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{link, link}, asked, "a refresh downloads the link given at import")
+	assert.Equal(t, 1, refreshed.Created)
+	groups = egressGroupsBySource(t, first.SubscriptionID)
+	assert.Contains(t, groups, "JP", "a group new to the source is added")
+	assert.NotContains(t, groups, "US", "a group left out at import stays out")
+	members, err := model.EgressGroupEndpointIDs(t.Context(), groups["HK"].Id)
+	require.NoError(t, err)
+	assert.Len(t, members, 2)
+
+	outage = &ClashSourceError{Class: "timeout"}
+	before, err := model.GetProxySubscription(t.Context(), first.SubscriptionID)
+	require.NoError(t, err)
+	_, err = RefreshClashSubscription(t.Context(), first.SubscriptionID)
+	var failure *ClashSourceError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, "timeout", failure.Class)
+	assert.NotContains(t, err.Error(), "synthetic-link-token")
+	kept, err := model.GetProxySubscription(t.Context(), first.SubscriptionID)
+	require.NoError(t, err)
+	assert.Equal(t, before.LastFetchedAt, kept.LastFetchedAt)
+	assert.Equal(t, before.NodeCount, kept.NodeCount)
+
+	file, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Local", Source: "file", Data: []byte(source)})
+	require.NoError(t, err)
+	_, err = RefreshClashSubscription(t.Context(), file.SubscriptionID)
+	assert.ErrorIs(t, err, ErrClashSubscriptionInvalid, "an uploaded file has no link to download")
+}

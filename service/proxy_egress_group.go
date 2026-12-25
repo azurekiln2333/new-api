@@ -32,13 +32,28 @@ func PreviewClashSubscription(ctx context.Context, input ClashSubscriptionImport
 			preview.Unsupported = append(preview.Unsupported, ClashUnsupportedNode{Name: node.Name, Type: node.Type, Reason: node.UnsupportedReason})
 		}
 	}
-	// Existing group names only decide collisions; nothing is written.
+	known := map[string]bool{}
+	if input.SubscriptionID > 0 {
+		subscription, err := model.GetProxySubscription(ctx, input.SubscriptionID)
+		if err != nil {
+			return nil, err
+		}
+		if known, err = clashGroupNames(subscription); err != nil {
+			return nil, err
+		}
+	}
+	// Existing groups only decide collisions and updates; nothing is written.
 	existingNames := map[string]bool{}
+	ownedNames := map[string]string{}
 	if model.DB != nil {
 		var groups []model.EgressGroup
-		if model.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Select("id", "name", "name_key").Find(&groups).Error == nil {
+		if model.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
+			Select("id", "name", "name_key", "source_subscription_id", "source_name_key").Find(&groups).Error == nil {
 			for _, group := range groups {
 				existingNames[group.NameKey] = true
+				if input.SubscriptionID > 0 && group.SourceSubscriptionId == input.SubscriptionID && group.SourceNameKey != "" {
+					ownedNames[group.SourceNameKey] = group.Name
+				}
 			}
 		}
 	}
@@ -48,8 +63,15 @@ func PreviewClashSubscription(ctx context.Context, input ClashSubscriptionImport
 			preview.UnsupportedGroups = append(preview.UnsupportedGroups, ClashUnsupportedGroup{Name: result.entry.Source, Reason: result.reason})
 			continue
 		}
-		result.entry.Members = len(result.endpointIDs)
-		preview.GroupPlan = append(preview.GroupPlan, result.entry)
+		entry := result.entry
+		entry.Members = len(result.endpointIDs)
+		if name, owned := ownedNames[exportedEgressGroupKey(entry.Source)]; owned {
+			entry.Name, entry.Exists, entry.Renamed = name, true, false
+		}
+		// A group the subscription had before without an exit group was left
+		// out by the administrator, so an update does not offer it ticked.
+		entry.Selected = entry.Exists || !known[entry.Source]
+		preview.GroupPlan = append(preview.GroupPlan, entry)
 	}
 	return preview, nil
 }
