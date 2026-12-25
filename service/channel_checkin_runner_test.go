@@ -263,29 +263,33 @@ func TestRunDueChannelCheckinsStopsOnRequiresHumanAndKeepsStateReadOnly(t *testi
 	assert.Empty(t, stored.PendingAction)
 }
 
-func TestRunDueChannelCheckinsRenewsOnceOnExpiredAndNeverReportsCredentialAsHuman(t *testing.T) {
+func TestRunDueChannelCheckinsReportsWhyAHumanIsNeeded(t *testing.T) {
 	cases := []struct {
 		name       string
 		outcomes   []error
 		wantResult string
+		wantReason string
 		wantChecks int
 	}{
 		{
-			name:       "expired token is not a human challenge",
+			name:       "session that could not be renewed asks for the credentials",
 			outcomes:   []error{ErrChannelCheckinCredentialExpired},
-			wantResult: ChannelCheckinResultUnavailable,
+			wantResult: ChannelCheckinResultRequiresHuman,
+			wantReason: ChannelCheckinHumanReasonCredentialsInvalid,
 			wantChecks: 1,
 		},
 		{
 			name:       "human challenge is terminal",
 			outcomes:   []error{ErrChannelCheckinRequiresHuman},
 			wantResult: ChannelCheckinResultRequiresHuman,
+			wantReason: ChannelCheckinHumanReasonCodeRequired,
 			wantChecks: 1,
 		},
 		{
-			name:       "unusable credential is not a human challenge",
+			name:       "rejected credential asks for the credentials",
 			outcomes:   []error{ErrChannelCheckinCredential},
-			wantResult: ChannelCheckinResultUnavailable,
+			wantResult: ChannelCheckinResultRequiresHuman,
+			wantReason: ChannelCheckinHumanReasonCredentialsInvalid,
 			wantChecks: 1,
 		},
 	}
@@ -307,6 +311,8 @@ func TestRunDueChannelCheckinsRenewsOnceOnExpiredAndNeverReportsCredentialAsHuma
 			var stored model.ChannelCheckinState
 			require.NoError(t, model.DB.First(&stored, state.ChannelID).Error)
 			assert.Equal(t, tc.wantResult, stored.Result)
+			assert.Equal(t, tc.wantReason, stored.HumanReason)
+			assert.Greater(t, stored.NextRunAt, time.Now().Unix(), "the daily plan moves on")
 			assert.Zero(t, executor.submits, "a check never posts a claim")
 		})
 	}

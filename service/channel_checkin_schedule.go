@@ -1,16 +1,25 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
+	"strings"
 	"time"
 	_ "time/tzdata"
 
 	"github.com/QuantumNous/new-api/model"
+	"gorm.io/gorm"
 )
 
 const maxChannelCheckinJitterSeconds = 120 * 60
+
+// ErrChannelCheckinScheduleInvalid reports a schedule value the caller must
+// correct: a malformed daily time, an unknown time zone or an out-of-range
+// jitter.
+var ErrChannelCheckinScheduleInvalid = errors.New("invalid channel check-in schedule")
 
 // NextChannelCheckinRun returns the nominal local calendar day and the next
 // scheduled Unix timestamp. Existing plans are returned unchanged so a restart
@@ -90,6 +99,87 @@ func NextChannelCheckinRun(state model.ChannelCheckinState, now time.Time, rando
 	}
 
 	return "", 0, errors.New("could not calculate a future channel check-in run")
+}
+
+// ValidateChannelCheckinSchedule normalizes and validates the schedule fields
+// of the PUT schedule contract. daily_time is a 24-hour "HH:MM" clock, time_zone
+// is an explicit IANA name (never the server's local zone), jitter_minutes is a
+// whole number of minutes from 0 through 120, and paused is the explicit pause
+// flag. The error wraps ErrChannelCheckinScheduleInvalid.
+func ValidateChannelCheckinSchedule(dailyTime, timeZone string, jitterMinutes int, paused bool) (model.ChannelCheckinSchedule, error) {
+	timeZone = strings.TrimSpace(timeZone)
+	dailyTime = strings.TrimSpace(dailyTime)
+	if timeZone == "" || timeZone == "Local" {
+		return model.ChannelCheckinSchedule{}, fmt.Errorf("%w: invalid time_zone", ErrChannelCheckinScheduleInvalid)
+	}
+	if _, err := time.LoadLocation(timeZone); err != nil {
+		return model.ChannelCheckinSchedule{}, fmt.Errorf("%w: unknown time_zone", ErrChannelCheckinScheduleInvalid)
+	}
+	if len(dailyTime) != 5 || dailyTime[2] != ':' || dailyTime[0] < '0' || dailyTime[0] > '2' || dailyTime[1] < '0' || dailyTime[1] > '9' ||
+		dailyTime[3] < '0' || dailyTime[3] > '5' || dailyTime[4] < '0' || dailyTime[4] > '9' {
+		return model.ChannelCheckinSchedule{}, fmt.Errorf("%w: daily_time must be HH:MM", ErrChannelCheckinScheduleInvalid)
+	}
+	if hour := int(dailyTime[0]-'0')*10 + int(dailyTime[1]-'0'); hour > 23 {
+		return model.ChannelCheckinSchedule{}, fmt.Errorf("%w: daily_time must be HH:MM", ErrChannelCheckinScheduleInvalid)
+	}
+	if jitterMinutes < 0 || jitterMinutes > maxChannelCheckinJitterSeconds/60 {
+		return model.ChannelCheckinSchedule{}, fmt.Errorf("%w: jitter_minutes must be between 0 and 120", ErrChannelCheckinScheduleInvalid)
+	}
+	return model.ChannelCheckinSchedule{DailyTime: dailyTime, TimeZone: timeZone, JitterSeconds: jitterMinutes * 60, Paused: paused}, nil
+}
+
+// SaveChannelCheckinSchedule replaces the automatic plan of a channel's live
+// binding. Saving always computes a fresh next run with NextChannelCheckinRun,
+// so a changed clock, zone or jitter takes effect and a resumed paused plan
+// starts from now (no past day is made up). A paused plan stores its clock and
+// zone with an empty next run. A check-in that is already running settles
+// against the plan version it read and cannot overwrite the saved plan or
+// clear its pause. The channel row is re-read inside the transaction, so the
+// stored binding must still belong to the current site type and canonical URL.
+func SaveChannelCheckinSchedule(ctx context.Context, channel *model.Channel, schedule model.ChannelCheckinSchedule, now time.Time, meta model.CheckinAuditMeta) (model.ChannelCheckinState, error) {
+	if channel == nil || channel.Id <= 0 {
+		return model.ChannelCheckinState{}, ErrChannelCheckinNotConfigured
+	}
+	siteType := channel.SiteTypeValue()
+	siteURL := ChannelSiteURL(channel)
+	if (siteType != "newapi" && siteType != "sub2api") || siteURL == "" {
+		return model.ChannelCheckinState{}, ErrChannelCheckinNotConfigured
+	}
+	var state model.ChannelCheckinState
+	err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		projection, ok, err := model.LockedChannelCheckinProjection(tx, channel.Id)
+		if err != nil {
+			return err
+		}
+		if !ok || projection.SiteType != siteType || projection.SiteURL != siteURL {
+			return ErrChannelCheckinNotConfigured
+		}
+		state, err = model.SaveChannelCheckinSchedule(tx, channel.Id, schedule, now.Unix(), func(next model.ChannelCheckinState) (string, int64, error) {
+			if next.Paused {
+				return "", 0, nil
+			}
+			// A saved plan never reuses the persisted slot or the day limit of
+			// the plan it replaces.
+			next.ScheduledDay, next.NextRunAt = "", 0
+			return NextChannelCheckinRun(next, now, rand.Float64)
+		}, meta)
+		if errors.Is(err, model.ErrChannelCheckinBindingInvalid) {
+			return ErrChannelCheckinNotConfigured
+		}
+		if err != nil {
+			return err
+		}
+		// The stored binding must name the same site as the channel row; a
+		// stale row from a site change cannot be rewritten under the new URL.
+		if state.AccountID <= 0 || state.BindingID == "" || state.SiteURL != siteURL || !state.IsCanonicalChannelCheckinSite() {
+			return ErrChannelCheckinNotConfigured
+		}
+		return nil
+	})
+	if err != nil {
+		return model.ChannelCheckinState{}, err
+	}
+	return state, nil
 }
 
 // channelCheckinWallTimeUTC resolves a local wall time with explicit behavior

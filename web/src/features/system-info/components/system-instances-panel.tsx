@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   Loader2,
+  Power,
+  PowerOff,
   RefreshCw,
   ServerCog,
   Trash2,
@@ -84,6 +86,7 @@ import {
   getNodeUpdateTargets,
   getSecretBoxStatus,
   listSystemInstances,
+  setEdgeInstanceDisabled,
 } from '../api'
 import { useNodeSync } from '../hooks/use-node-sync'
 import {
@@ -129,6 +132,9 @@ const STATUS_DOT_CLASS_NAME: Record<SystemInstanceStatus, string> = {
   online: 'bg-emerald-500',
   stale: 'bg-amber-500',
 }
+
+const DISABLED_BADGE_CLASS =
+  'bg-muted text-muted-foreground dark:bg-input/30 dark:text-muted-foreground border-transparent'
 
 // Segmented status filter: the chosen item is raised on a muted track.
 
@@ -341,12 +347,61 @@ function SecretBoxStatusAlert(props: SecretBoxStatusAlertProps) {
 
 type SystemInstancesTableProps = {
   canWrite: boolean
+  isRoot: boolean
+  isLocalMaster: (instance: SystemInstance) => boolean
   instances: SystemInstance[]
   selfNodeName: string
   sync?: NodeSync
   deletingNodeName: string | null
   isDeletingInstance: boolean
+  isTogglingInstance: boolean
   onDeleteStaleInstance: (instance: SystemInstance) => void
+  onToggleDisabled: (instance: SystemInstance) => void
+}
+
+function InstanceDisableButton(props: {
+  instance: SystemInstance
+  isBusy: boolean
+  isLocalMaster: boolean
+  onToggle: (instance: SystemInstance) => void
+}) {
+  const { t } = useTranslation()
+  const disabled = props.instance.disabled === true
+  const label = disabled ? t('Restore instance') : t('Disable instance')
+  const blocked = props.isLocalMaster && !disabled
+  const tone = disabled
+    ? 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
+    : 'text-destructive hover:text-destructive'
+  let icon = <PowerOff className='size-4' aria-hidden='true' />
+  if (props.isBusy) {
+    icon = <Loader2 className='size-4 animate-spin' aria-hidden='true' />
+  } else if (disabled) {
+    icon = <Power className='size-4' aria-hidden='true' />
+  }
+  return (
+    <TooltipProvider delay={100}>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type='button'
+              variant='ghost'
+              size='icon-sm'
+              onClick={() => props.onToggle(props.instance)}
+              disabled={props.isBusy || blocked}
+              aria-label={label}
+              className={tone}
+            >
+              {icon}
+            </Button>
+          }
+        />
+        <TooltipContent>
+          {blocked ? t('The local master cannot be disabled') : label}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
 }
 
 function InstanceIdentity({
@@ -375,6 +430,14 @@ function InstanceIdentity({
           <span className='truncate text-sm font-medium'>
             {getNodeName(instance)}
           </span>
+          {instance.disabled && (
+            <Badge
+              variant='secondary'
+              className={cn('shrink-0', DISABLED_BADGE_CLASS)}
+            >
+              {t('Disabled')}
+            </Badge>
+          )}
           {master && (
             <Badge
               variant='outline'
@@ -659,8 +722,20 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   )}
                 </TableCell>
                 <TableCell className='py-2.5 pr-4 text-right align-middle'>
-                  {props.canWrite && instance.status === 'stale' ? (
-                    <div className='flex items-center justify-end gap-1'>
+                  <div className='flex items-center justify-end gap-1'>
+                    {props.canWrite && props.isRoot && (
+                      <InstanceDisableButton
+                        instance={instance}
+                        isBusy={
+                          props.isDeletingInstance ||
+                          isDeletingThisInstance ||
+                          props.isTogglingInstance
+                        }
+                        isLocalMaster={props.isLocalMaster(instance)}
+                        onToggle={props.onToggleDisabled}
+                      />
+                    )}
+                    {props.canWrite && instance.status === 'stale' ? (
                       <TooltipProvider delay={100}>
                         <Tooltip>
                           <TooltipTrigger
@@ -695,10 +770,12 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                           </TooltipContent>
                         </Tooltip>
                       </TooltipProvider>
-                    </div>
-                  ) : (
-                    <span className='text-muted-foreground text-xs'>-</span>
-                  )}
+                    ) : (
+                      !(props.canWrite && props.isRoot) && (
+                        <span className='text-muted-foreground text-xs'>-</span>
+                      )
+                    )}
+                  </div>
                 </TableCell>
               </TableRow>
             )
@@ -837,6 +914,14 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
                 />
               )}
             </div>
+            {props.canWrite && props.isRoot && (
+              <InstanceDisableButton
+                instance={instance}
+                isBusy={props.isDeletingInstance || props.isTogglingInstance}
+                isLocalMaster={props.isLocalMaster(instance)}
+                onToggle={props.onToggleDisabled}
+              />
+            )}
             {instance.status === 'stale' && (
               <div className='flex items-center justify-end gap-1 border-t pt-3'>
                 <TooltipProvider delay={100}>
@@ -889,6 +974,8 @@ export function SystemInstancesPanel() {
   const visibility = usePollingVisibility<HTMLElement>()
   const queryClient = useQueryClient()
   const [deleteTarget, setDeleteTarget] = useState<SystemInstance | null>(null)
+  const [toggleTarget, setToggleTarget] = useState<SystemInstance | null>(null)
+  const [togglingNodeName, setTogglingNodeName] = useState<string | null>(null)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const isRoot =
     useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
@@ -1004,8 +1091,58 @@ export function SystemInstancesPanel() {
     },
   })
 
+  const toggleDisabledMutation = useMutation({
+    mutationFn: async (target: SystemInstance) => {
+      const nextDisabled = !(target.disabled === true)
+      const res = await setEdgeInstanceDisabled(target.node_name, nextDisabled)
+      if (!res.success) {
+        throw createServerError(res, t('Operation failed'))
+      }
+      return nextDisabled
+    },
+    onMutate: (target) => {
+      setTogglingNodeName(target.node_name)
+    },
+    onSuccess: async (nextDisabled) => {
+      toast.success(
+        nextDisabled ? t('Instance disabled') : t('Instance restored')
+      )
+      await invalidateInstances()
+      setToggleTarget(null)
+    },
+    onError: (error) => {
+      handleServerError(error, t('Operation failed'))
+      void invalidateInstances()
+    },
+    onSettled: () => {
+      setTogglingNodeName(null)
+    },
+  })
+
   const isMutatingInstance =
     deletingNodeName !== null || deleteStaleInstanceMutation.isPending
+
+  const isLocalMaster = (instance: SystemInstance) =>
+    instance.info?.role?.is_master === true
+
+  const toggleName = toggleTarget ? getNodeName(toggleTarget) : ''
+  let toggleDesc = ''
+  if (toggleTarget) {
+    toggleDesc =
+      toggleTarget.disabled === true
+        ? t(
+            'Restore instance "{{name}}"? Edge-node calls from this instance will be accepted again.',
+            { name: toggleName }
+          )
+        : t(
+            'Disable instance "{{name}}"? Every edge-node call from this instance will be refused immediately.',
+            { name: toggleName }
+          )
+  }
+  const requestToggleDisabled = (instance: SystemInstance) => {
+    if (instance.disabled !== true && isLocalMaster(instance)) return
+    setToggleTarget(instance)
+  }
 
   const InstanceList = mobile ? SystemInstancesMobileCards : SystemInstancesList
   let instancesContent: ReactNode
@@ -1074,6 +1211,8 @@ export function SystemInstancesPanel() {
       <div className='p-4 sm:p-5'>
         <InstanceList
           canWrite={canWrite}
+          isRoot={isRoot}
+          isLocalMaster={isLocalMaster}
           instances={visibleInstances}
           selfNodeName={selfNodeName}
           sync={syncQuery.data}
@@ -1081,7 +1220,9 @@ export function SystemInstancesPanel() {
           isDeletingInstance={
             isMutatingInstance || deleteStaleInstancesMutation.isPending
           }
+          isTogglingInstance={togglingNodeName !== null}
           onDeleteStaleInstance={setDeleteTarget}
+          onToggleDisabled={requestToggleDisabled}
         />
       </div>
     )
@@ -1250,6 +1391,27 @@ export function SystemInstancesPanel() {
           handleConfirm={() => {
             if (!deleteTarget) return
             deleteStaleInstanceMutation.mutate(deleteTarget.node_name)
+          }}
+        />
+      )}
+      {canWrite && (
+        <ConfirmDialog
+          open={toggleTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setToggleTarget(null)
+          }}
+          title={
+            toggleTarget?.disabled
+              ? t('Restore instance')
+              : t('Disable instance')
+          }
+          desc={toggleDesc}
+          destructive={toggleTarget ? toggleTarget.disabled !== true : false}
+          isLoading={toggleDisabledMutation.isPending}
+          confirmText={toggleTarget?.disabled ? t('Restore') : t('Disable')}
+          handleConfirm={() => {
+            if (!toggleTarget) return
+            toggleDisabledMutation.mutate(toggleTarget)
           }}
         />
       )}

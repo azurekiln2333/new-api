@@ -41,6 +41,14 @@ type ChannelCheckinState struct {
 	// re-checked at a fixed spaced interval.
 	ReviewNextRunAt int64 `gorm:"not null;default:0;index"`
 	RetryCount      int
+	// Paused stops automatic check-ins (due claims, the due-time check and
+	// post-settlement rearming) while manual check-ins and renewal continue.
+	// Non-null default false keeps migrated rows unpaused on every dialect.
+	Paused bool `gorm:"not null;default:false"`
+	// HumanReason is the requires_human cause recorded with the last result:
+	// code_required, site_challenge or credentials_invalid. Empty unless the
+	// result is requires_human.
+	HumanReason     string `gorm:"type:varchar(32);not null;default:''"`
 	PendingAction   string `gorm:"type:varchar(16);index"`
 	RequestID       string `gorm:"type:varchar(128)"`
 	RequestedBy     int
@@ -351,6 +359,7 @@ func SaveChannelCheckinBinding(tx *gorm.DB, channelID, accountID int, siteType, 
 		next.JitterSeconds = 0
 	}
 	next.PendingAction, next.RequestID, next.RequestedBy = "", "", 0
+	next.Paused, next.HumanReason = false, ""
 	next.Result, next.ScheduledDay, next.NextRunAt, next.PendingNextRunAt, next.ReviewNextRunAt = "", "", 0, 0, 0
 	next.RetryCount, next.LastCheckedAt, next.LastConfirmedAt = 0, 0, 0
 	next.Balance, next.BalanceUnit = nil, ""
@@ -368,7 +377,7 @@ func SaveChannelCheckinBinding(tx *gorm.DB, channelID, accountID int, siteType, 
 				"account_id": next.AccountID, "binding_id": next.BindingID, "site_url": next.SiteURL,
 				"time_zone": next.TimeZone, "daily_time": next.DailyTime, "jitter_seconds": next.JitterSeconds,
 				"scheduled_day": next.ScheduledDay, "next_run_at": next.NextRunAt, "pending_next_run_at": 0, "review_next_run_at": 0,
-				"plan_version": next.PlanVersion, "retry_count": 0, "pending_action": "", "request_id": "", "requested_by": 0,
+				"plan_version": next.PlanVersion, "retry_count": 0, "paused": false, "human_reason": "", "pending_action": "", "request_id": "", "requested_by": 0,
 				"last_checked_at": 0, "last_confirmed_at": 0, "result": "", "balance": nil, "balance_unit": "",
 			})
 		if res.Error != nil {
@@ -451,6 +460,68 @@ func confirmChannelCheckinBindingTx(tx *gorm.DB, channelID, accountID int, siteT
 		return ErrChannelCheckinBindingInvalid
 	}
 	return nil
+}
+
+// ChannelCheckinSchedule is the automatic plan saved for one binding. All
+// fields are required by the caller; the model validates what it stores.
+type ChannelCheckinSchedule struct {
+	DailyTime     string
+	TimeZone      string
+	JitterSeconds int
+	Paused        bool
+}
+
+// SaveChannelCheckinSchedule replaces the automatic plan of the live binding.
+// computeSchedule receives the row with the new plan applied and returns the
+// next nominal day and timestamp (empty when paused, so nothing is armed
+// while paused). The row is rewritten only while it still holds the plan
+// version, binding ID and account read here, and the audit commits with it.
+// The caller locked the channel row inside tx and verified the binding and
+// channel site first.
+func SaveChannelCheckinSchedule(tx *gorm.DB, channelID int, schedule ChannelCheckinSchedule, now int64, computeSchedule func(ChannelCheckinState) (string, int64, error), meta CheckinAuditMeta) (ChannelCheckinState, error) {
+	var state ChannelCheckinState
+	if err := tx.Where("channel_id = ?", channelID).Take(&state).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return state, ErrChannelCheckinBindingInvalid
+		}
+		return state, err
+	}
+	if state.AccountID <= 0 || state.BindingID == "" || !state.IsCanonicalChannelCheckinSite() {
+		return state, ErrChannelCheckinBindingInvalid
+	}
+	next := state
+	next.DailyTime, next.TimeZone, next.JitterSeconds, next.Paused = schedule.DailyTime, schedule.TimeZone, schedule.JitterSeconds, schedule.Paused
+	day, runAt, err := computeSchedule(next)
+	if err != nil {
+		return state, err
+	}
+	nextVersion := state.PlanVersion + 1
+	res := tx.Model(&ChannelCheckinState{}).
+		Where("channel_id = ? AND binding_id = ? AND account_id = ? AND plan_version = ?", state.ChannelID, state.BindingID, state.AccountID, state.PlanVersion).
+		Updates(map[string]any{
+			"daily_time": schedule.DailyTime, "time_zone": schedule.TimeZone, "jitter_seconds": schedule.JitterSeconds,
+			"paused": schedule.Paused, "scheduled_day": day, "next_run_at": runAt, "plan_version": nextVersion,
+			// A saved plan supersedes any queued retry or review slot; a manual
+			// request that is still pending keeps its own queue fields.
+			"review_next_run_at": 0, "retry_count": 0,
+		})
+	if res.Error != nil {
+		return state, res.Error
+	}
+	if res.RowsAffected != 1 {
+		return state, ErrChannelCheckinBindingInvalid
+	}
+	state.DailyTime, state.TimeZone, state.JitterSeconds = schedule.DailyTime, schedule.TimeZone, schedule.JitterSeconds
+	state.Paused, state.ScheduledDay, state.NextRunAt, state.PlanVersion = schedule.Paused, day, runAt, nextVersion
+	state.ReviewNextRunAt, state.RetryCount = 0, 0
+	if err := RecordChannelCheckinAuditTx(tx, meta, "channel.checkin.schedule", "", true, "Channel check-in schedule saved", map[string]any{
+		"channel_id": channelID, "account_id": state.AccountID, "daily_time": state.DailyTime, "time_zone": state.TimeZone,
+		"jitter_minutes": state.JitterSeconds / 60, "paused": state.Paused, "scheduled_day": state.ScheduledDay,
+		"next_run_at": state.NextRunAt, "plan_version": state.PlanVersion, "at": now,
+	}, now); err != nil {
+		return state, err
+	}
+	return state, nil
 }
 
 // CheckinQueueInput is one durable manual request to queue.

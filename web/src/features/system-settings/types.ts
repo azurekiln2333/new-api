@@ -438,6 +438,7 @@ export type OperationsSettings = {
   'log_setting.request_content_enabled': boolean
   'log_setting.request_content_max_bytes': number
   'log_setting.request_content_capacity_bytes': number
+  'log_setting.total_capacity_bytes': number
   'log_setting.record_ip_enabled': boolean
   'system_task_setting.retention_days': number
   'performance_setting.disk_cache_enabled': boolean
@@ -490,6 +491,34 @@ export type UsageEventRetentionData = {
   raw_boundary: number
 }
 
+export type LogTotalCapacityStatus = {
+  used_bytes: number | null
+  disk_bytes: number | null
+  limit_bytes: number
+  protected_bytes: number
+  measured_at: number
+  measurement_failed_at: number
+  last_sweep_at: number
+  reason:
+    | 'not_run'
+    | 'unlimited'
+    | 'below_limit'
+    | 'swept'
+    | 'unmeasurable'
+    | 'blocked'
+    | 'protected_over_limit'
+    | 'measurement_failed'
+    | 'batch_limit'
+    | 'context_done'
+  blocked_rows: number
+  deleted_logs: number
+  deleted_events: number
+  deleted_contents: number
+  engine: string
+  target_percent: number
+  unmeasured_table?: string
+}
+
 export type LogStorageSummaryData = {
   tables: {
     name: string
@@ -502,6 +531,7 @@ export type LogStorageSummaryData = {
   capture_enabled_override: boolean
   capture_max_bytes_override: boolean
   request_content_capacity: LogRequestCapacityStatus
+  total_capacity: LogTotalCapacityStatus
   usage_event_retention: UsageEventRetentionData | null
 }
 

@@ -40,6 +40,7 @@ import type {
   ClearAuditResult,
   InterceptionFilters,
   InterceptionsData,
+  PrehashPage,
   SensitiveChangesData,
 } from './types'
 
@@ -273,6 +274,102 @@ export async function updateAuditRetention(
     }
   )
   return unwrap(response.data, t('Failed to update audit retention'))
+}
+
+/** Reverse one automatic ban after the root operator passed step-up. */
+export async function unbanAuditUser(
+  userId: number,
+  proofToken: string,
+  signal?: AbortSignal
+): Promise<{ user_id: number; username: string; status: number }> {
+  const response = await api.post<
+    ApiEnvelope<{ user_id: number; username: string; status: number }>
+  >(
+    `${BASE}/unban`,
+    { user_id: userId },
+    {
+      headers: { 'X-Security-Proof': proofToken },
+      singleUseAuthorization: true,
+      signal,
+      skipErrorHandler: true,
+    }
+  )
+  return unwrap(response.data, t('Failed to unban the account'))
+}
+
+/** One page of the global flagged message digest list, newest first. */
+export async function listPrehash(
+  options: {
+    p?: number
+    page_size?: number
+    source?: string
+    category?: string
+  } = {},
+  signal?: AbortSignal
+): Promise<PrehashPage> {
+  const response = await api.get<ApiEnvelope<PrehashPage>>(`${BASE}/prehash`, {
+    params: options,
+    signal,
+    disableDuplicate: true,
+  })
+  return unwrap(response.data, t('Failed to load flagged messages'))
+}
+
+/** Remove one digest after the root operator passed step-up for that digest. */
+export async function deletePrehash(
+  hash: string,
+  proofToken: string,
+  signal?: AbortSignal
+): Promise<{ hash: string; deleted: boolean }> {
+  const response = await api.delete<
+    ApiEnvelope<{ hash: string; deleted: boolean }>
+  >(`${BASE}/prehash/${encodeURIComponent(hash)}`, {
+    headers: { 'X-Security-Proof': proofToken },
+    singleUseAuthorization: true,
+    signal,
+    skipErrorHandler: true,
+  })
+  return unwrap(response.data, t('Failed to remove the flagged message'))
+}
+
+/** Empty the whole flagged list after the root operator passed step-up. */
+export async function clearPrehash(
+  proofToken: string,
+  signal?: AbortSignal
+): Promise<{ removed: number }> {
+  const response = await api.post<ApiEnvelope<{ removed: number }>>(
+    `${BASE}/prehash/clear`,
+    {},
+    {
+      headers: { 'X-Security-Proof': proofToken },
+      singleUseAuthorization: true,
+      signal,
+      skipErrorHandler: true,
+    }
+  )
+  return unwrap(response.data, t('Failed to clear flagged messages'))
+}
+
+/** Confirm one message onto the global list after the root operator passed step-up. */
+export async function admitPrehash(
+  text: string,
+  category: string,
+  proofToken: string,
+  signal?: AbortSignal
+): Promise<{ hash: string; admitted: boolean }> {
+  const response = await api.post<
+    ApiEnvelope<{ hash: string; admitted: boolean }>
+  >(
+    `${BASE}/prehash/admit`,
+    { text, category },
+    {
+      headers: { 'X-Security-Proof': proofToken },
+      singleUseAuthorization: true,
+      signal,
+      skipErrorHandler: true,
+    }
+  )
+  return unwrap(response.data, t('Failed to admit the flagged message'))
 }
 
 /** Read `filename=...` (or `filename*=UTF-8''...`) from a Content-Disposition. */

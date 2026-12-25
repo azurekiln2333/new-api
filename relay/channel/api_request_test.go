@@ -207,6 +207,38 @@ func TestNewTaskAPIRequestInheritsClientCancellation(t *testing.T) {
 	require.ErrorIs(t, upstream.Context().Err(), context.Canceled)
 }
 
+// TestAPIRequestRefusesBoundChannelWithoutEgressPath proves the relay entry
+// point resolves its client through the channel egress entry point and never
+// falls back to a direct dial when the bound policy cannot be honored. Before
+// this wiring, doRequest dialed directly and this test's transport call was the
+// only hit.
+func TestAPIRequestRefusesBoundChannelWithoutEgressPath(t *testing.T) {
+	zero := 0
+	settings := dto.ChannelSettings{UpstreamFirstByteTimeoutSeconds: &zero, EgressNodeMode: dto.EgressNodeModeInclude, EgressNodeRefs: []string{"member:1"}}
+	client, err := service.GetRelayHttpClientWithProxySettings("", dto.ChannelSettings{UpstreamFirstByteTimeoutSeconds: &zero})
+	require.NoError(t, err)
+	previousTransport := client.Transport
+	t.Cleanup(func() { client.Transport = previousTransport })
+	var directCalls int
+	client.Transport = contextRequestTransport(func(*http.Request) (*http.Response, error) {
+		directCalls++
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o"}`))
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 4242, ChannelSetting: settings,
+		ChannelBaseUrl: "https://api.openai.com", UpstreamModelName: "gpt-4o"}}
+
+	_, err = DoApiRequest(contextRequestAdaptor{}, c, info, strings.NewReader(`{"model":"gpt-4o"}`))
+	require.Error(t, err, "a bound channel with no resolvable egress path must fail instead of dialing directly")
+	var gatewayErr *types.NewAPIError
+	if assert.ErrorAs(t, err, &gatewayErr) {
+		assert.Equal(t, "node_egress_unavailable", string(gatewayErr.GetErrorCode()))
+		assert.Equal(t, http.StatusServiceUnavailable, gatewayErr.StatusCode)
+	}
+	assert.Zero(t, directCalls, "the relay must never fall back to the direct client of a bound channel")
+}
+
 func TestProcessHeaderOverride_ChannelTestSkipsPassthroughRules(t *testing.T) {
 	t.Parallel()
 

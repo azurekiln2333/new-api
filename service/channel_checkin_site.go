@@ -24,7 +24,10 @@ const (
 )
 
 var (
-	ErrChannelCheckinRequiresHuman     = errors.New("channel check-in requires human verification")
+	ErrChannelCheckinRequiresHuman = errors.New("channel check-in requires human verification")
+	// ErrChannelCheckinSiteChallenge marks a human challenge the site itself
+	// requires (Turnstile, captcha, passkey) that no submitted code can answer.
+	ErrChannelCheckinSiteChallenge     = errors.New("channel check-in requires a site-side challenge")
 	ErrChannelCheckinAlreadyDone       = errors.New("channel check-in is already complete")
 	ErrChannelCheckinUnavailable       = errors.New("channel check-in is unavailable")
 	ErrChannelCheckinNotConfirmed      = errors.New("channel check-in result is not confirmed")
@@ -121,10 +124,8 @@ func (adapter *channelCheckinSiteAdapter) httpClient(ctx context.Context, target
 }
 
 // directClient is the SSRF-protected client used when the account has no bound
-// proxy. A channel whose egress policy restricts it to cluster nodes wraps the
-// transport with the node egress router (WithNodeEgressTransport), so
-// check-in, login and renewal use the channel's bound egress exactly like
-// relay traffic.
+// proxy. A channel bound to cluster nodes sends check-in, login and renewal
+// through its node with the check-in purpose.
 func (adapter *channelCheckinSiteAdapter) directClient(ctx context.Context, target ChannelCheckinTarget) (*http.Client, error) {
 	client := adapter.client
 	if client == nil {
@@ -147,17 +148,14 @@ func (adapter *channelCheckinSiteAdapter) directClient(ctx context.Context, targ
 	if settings.EgressNodeMode == "" || settings.EgressNodeMode == "direct" {
 		return client, nil
 	}
-	transport := client.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	wrapped, err := WithNodeEgressTransport(WithNodeEgressChannelTest(ctx), target.ChannelID, settings, transport)
+	// Check-in also runs for a disabled channel, like an administrator test.
+	bound, err := ChannelEgressClient(WithNodeEgressChannelTest(ctx), ChannelEgressRequest{
+		ChannelID: target.ChannelID, Settings: settings, Purpose: ChannelEgressCheckin,
+	})
 	if err != nil {
 		return nil, ErrChannelCheckinSiteRequest
 	}
-	clientCopy := *client
-	clientCopy.Transport = wrapped
-	return &clientCopy, nil
+	return bound, nil
 }
 
 // egressProxy resolves the egress node bound to the account of the target, or
@@ -214,7 +212,11 @@ func (adapter *channelCheckinSiteAdapter) CheckStatus(ctx context.Context, targe
 // the runner records it as such.
 func channelCheckinRenewStatus(err error) (ChannelCheckinSiteStatus, error) {
 	if errors.Is(err, ErrChannelCheckinRequiresHuman) {
-		return ChannelCheckinSiteStatus{RequiresHuman: true, Result: "requires_human"}, ErrChannelCheckinRequiresHuman
+		status := ChannelCheckinSiteStatus{RequiresHuman: true, Result: "requires_human"}
+		if errors.Is(err, ErrChannelCheckinSiteChallenge) {
+			status.HumanReason = ChannelCheckinHumanReasonSiteChallenge
+		}
+		return status, err
 	}
 	return ChannelCheckinSiteStatus{}, err
 }
@@ -424,7 +426,7 @@ func parseSub2APICheckinStatus(body []byte, variant string) (ChannelCheckinSiteS
 	data := envelope.Data
 	status := ChannelCheckinSiteStatus{}
 	if channelCheckinRequiresHuman(data) {
-		status.RequiresHuman, status.Result = true, "requires_human"
+		status.RequiresHuman, status.Result, status.HumanReason = true, "requires_human", ChannelCheckinHumanReasonSiteChallenge
 		return status, nil
 	}
 	if raw := data["period_key"]; len(raw) > 0 {
@@ -558,7 +560,7 @@ func parseNewAPICheckinStatus(body []byte) (ChannelCheckinSiteStatus, error) {
 	}
 	if envelope.Success == nil || !*envelope.Success {
 		if channelCheckinHumanMessage(envelope.Message) {
-			return ChannelCheckinSiteStatus{RequiresHuman: true, Result: "requires_human"}, nil
+			return ChannelCheckinSiteStatus{RequiresHuman: true, Result: "requires_human", HumanReason: ChannelCheckinHumanReasonSiteChallenge}, nil
 		}
 		if channelCheckinUnavailableMessage(envelope.Message) {
 			// This repository's own New API reports a disabled check-in as
@@ -573,7 +575,7 @@ func parseNewAPICheckinStatus(body []byte) (ChannelCheckinSiteStatus, error) {
 	data := envelope.Data
 	status := ChannelCheckinSiteStatus{}
 	if channelCheckinRequiresHuman(data) {
-		status.RequiresHuman, status.Result = true, "requires_human"
+		status.RequiresHuman, status.Result, status.HumanReason = true, "requires_human", ChannelCheckinHumanReasonSiteChallenge
 		return status, nil
 	}
 	enabled, hasEnabled := channelCheckinOptionalBool(data["enabled"])
@@ -740,7 +742,7 @@ func (adapter *channelCheckinSiteAdapter) postClaim(ctx context.Context, target 
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		if channelCheckinBodyNeedsHuman(response.Body) {
-			return route, ErrChannelCheckinRequiresHuman
+			return route, channelCheckinSiteChallenge()
 		}
 		if channelCheckinBodyAlreadyDone(response.Body) {
 			return route, ErrChannelCheckinAlreadyDone
@@ -773,7 +775,7 @@ func (adapter *channelCheckinSiteAdapter) postClaim(ctx context.Context, target 
 func channelCheckinResultFromMessage(message string) error {
 	switch {
 	case channelCheckinHumanMessage(message):
-		return ErrChannelCheckinRequiresHuman
+		return channelCheckinSiteChallenge()
 	case channelCheckinAlreadyMessage(message):
 		return ErrChannelCheckinAlreadyDone
 	case channelCheckinUnavailableMessage(message):
@@ -823,14 +825,14 @@ func (adapter *channelCheckinSiteAdapter) getWithRenewal(ctx context.Context, ta
 	rerun, err := adapter.renewAfterRejected(ctx, target, credentials)
 	if err != nil {
 		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
-			return channelCheckinHTTPResult{}, credentials, ErrChannelCheckinRequiresHuman
+			return channelCheckinHTTPResult{}, credentials, err
 		}
 		return channelCheckinHTTPResult{}, credentials, ErrChannelCheckinCredentialExpired
 	}
 	response, err = adapter.get(ctx, target, rerun, endpoint)
 	if err != nil {
 		if errors.Is(err, ErrChannelCheckinRequiresHuman) {
-			return channelCheckinHTTPResult{}, rerun, ErrChannelCheckinRequiresHuman
+			return channelCheckinHTTPResult{}, rerun, err
 		}
 		return channelCheckinHTTPResult{}, rerun, err
 	}
@@ -857,7 +859,7 @@ func (adapter *channelCheckinSiteAdapter) renewAfterRejected(ctx context.Context
 		}
 		lastErr = refreshErr
 		if errors.Is(refreshErr, ErrChannelCheckinRequiresHuman) {
-			return channelCheckinSession{}, ErrChannelCheckinRequiresHuman
+			return channelCheckinSession{}, refreshErr
 		}
 		if !errors.Is(refreshErr, errChannelCheckinRenewAuth) {
 			// A transient site failure neither proves the token revoked nor
@@ -872,7 +874,7 @@ func (adapter *channelCheckinSiteAdapter) renewAfterRejected(ctx context.Context
 		}
 		lastErr = loginErr
 		if errors.Is(loginErr, ErrChannelCheckinRequiresHuman) {
-			return channelCheckinSession{}, ErrChannelCheckinRequiresHuman
+			return channelCheckinSession{}, loginErr
 		}
 	}
 	if lastErr != nil {
@@ -1090,6 +1092,14 @@ func channelCheckinSafePeriod(raw common.RawMessage) string {
 		return ""
 	}
 	return value
+}
+
+// channelCheckinSiteChallenge reports a human challenge the site itself
+// requires. It wraps ErrChannelCheckinRequiresHuman so every existing check
+// still sees a human outcome, while errors.Is on the site challenge lets the
+// summary say that a submitted code cannot answer it.
+var channelCheckinSiteChallenge = func() error {
+	return fmt.Errorf("%w: %w", ErrChannelCheckinRequiresHuman, ErrChannelCheckinSiteChallenge)
 }
 
 func channelCheckinRequiresHuman(data map[string]common.RawMessage) bool {

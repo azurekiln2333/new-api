@@ -55,6 +55,10 @@ export type SecurityProofScope =
   | 'audit.export'
   | 'audit.retention'
   | 'audit.segment.start'
+  | 'audit.unban'
+  | 'audit.prehash.delete'
+  | 'audit.prehash.clear'
+  | 'audit.prehash.admit'
   | 'ops.backup.create'
   | 'ops.backup.download'
   | 'ops.backup.restore'
@@ -153,6 +157,10 @@ export type VerificationOperation =
   | { scope: 'audit.export'; context?: Record<string, never> }
   | { scope: 'audit.retention'; context: { retention_days: number } }
   | { scope: 'audit.segment.start'; context: { generation: number } }
+  | { scope: 'audit.unban'; context: { user_id: number } }
+  | { scope: 'audit.prehash.delete'; context: { hash: string } }
+  | { scope: 'audit.prehash.clear'; context?: Record<string, never> }
+  | { scope: 'audit.prehash.admit'; context: { hash: string } }
   | { scope: 'ops.backup.create'; context: { retention_days: number } }
   | { scope: 'ops.backup.download'; context: { backup_id: string } }
   | { scope: 'ops.backup.restore'; context: { backup_id: string } }
@@ -173,6 +181,10 @@ export type VerificationOperation =
         | 'audit.export'
         | 'audit.retention'
         | 'audit.segment.start'
+        | 'audit.unban'
+        | 'audit.prehash.delete'
+        | 'audit.prehash.clear'
+        | 'audit.prehash.admit'
         | 'ops.backup.create'
         | 'ops.backup.download'
         | 'ops.backup.restore'

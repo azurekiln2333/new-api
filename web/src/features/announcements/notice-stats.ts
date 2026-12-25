@@ -21,6 +21,7 @@ import {
   createServerError,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { sha256Hex } from '@/lib/sha256'
 
 export interface NoticeStats {
   notice_hash: string
@@ -40,20 +41,7 @@ export function isNoticeHash(value: unknown): value is string {
 }
 
 export async function hashNotice(notice: string): Promise<string> {
-  const content = notice.trim()
-  if (!globalThis.crypto?.subtle) {
-    // Match the existing password-encryption HTTP-intranet fallback without
-    // adding a dependency or loading forge on the usual HTTPS path.
-    const forge = await import('node-forge')
-    const digest = forge.md.sha256.create()
-    digest.update(content, 'utf8')
-    return digest.digest().toHex()
-  }
-  const bytes = new TextEncoder().encode(content)
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, '0')
-  ).join('')
+  return sha256Hex(notice.trim())
 }
 
 function validateNoticeStats(

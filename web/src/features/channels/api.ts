@@ -45,6 +45,7 @@ import {
   type ChannelBalanceResponse,
   type ChannelBudgetView,
   type ChannelCheckinRequestResponse,
+  type ChannelCheckinSchedule,
   type ChannelCheckinSummary,
   type ChannelConcurrencyEntry,
   type ChannelFingerprintMappingPreview,
@@ -359,6 +360,60 @@ export async function requestChannelCheckin(
     throw new Error('Check-in status unavailable')
   }
   return { ...data.data, summary: summary.data }
+}
+
+export async function putChannelCheckinSchedule(
+  channelId: number,
+  schedule: ChannelCheckinSchedule,
+  options: { signal?: AbortSignal } = {}
+): Promise<ChannelCheckinSummary> {
+  const response = await api.put<{
+    success: boolean
+    data: ChannelCheckinSummary
+  }>(`/api/channel/${channelId}/checkin/schedule`, schedule, {
+    signal: options.signal,
+    timeout: 30_000,
+    ...channelActionConfig(),
+  })
+  const data = requireServerSuccess(response.data)
+  const summary = channelCheckinSummarySchema.safeParse(data.data)
+  if (
+    data.success !== true ||
+    !summary.success ||
+    summary.data.channel_id !== channelId
+  ) {
+    throw new Error('Check-in status unavailable')
+  }
+  return summary.data
+}
+
+export async function postChannelCheckinLogin(
+  channelId: number,
+  code: string,
+  options: { signal?: AbortSignal } = {}
+): Promise<ChannelCheckinSummary> {
+  const response = await api.post<{
+    success: boolean
+    data: ChannelCheckinSummary
+  }>(
+    `/api/channel/${channelId}/checkin/login`,
+    { code },
+    {
+      signal: options.signal,
+      timeout: 30_000,
+      ...channelActionConfig(),
+    }
+  )
+  const data = requireServerSuccess(response.data)
+  const summary = channelCheckinSummarySchema.safeParse(data.data)
+  if (
+    data.success !== true ||
+    !summary.success ||
+    summary.data.channel_id !== channelId
+  ) {
+    throw new Error('Check-in status unavailable')
+  }
+  return summary.data
 }
 
 export async function getChannelUsageDetail(
@@ -1727,6 +1782,8 @@ export async function fetchModels(
     advanced_custom?: string
     header_override?: string
     proxy?: string
+    egress_node_mode?: 'direct' | 'include' | 'exclude'
+    egress_node_refs?: string[]
   },
   signal?: AbortSignal
 ): Promise<FetchModelsResponse> {

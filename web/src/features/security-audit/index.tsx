@@ -39,6 +39,7 @@ import { AuditDetailDialog } from './components/audit-detail-dialog'
 import { AuditInterceptionTab } from './components/audit-interception-tab'
 import { AuditLogTab } from './components/audit-log-tab'
 import { AuditOverviewTab } from './components/audit-overview-tab'
+import { AuditPrehashTab } from './components/audit-prehash-tab'
 import { AuditRiskControlTab } from './components/audit-risk-control-tab'
 import { AuditSensitiveChangesTab } from './components/audit-sensitive-changes-tab'
 import { AuditSettingsTab } from './components/audit-settings-tab'
@@ -52,6 +53,7 @@ type AuditTab =
   | 'anomalies'
   | 'interception'
   | 'risk'
+  | 'prehash'
   | 'settings'
 
 const DEFAULT_TAB: AuditTab = 'logs'
@@ -200,6 +202,9 @@ export function SecurityAuditPage(
                   {t('Interception log')}
                 </TabsTrigger>
                 <TabsTrigger value='risk'>{t('Risk control')}</TabsTrigger>
+                <TabsTrigger value='prehash'>
+                  {t('Flagged messages')}
+                </TabsTrigger>
                 <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
               </TabsList>
             </div>
@@ -230,6 +235,9 @@ export function SecurityAuditPage(
               </TabsContent>
               <TabsContent value='risk' className='min-h-0'>
                 <AuditRiskControlTab />
+              </TabsContent>
+              <TabsContent value='prehash' className='min-h-0'>
+                <AuditPrehashTab />
               </TabsContent>
               <TabsContent value='settings' className='min-h-0'>
                 <AuditSettingsTab />

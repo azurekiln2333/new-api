@@ -312,3 +312,11 @@ export function siteAccountPayload(
     credentials,
   }
 }
+
+/** Defaults of a check-in schedule the user has not customized yet. */
+export const CHECKIN_SCHEDULE_DEFAULTS = {
+  dailyTime: '08:00',
+  timeZone: 'UTC',
+  jitterMinutes: 0,
+  paused: false,
+}

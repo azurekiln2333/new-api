@@ -275,6 +275,7 @@ describe('security audit center', () => {
       'Anomalies',
       'Interception log',
       'Risk control',
+      'Flagged messages',
       'Settings',
     ]) {
       expect(screen.getByRole('tab', { name })).toBeVisible()

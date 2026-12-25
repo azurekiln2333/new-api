@@ -1784,6 +1784,576 @@ describe('ChannelDetailsDrawer', () => {
     ).toBeDisabled()
   })
 
+  it('saves a changed schedule, shows unsaved, saving and failure states, and keeps the last draft after a server rejection', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        daily_time: '08:00',
+        time_zone: 'UTC',
+        jitter_minutes: 0,
+        paused: false,
+        human_reason: '',
+      })
+    )
+    let rejectSave = false
+    let pendingSave: ReturnType<typeof deferred<unknown>> | null = null
+    const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
+      if (url !== '/api/channel/7/checkin/schedule') {
+        throw new Error(`unexpected put: ${url}`)
+      }
+      if (rejectSave) {
+        return { data: { success: false, message: 'invalid time zone' } }
+      }
+      const input = body as {
+        daily_time: string
+        time_zone: string
+        jitter_minutes: number
+        paused: boolean
+      }
+      const response = {
+        data: {
+          success: true,
+          data: checkinSummary({
+            ...input,
+            next_run_at: 1_700_300_000,
+          }),
+        },
+      }
+      if (pendingSave) {
+        await pendingSave.promise
+      }
+      return response
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(panel).findByLabelText('Daily check-in time')
+    ).toHaveValue('08:00')
+    const timeInput = within(panel).getByLabelText('Daily check-in time')
+    const zoneSelect = within(panel).getByLabelText('Time zone')
+    const jitterInput = within(panel).getByLabelText('Random delay (minutes)')
+    const pausedSwitch = within(panel).getByRole('switch', {
+      name: 'Pause automatic check-ins',
+    })
+    expect(zoneSelect).toHaveValue('UTC')
+    expect(jitterInput).toHaveValue(0)
+    expect(pausedSwitch).toHaveAttribute('aria-checked', 'false')
+    const saveButton = within(panel).getByRole('button', {
+      name: 'Save schedule',
+    })
+    expect(saveButton).toBeDisabled()
+    expect(within(panel).getByText('Schedule saved')).toBeVisible()
+
+    const user = userEvent.setup()
+    await user.clear(timeInput)
+    await user.type(timeInput, '09:30')
+    await user.clear(jitterInput)
+    await user.type(jitterInput, '15')
+    await user.selectOptions(zoneSelect, 'Asia/Shanghai')
+    expect(within(panel).getByText('Unsaved changes')).toBeVisible()
+    expect(saveButton).toBeEnabled()
+
+    // A rejected save keeps the draft and shows the server reason.
+    rejectSave = true
+    await user.click(saveButton)
+    expect(await within(panel).findByText('invalid time zone')).toBeVisible()
+    expect(timeInput).toHaveValue('09:30')
+    expect(jitterInput).toHaveValue(15)
+    expect(zoneSelect).toHaveValue('Asia/Shanghai')
+    expect(within(panel).getByText('Unsaved changes')).toBeVisible()
+
+    rejectSave = false
+    pendingSave = deferred<unknown>()
+    await user.click(saveButton)
+    // While the request is in flight the button and the status both say so and
+    // the draft stays editable so the operator can still see what was sent.
+    expect(await within(panel).findAllByText('Saving...')).not.toHaveLength(0)
+    expect(saveButton).toBeDisabled()
+    expect(timeInput).toBeDisabled()
+    pendingSave.resolve(undefined)
+    pendingSave = null
+    await waitFor(() =>
+      expect(put).toHaveBeenLastCalledWith(
+        '/api/channel/7/checkin/schedule',
+        {
+          daily_time: '09:30',
+          time_zone: 'Asia/Shanghai',
+          jitter_minutes: 15,
+          paused: false,
+        },
+        expect.any(Object)
+      )
+    )
+    await waitFor(() =>
+      expect(within(panel).getByText('Schedule saved')).toBeVisible()
+    )
+    expect(put).toHaveBeenCalledTimes(2)
+    expect(saveButton).toBeDisabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeEnabled()
+  })
+
+  it('shows the paused badge and sends paused when the operator pauses automatic check-ins', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        daily_time: '08:00',
+        time_zone: 'UTC',
+        jitter_minutes: 0,
+        paused: true,
+      })
+    )
+    const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
+      const input = body as {
+        daily_time: string
+        time_zone: string
+        jitter_minutes: number
+        paused: boolean
+      }
+      if (url !== '/api/channel/7/checkin/schedule') {
+        throw new Error(`unexpected put: ${url}`)
+      }
+      return {
+        data: {
+          success: true,
+          data: checkinSummary({ ...input, next_run_at: 0 }),
+        },
+      }
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(await within(panel).findByText('Check-in paused')).toBeVisible()
+    const pausedSwitch = within(panel).getByRole('switch', {
+      name: 'Pause automatic check-ins',
+    })
+    expect(pausedSwitch).toHaveAttribute('aria-checked', 'true')
+    const user = userEvent.setup()
+    await user.click(pausedSwitch)
+    await user.click(
+      within(panel).getByRole('button', { name: 'Save schedule' })
+    )
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/channel/7/checkin/schedule',
+        expect.objectContaining({ paused: false }),
+        expect.any(Object)
+      )
+    )
+  })
+
+  it('saves the schedule while a manual check-in is still pending', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        pending_action: 'check',
+        result: '',
+        daily_time: '08:00',
+        time_zone: 'UTC',
+        jitter_minutes: 0,
+        paused: false,
+      })
+    )
+    const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
+      const input = body as {
+        daily_time: string
+        time_zone: string
+        jitter_minutes: number
+        paused: boolean
+      }
+      if (url !== '/api/channel/7/checkin/schedule') {
+        throw new Error(`unexpected put: ${url}`)
+      }
+      return {
+        data: {
+          success: true,
+          data: checkinSummary({
+            ...input,
+            pending_action: 'check',
+            result: '',
+          }),
+        },
+      }
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const timeInput = await within(panel).findByLabelText('Daily check-in time')
+    const user = userEvent.setup()
+    await user.clear(timeInput)
+    await user.type(timeInput, '10:15')
+    const saveButton = within(panel).getByRole('button', {
+      name: 'Save schedule',
+    })
+    // The queued manual request locks Check status and Check in, not the plan:
+    // a saved plan only recalculates the next run and leaves the running
+    // check-in untouched.
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeDisabled()
+    expect(saveButton).toBeEnabled()
+    await user.click(saveButton)
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/channel/7/checkin/schedule',
+        expect.objectContaining({ daily_time: '10:15' }),
+        expect.any(Object)
+      )
+    )
+  })
+
+  it('keeps a saved schedule when a poll that left before the save answers late', async () => {
+    const before = checkinSummary({
+      pending_action: 'check',
+      result: '',
+      daily_time: '08:00',
+      time_zone: 'UTC',
+      jitter_minutes: 0,
+      paused: false,
+    })
+    let stored = before
+    let reads = 0
+    const latePoll = deferred<unknown>()
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => stored
+    )
+    const detailGet = get.getMockImplementation()
+    get.mockImplementation(async (url, config) => {
+      if (url === '/api/channel/7/checkin') {
+        reads += 1
+        if (reads === 2) {
+          await latePoll.promise
+          return { data: { success: true, data: before } }
+        }
+      }
+      return detailGet?.(url, config)
+    })
+    vi.spyOn(api, 'put').mockImplementation(async (_url, body) => {
+      stored = checkinSummary({
+        ...before,
+        ...(body as { daily_time: string }),
+      })
+      return { data: { success: true, data: stored } }
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const timeInput = await within(panel).findByLabelText('Daily check-in time')
+    const user = userEvent.setup()
+    await user.clear(timeInput)
+    await user.type(timeInput, '09:30')
+    // The queued check polls every five seconds; this read is still on its way
+    // when the operator saves.
+    await waitFor(() => expect(reads).toBe(2), { timeout: 8_000 })
+    await user.click(
+      within(panel).getByRole('button', { name: 'Save schedule' })
+    )
+    await waitFor(() =>
+      expect(within(panel).getByText('Schedule saved')).toBeVisible()
+    )
+    await act(async () => {
+      latePoll.resolve(undefined)
+      await latePoll.promise
+    })
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(timeInput).toHaveValue('09:30')
+    expect(within(panel).getByText('Schedule saved')).toBeVisible()
+  }, 15_000)
+
+  it('validates the schedule fields locally before sending', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        daily_time: '08:00',
+        time_zone: 'UTC',
+        jitter_minutes: 0,
+        paused: false,
+      })
+    )
+    const put = vi.spyOn(api, 'put')
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const jitterInput = await within(panel).findByLabelText(
+      'Random delay (minutes)'
+    )
+    const user = userEvent.setup()
+    await user.clear(jitterInput)
+    await user.type(jitterInput, '121')
+    await user.click(
+      within(panel).getByRole('button', { name: 'Save schedule' })
+    )
+    expect(
+      await within(panel).findByText(
+        'Enter a whole number of minutes from 0 to 120.'
+      )
+    ).toBeVisible()
+    expect(jitterInput).toHaveAttribute('aria-invalid', 'true')
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('asks for a verification code and signs in again when the site requires a code', async () => {
+    let summary = checkinSummary({
+      result: 'requires_human',
+      human_reason: 'code_required',
+      daily_time: '08:00',
+      time_zone: 'UTC',
+      jitter_minutes: 0,
+      paused: false,
+    })
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => summary
+    )
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+      if (url !== '/api/channel/7/checkin/login') {
+        throw new Error(`unexpected post: ${url}`)
+      }
+      expect(body).toEqual({ code: '123456' })
+      summary = checkinSummary({
+        result: 'eligible',
+        human_reason: '',
+        daily_time: '08:00',
+        time_zone: 'UTC',
+        jitter_minutes: 0,
+        paused: false,
+      })
+      return { data: { success: true, data: summary } }
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(panel).findByText(
+        'This account needs a verification code to sign in again.'
+      )
+    ).toBeVisible()
+    const codeInput = within(panel).getByLabelText('Verification code')
+    const signIn = within(panel).getByRole('button', { name: 'Sign in again' })
+    expect(signIn).toBeDisabled()
+    const user = userEvent.setup()
+    await user.type(codeInput, '123456')
+    expect(signIn).toBeEnabled()
+    await user.click(signIn)
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/7/checkin/login',
+        { code: '123456' },
+        expect.any(Object)
+      )
+    )
+    await waitFor(() =>
+      expect(within(panel).getByText('Ready to check in')).toBeVisible()
+    )
+    expect(
+      within(panel).queryByRole('button', { name: 'Sign in again' })
+    ).not.toBeInTheDocument()
+    // A successful re-login returns the fresh summary; it must not leave the
+    // previous lock notice up or keep Check in disabled for an eligible day.
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeEnabled()
+    expect(
+      within(panel).queryByText(
+        'Check-in request could not be confirmed. Check status before submitting again.'
+      )
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows the backend failure reason when the verification code is rejected', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        result: 'requires_human',
+        human_reason: 'code_required',
+      })
+    )
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: false, message: 'verification code is incorrect' },
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const codeInput = await within(panel).findByLabelText('Verification code')
+    const user = userEvent.setup()
+    await user.type(codeInput, '000000')
+    await user.click(
+      within(panel).getByRole('button', { name: 'Sign in again' })
+    )
+    expect(
+      await within(panel).findByText('verification code is incorrect')
+    ).toBeVisible()
+    expect(codeInput).toHaveValue('000000')
+  })
+
+  it('points a site challenge to the site link and offers the edit entry for invalid credentials', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        result: 'requires_human',
+        human_reason: 'site_challenge',
+        site_url: 'https://canonical.example.invalid',
+      })
+    )
+    renderDrawer({
+      channel: {
+        ...channel,
+        site_type: 'newapi',
+        base_url: 'https://site.example.invalid',
+      },
+    })
+    let panel = await screen.findByRole('region', { name: 'Channel check-in' })
+    expect(
+      await within(panel).findByText(
+        'The site needs a person to complete its verification before check-in can continue.'
+      )
+    ).toBeVisible()
+    // The server's canonical site URL is the one the challenge happened on,
+    // so the link follows the summary rather than the raw channel base URL.
+    expect(
+      within(panel).getByRole('link', { name: 'Open site' })
+    ).toHaveAttribute('href', 'https://canonical.example.invalid')
+    expect(
+      within(panel).queryByLabelText('Verification code')
+    ).not.toBeInTheDocument()
+
+    cleanup()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        result: 'requires_human',
+        human_reason: 'credentials_invalid',
+        account_id: 41,
+      })
+    )
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    panel = await screen.findByRole('region', { name: 'Channel check-in' })
+    expect(
+      await within(panel).findByText(
+        'The saved site account credentials are no longer valid. Update the credentials and try again.'
+      )
+    ).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Edit site account' })
+    ).toBeEnabled()
+  })
+
+  it('opens the site account edit drawer from the channel panel without the accounts page mounted', async () => {
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        result: 'requires_human',
+        human_reason: 'credentials_invalid',
+        account_id: 41,
+      })
+    )
+    const siteAccount = {
+      id: 41,
+      name: 'bound-site-account',
+      platform: 'newapi',
+      type: 'upstream',
+      status: 'active',
+      credentials_masked: { password: 'set' },
+      site_account: {
+        site_url: 'https://site.example.invalid',
+        username: 'bound-user',
+        auth_mode: 'password',
+      },
+    }
+    let resolveAccount!: (value: unknown) => void
+    const pending = new Promise((resolve) => {
+      resolveAccount = resolve
+    })
+    const detailGet = get.getMockImplementation()
+    get.mockImplementation(async (url, config) => {
+      if (url === '/api/account/41') {
+        await pending
+        return { data: { success: true, data: siteAccount } }
+      }
+      return detailGet?.(url, config)
+    })
+    renderDrawer({
+      channel: {
+        ...channel,
+        site_type: 'newapi',
+        base_url: 'https://site.example.invalid',
+      },
+    })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const user = userEvent.setup()
+    await user.click(
+      await within(panel).findByRole('button', { name: 'Edit site account' })
+    )
+    // The account is loaded before the drawer opens: a loading state is shown
+    // while the request is in flight, then the edit form once it resolves.
+    expect(
+      await screen.findByRole('status', { name: 'Loading account' })
+    ).toBeVisible()
+    resolveAccount(undefined)
+    const drawer = await screen.findByRole('dialog', { name: 'Edit account' })
+    expect(await within(drawer).findByLabelText('Site address')).toHaveValue(
+      'https://site.example.invalid'
+    )
+    expect(
+      get.mock.calls.filter(([url]) => url === '/api/account/41')
+    ).toHaveLength(1)
+  })
+
+  it('shows the server reason when the bound site account cannot be loaded for editing', async () => {
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        result: 'requires_human',
+        human_reason: 'credentials_invalid',
+        account_id: 41,
+      })
+    )
+    const detailGet = get.getMockImplementation()
+    get.mockImplementation(async (url, config) => {
+      if (url === '/api/account/41') {
+        throw Object.assign(new Error('account not found'), {
+          response: { status: 404 },
+        })
+      }
+      return detailGet?.(url, config)
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const user = userEvent.setup()
+    await user.click(
+      await within(panel).findByRole('button', { name: 'Edit site account' })
+    )
+    expect(await screen.findByText('account not found')).toBeVisible()
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit account' })
+    ).not.toBeInTheDocument()
+  })
+
   it('shows requires-human and unavailable as states without offering a submit', async () => {
     const summary = checkinSummary({ result: 'requires_human' })
     mockDetailApi(usageWithModels, () => channel, summary)

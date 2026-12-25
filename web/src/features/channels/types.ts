@@ -324,9 +324,31 @@ export const channelCheckinSummarySchema = z.object({
   next_run_at: z.number().int().nonnegative(),
   balance: z.number().finite().nullish(),
   balance_unit: z.string().optional(),
+  // Schedule fields. Older servers omit them; read them as optional here and
+  // fall back to the server-side defaults in the schedule editor.
+  account_id: z.number().int().positive().optional(),
+  site_url: z.string().optional(),
+  daily_time: z.string().optional(),
+  time_zone: z.string().optional(),
+  jitter_minutes: z.number().int().min(0).max(120).optional(),
+  paused: z.boolean().optional(),
+  human_reason: z.string().optional(),
 })
 
 export type ChannelCheckinSummary = z.infer<typeof channelCheckinSummarySchema>
+
+export const channelCheckinScheduleSchema = z.object({
+  daily_time: z
+    .string()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM between 00:00 and 23:59'),
+  time_zone: z.string().trim().min(1).max(64),
+  jitter_minutes: z.number().int().min(0).max(120),
+  paused: z.boolean(),
+})
+
+export type ChannelCheckinSchedule = z.infer<
+  typeof channelCheckinScheduleSchema
+>
 
 export interface ChannelCheckinRequestResponse {
   request_id: string

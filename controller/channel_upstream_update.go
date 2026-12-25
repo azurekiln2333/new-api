@@ -315,7 +315,9 @@ func sanitizeFetchModelsError(err error, key string) error {
 	if err == nil {
 		return nil
 	}
-
+	if errors.Is(err, service.ErrChannelEgressFormSaveRequired) {
+		return service.ErrChannelEgressFormSaveRequired
+	}
 	// net/http includes the complete request URL in url.Error. Discovery routes
 	// may put the API key in a custom query name or value, so never return that
 	// wrapper to an API client.
@@ -335,6 +337,9 @@ func sanitizeFetchModelsError(err error, key string) error {
 }
 
 func sanitizeAdvancedCustomRequestError(err error, key string, requestURL string) error {
+	if errors.Is(err, service.ErrChannelEgressFormSaveRequired) {
+		return service.ErrChannelEgressFormSaveRequired
+	}
 	err = sanitizeFetchModelsError(err, key)
 	if err == nil {
 		return nil
@@ -362,7 +367,7 @@ func sanitizeAdvancedCustomRequestError(err error, key string, requestURL string
 	return errors.New(message)
 }
 
-func getFetchModelsResponseBody(method string, requestURL string, channel *model.Channel, key string, headers http.Header, ctx context.Context, admission *service.ChannelDiagnosticAdmission) ([]byte, error) {
+func getFetchModelsResponseBody(method string, requestURL string, channel *model.Channel, key string, headers http.Header, ctx context.Context, admission *service.ChannelDiagnosticAdmission, formEgress *dto.ChannelSettings) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, method, requestURL, nil)
 	if err != nil {
 		return nil, err
@@ -371,7 +376,7 @@ func getFetchModelsResponseBody(method string, requestURL string, channel *model
 	if host := headers.Get("Host"); host != "" {
 		request.Host = host
 	}
-	response, err := sendFetchModelsRequest(request, channel, key, admission)
+	response, err := sendFetchModelsRequest(request, channel, key, admission, formEgress)
 	if err != nil {
 		return nil, err
 	}
@@ -389,18 +394,19 @@ func readFetchModelsResponse(response *http.Response) ([]byte, error) {
 // sendFetchModelsRequest keeps the management request on the channel's
 // configured transport and, when an admission owner is supplied, holds the
 // fixed-channel lease until the response body is closed.
-func sendFetchModelsRequest(request *http.Request, channel *model.Channel, key string, admission *service.ChannelDiagnosticAdmission) (*http.Response, error) {
+func sendFetchModelsRequest(request *http.Request, channel *model.Channel, key string, admission *service.ChannelDiagnosticAdmission, formEgress *dto.ChannelSettings) (*http.Response, error) {
 	settings := channel.GetSetting()
 	normalizedSettings := settings
 	if err := normalizedSettings.NormalizeUpstreamURLs(); err != nil {
 		return nil, err
 	}
 	call := service.ChannelManagementCall{
-		Request:   request,
-		Settings:  settings,
-		ChannelID: channel.Id,
-		Admission: admission,
-		Timeout:   30 * time.Second,
+		Request:    request,
+		Settings:   settings,
+		ChannelID:  channel.Id,
+		Admission:  admission,
+		Timeout:    30 * time.Second,
+		FormEgress: formEgress,
 	}
 	if admission != nil && channel.Id > 0 {
 		allocation, err := service.DiagnosticChannelAllocation(channel, 0, request.Context())
@@ -484,6 +490,7 @@ type channelModelDiscoveryOptions struct {
 	RequireEnabled  bool
 	IncludeDisabled bool                    // explicit channel-edit discovery visits every allocation
 	Results         *[]MultiKeyModelsResult // browser previews retain each inventory, including complete successes
+	FormEgress      *dto.ChannelSettings    // unsaved form's egress node policy, checked against the saved channel
 }
 
 // Partial discovery is useful to a human choosing additions, but is still an
@@ -675,6 +682,32 @@ func fetchGeminiModelIDs(ctx context.Context, channel *model.Channel, admission 
 	}
 	return normalizeModelNames(models), nil
 }
+
+// checkChannelEgressFormOptions runs the single service-side judge for an
+// unsaved console form's egress node policy against the channel row.
+func checkChannelEgressFormOptions(ctx context.Context, form *dto.ChannelSettings, channel *model.Channel) error {
+	if form == nil {
+		return nil
+	}
+	channelID := 0
+	if channel != nil {
+		channelID = channel.Id
+	}
+	return service.CheckChannelEgressFormPolicy(ctx, channelID, form)
+}
+
+// fetchCodexModelIDsWithFormEgress runs the Codex model discovery preview with
+// the console form's egress policy attached, so a bound form is refused before
+// the GitHub version lookup or the upstream request dials anything.
+func fetchCodexModelIDsWithFormEgress(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission, preview *service.CodexModelDiscoveryPreview, formEgress *dto.ChannelSettings) ([]string, error) {
+	return service.FetchCodexChannelModels(ctx, channel, service.CodexModelDiscoveryOptions{
+		Admission:  admission,
+		Override:   applyFetchModelsHeaderOverrides,
+		Preview:    preview,
+		FormEgress: formEgress,
+	})
+}
+
 func fetchChannelUpstreamModelIDsWithAdmission(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission, choices ...channelModelDiscoveryOptions) ([]string, error) {
 	if channel == nil {
 		return nil, fmt.Errorf("channel is required")
@@ -682,6 +715,11 @@ func fetchChannelUpstreamModelIDsWithAdmission(ctx context.Context, channel *mod
 	var options channelModelDiscoveryOptions
 	if len(choices) > 0 {
 		options = choices[0]
+	}
+	if options.FormEgress != nil {
+		if err := checkChannelEgressFormOptions(ctx, options.FormEgress, channel); err != nil {
+			return nil, err
+		}
 	}
 	if channel.Type == constant.ChannelTypeCodex {
 		var preview *service.CodexModelDiscoveryPreview
@@ -693,6 +731,9 @@ func fetchChannelUpstreamModelIDsWithAdmission(ctx context.Context, channel *mod
 			if key := strings.TrimSpace(options.Preview.Key); key != "" {
 				preview.Key = &key
 			}
+		}
+		if options.FormEgress != nil {
+			return fetchCodexModelIDsWithFormEgress(ctx, channel, admission, preview, options.FormEgress)
 		}
 		return service.FetchCodexChannelModels(ctx, channel, service.CodexModelDiscoveryOptions{
 			Admission: admission,
@@ -719,7 +760,7 @@ func fetchChannelUpstreamModelIDsWithAdmission(ctx context.Context, channel *mod
 			}
 			return normalizeModelNames(plugin.Meta.Models), nil
 		}
-		return fetchChannelUpstreamModelIDsSnapshot(ctx, newSingleKeyChannel(current, current.GetKeys()[*options.KeyIndex], *options.KeyIndex), nil)
+		return fetchChannelUpstreamModelIDsSnapshot(ctx, newSingleKeyChannel(current, current.GetKeys()[*options.KeyIndex], *options.KeyIndex), nil, options.FormEgress)
 	}
 	if channel.ChannelInfo.IsMultiKey {
 		return fetchEnabledMultiKeyModelUnion(ctx, channel, admission, options)
@@ -732,15 +773,15 @@ func fetchChannelUpstreamModelIDsWithAdmission(ctx context.Context, channel *mod
 		defer lease.Release()
 		ctx = lease.Context()
 	}
-	return fetchChannelUpstreamModelIDsSnapshot(ctx, current, nil)
+	return fetchChannelUpstreamModelIDsSnapshot(ctx, current, nil, options.FormEgress)
 }
 
-func fetchChannelUpstreamModelIDsSnapshot(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission) ([]string, error) {
+func fetchChannelUpstreamModelIDsSnapshot(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission, formEgress *dto.ChannelSettings) ([]string, error) {
 	if channel == nil {
 		return nil, fmt.Errorf("channel is required")
 	}
 	if channel.ChannelInfo.IsMultiKey {
-		return fetchEnabledMultiKeyModelUnion(ctx, channel, admission, channelModelDiscoveryOptions{})
+		return fetchEnabledMultiKeyModelUnion(ctx, channel, admission, channelModelDiscoveryOptions{FormEgress: formEgress})
 	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
 		plugin, ok := jsplugin.DefaultRegistry.Get(channel.GetSetting().TaskPluginKey)
@@ -820,7 +861,7 @@ func fetchChannelUpstreamModelIDsSnapshot(ctx context.Context, channel *model.Ch
 	}
 
 	if constant.IsAdvancedCustomChannel(channel.Type) {
-		return fetchAdvancedCustomUpstreamModelIDs(ctx, channel, baseURL, admission)
+		return fetchAdvancedCustomUpstreamModelIDs(ctx, channel, baseURL, admission, formEgress)
 	}
 
 	if channel.Type == constant.ChannelTypeCodex {
@@ -840,7 +881,7 @@ func fetchChannelUpstreamModelIDsSnapshot(ctx context.Context, channel *model.Ch
 	if err != nil {
 		return nil, sanitizeFetchModelsError(err, key)
 	}
-	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, key, headers, ctx, admission)
+	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, key, headers, ctx, admission, formEgress)
 	if err != nil {
 		return nil, sanitizeAdvancedCustomRequestError(err, key, url)
 	}
@@ -1014,7 +1055,7 @@ func acquireMultiKeyDiscoverySnapshot(ctx context.Context, channel *model.Channe
 	return nil, nil, fmt.Errorf("channel concurrency settings changed during admission")
 }
 
-func fetchAdvancedCustomUpstreamModelIDs(ctx context.Context, channel *model.Channel, baseURL string, admission *service.ChannelDiagnosticAdmission) ([]string, error) {
+func fetchAdvancedCustomUpstreamModelIDs(ctx context.Context, channel *model.Channel, baseURL string, admission *service.ChannelDiagnosticAdmission, formEgress *dto.ChannelSettings) ([]string, error) {
 	key, _, apiErr := channel.GetNextEnabledKey()
 	if apiErr != nil {
 		return nil, fmt.Errorf("failed to get channel key: %w", apiErr)
@@ -1042,7 +1083,7 @@ func fetchAdvancedCustomUpstreamModelIDs(ctx context.Context, channel *model.Cha
 		return nil, sanitizeFetchModelsError(err, key)
 	}
 
-	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, key, headers, ctx, admission)
+	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, key, headers, ctx, admission, formEgress)
 	if err != nil {
 		return nil, sanitizeFetchModelsError(err, key)
 	}
