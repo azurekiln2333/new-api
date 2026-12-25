@@ -5,28 +5,19 @@ import type {
   PaginationState,
   RowSelectionState,
 } from '@tanstack/react-table'
-import {
-  Gauge,
-  Loader2,
-  MoreHorizontal,
-  Pencil,
-  ShieldCheck,
-  Trash2,
-} from 'lucide-react'
+import { Gauge, Loader2, Pencil, ShieldCheck, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { DataTablePage, useDataTable } from '@/components/data-table'
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
+import {
+  DataTablePage,
+  RowIconActions,
+  useDataTable,
+} from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-} from '@/components/ui/dropdown-menu'
 import {
   Select,
   SelectContent,
@@ -34,11 +25,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampRelative } from '@/lib/format'
 import { markServerErrorHandled } from '@/lib/handle-server-error'
@@ -58,39 +44,6 @@ import {
 } from '../lib/proxy-list'
 import type { ProxyView } from '../types'
 import { ProxyBulkActions } from './proxy-bulk-actions'
-
-function ProxyIconButton(props: {
-  label: string
-  tooltip: string
-  busy?: boolean
-  disabled?: boolean
-  onClick: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant='ghost'
-            size='icon-sm'
-            aria-label={props.label}
-            aria-busy={props.busy || undefined}
-            disabled={props.disabled}
-            onClick={props.onClick}
-          />
-        }
-      >
-        {props.busy ? (
-          <Loader2 className='animate-spin' aria-hidden='true' />
-        ) : (
-          props.children
-        )}
-      </TooltipTrigger>
-      <TooltipContent>{props.tooltip}</TooltipContent>
-    </Tooltip>
-  )
-}
 
 /** Result of an inline test under the status badge: latency and exit region on
  * success, or the failure reason with a retry button. */
@@ -406,62 +359,72 @@ export function ProxyTable(props: {
         header: t('Actions'),
         enableHiding: false,
         cell: ({ row }) => {
-          const proxy = row.original
-          const running = checks[proxy.id]?.state === 'running'
+          const running = checks[row.original.id]?.state === 'running'
+          const name = proxyDisplayTitle(row.original)
+          const linkedNode = row.original.node_id !== null
+          const hasBindings = row.original.bound_account_count > 0
+          const unavailable = !row.original.selectable
+            ? t(proxyAvailabilityLabel(row.original))
+            : undefined
+          let deleteHint: string | undefined
+          if (linkedNode) {
+            deleteHint = t(
+              'Managed engine listeners cannot be deleted from this list.'
+            )
+          } else if (hasBindings) {
+            deleteHint = t(
+              'This proxy cannot be deleted while it is used by accounts or backups.'
+            )
+          }
           return (
-            <div className='flex items-center justify-end gap-1'>
-              <ProxyIconButton
-                label={t('Test {{name}}', { name: proxy.name })}
-                tooltip={t('Test')}
-                busy={running}
-                disabled={!proxy.selectable || running}
-                onClick={() => void runTest(proxy)}
-              >
-                <Gauge aria-hidden='true' />
-              </ProxyIconButton>
-              <ProxyIconButton
-                label={t('Edit {{name}}', { name: proxy.name })}
-                tooltip={t('Edit')}
-                disabled={proxy.node_id !== null}
-                onClick={() => props.onEdit(proxy)}
-              >
-                <Pencil aria-hidden='true' />
-              </ProxyIconButton>
-              <DataTableRowActionMenu
-                ariaLabel={t('Actions for {{name}}', { name: proxy.name })}
-                trigger={
-                  <Button
-                    variant='ghost'
-                    size='icon-sm'
-                    className='data-popup-open:bg-muted'
-                  >
-                    <MoreHorizontal aria-hidden='true' />
-                  </Button>
-                }
-              >
-                <DropdownMenuItem
-                  disabled={!proxy.selectable || running}
-                  onClick={() => props.onCheckDialog(proxy)}
-                >
-                  {t('Quality')}
-                  <DropdownMenuShortcut>
-                    <ShieldCheck size={16} />
-                  </DropdownMenuShortcut>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  disabled={
-                    proxy.node_id !== null || proxy.bound_account_count > 0
-                  }
-                  onClick={() => props.onDelete(proxy)}
-                  className='text-destructive focus:text-destructive'
-                >
-                  {t('Delete {{name}}', { name: proxy.name })}
-                  <DropdownMenuShortcut>
-                    <Trash2 size={16} />
-                  </DropdownMenuShortcut>
-                </DropdownMenuItem>
-              </DataTableRowActionMenu>
+            <div className='flex justify-end'>
+              <RowIconActions
+                menuLabel={t('Actions for {{name}}', { name })}
+                actions={[
+                  {
+                    id: 'test',
+                    label: t('Test {{name}}', { name }),
+                    icon: running ? (
+                      <Loader2 className='size-4 animate-spin' aria-hidden />
+                    ) : (
+                      <Gauge className='size-4' aria-hidden />
+                    ),
+                    pending: running,
+                    disabled: unavailable !== undefined || running,
+                    disabledHint: unavailable,
+                    onSelect: () => void runTest(row.original),
+                  },
+                  {
+                    id: 'quality',
+                    label: t('Check quality {{name}}', { name }),
+                    icon: <ShieldCheck className='size-4' aria-hidden />,
+                    disabled: unavailable !== undefined || running,
+                    disabledHint: unavailable,
+                    onSelect: () => props.onCheckDialog(row.original),
+                  },
+                  {
+                    id: 'edit',
+                    label: t('Edit {{name}}', { name }),
+                    icon: <Pencil className='size-4' aria-hidden />,
+                    disabled: linkedNode,
+                    disabledHint: linkedNode
+                      ? t(
+                          'Generated from a node subscription and managed by the proxy engine.'
+                        )
+                      : undefined,
+                    onSelect: () => props.onEdit(row.original),
+                  },
+                  {
+                    id: 'delete',
+                    label: t('Delete {{name}}', { name }),
+                    icon: <Trash2 className='size-4' aria-hidden />,
+                    destructive: true,
+                    disabled: linkedNode || hasBindings,
+                    disabledHint: deleteHint,
+                    onSelect: () => props.onDelete(row.original),
+                  },
+                ]}
+              />
             </div>
           )
         },

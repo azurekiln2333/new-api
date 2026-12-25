@@ -814,9 +814,8 @@ test('test and quality run from the browser session without a step-up proof', as
     expect.anything()
   )
   await user.click(
-    screen.getByRole('button', { name: 'Actions for Synthetic proxy' })
+    screen.getByRole('button', { name: 'Check quality Synthetic proxy' })
   )
-  await user.click(await screen.findByRole('menuitem', { name: /Quality/ }))
   const dialog = await screen.findByRole('dialog', { name: 'Proxy quality' })
   await user.click(within(dialog).getByRole('button', { name: 'Run check' }))
   await waitFor(() =>

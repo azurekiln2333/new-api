@@ -19,24 +19,19 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { MoreHorizontal } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
   DataTablePage,
   DataTableBulkActions,
+  DataTableRowActionMenu,
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { formatTimestampToDate } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -189,36 +184,27 @@ export function VendorsTable() {
       enableHiding: false,
       size: 70,
       cell: ({ row }) => (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button variant='ghost' size='icon' aria-label={t('Open menu')} />
+        <DataTableRowActionMenu ariaLabel={t('Open menu')}>
+          <DropdownMenuItem
+            onClick={() => {
+              setCurrentVendor(row.original)
+              setOpen('update-vendor')
+            }}
+          >
+            {t('Edit')}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            variant='destructive'
+            onClick={() =>
+              setOperation({
+                action: 'delete',
+                vendor_ids: [row.original.id],
+              })
             }
           >
-            <MoreHorizontal className='size-4' />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align='end'>
-            <DropdownMenuItem
-              onClick={() => {
-                setCurrentVendor(row.original)
-                setOpen('update-vendor')
-              }}
-            >
-              {t('Edit')}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              variant='destructive'
-              onClick={() =>
-                setOperation({
-                  action: 'delete',
-                  vendor_ids: [row.original.id],
-                })
-              }
-            >
-              {t('Delete')}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            {t('Delete')}
+          </DropdownMenuItem>
+        </DataTableRowActionMenu>
       ),
     },
   ]

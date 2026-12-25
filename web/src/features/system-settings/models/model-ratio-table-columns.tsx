@@ -24,6 +24,11 @@ import { StaticRowActions } from '@/components/data-table/static/static-row-acti
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
 import {
@@ -237,15 +242,24 @@ export function buildModelRatioColumns({
       cell: ({ row }) => {
         if (row.original.isDraftDeleted) {
           return (
-            <div className='flex justify-end'>
-              <Button
-                variant='ghost'
-                size='sm'
-                onClick={() => onRestore(row.original.name)}
-              >
-                <Undo2 data-icon='inline-start' />
-                {t('Undo')}
-              </Button>
+            <div className='-ml-1.5 flex min-w-0 flex-nowrap items-center justify-end gap-1'>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='icon-sm'
+                      className='shrink-0'
+                      aria-label={t('Undo')}
+                      onClick={() => onRestore(row.original.name)}
+                    >
+                      <Undo2 className='size-4' aria-hidden='true' />
+                    </Button>
+                  }
+                />
+                <TooltipContent>{t('Undo')}</TooltipContent>
+              </Tooltip>
             </div>
           )
         }
