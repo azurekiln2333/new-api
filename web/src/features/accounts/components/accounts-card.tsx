@@ -3,13 +3,12 @@ import { Pin } from 'lucide-react'
 import type { ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ProviderBadge } from '@/components/provider-badge'
 import { formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { resolveAccountStatus } from '../lib/account-status'
 import type { UnifiedAccountRow } from '../types'
-import { formatPlatformLabel, platformIconKey } from './account-platform'
+import { AccountPlatformIcon } from './account-platform-icon'
 import { AccountStatusPill } from './account-status'
 import { accountRowTitles, cpaExpiry } from './accounts-columns'
 
@@ -46,12 +45,14 @@ export function AccountsCard(props: {
     original.kind === 'native'
       ? {
           kind: 'native',
+          platform: original.platform,
           name: original.name,
           type: original.type,
           account: original.account,
         }
       : {
           kind: 'cpa',
+          platform: original.platform,
           name: original.name,
           type: original.type,
           credential: original.credential,
@@ -98,15 +99,7 @@ export function AccountsCard(props: {
     >
       <div className='flex min-w-0 items-start gap-2'>
         <span className='shrink-0 pt-0.5'>{renderCell('select')}</span>
-        <span aria-hidden='true' className='shrink-0 pt-0.5'>
-          <ProviderBadge
-            iconKey={platformIconKey(original.platform)}
-            iconSize={18}
-            label={formatPlatformLabel(original.platform)}
-            copyable={false}
-            className='min-w-0'
-          />
-        </span>
+        <AccountPlatformIcon platform={original.platform} />
         <div className='min-w-0 flex-1 space-y-0.5'>
           <div className='flex min-w-0 items-center gap-1'>
             {original.pinned && (

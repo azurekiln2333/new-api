@@ -29,7 +29,10 @@ function formatResetCountdown(
   if (!resetAt) return ''
   const seconds = resetAt - now
   if (seconds <= 0) return ''
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+  const formatter = new Intl.RelativeTimeFormat(locale, {
+    numeric: 'auto',
+    style: 'narrow',
+  })
   if (seconds < 3600) {
     return formatter.format(Math.round(seconds / 60), 'minute')
   }
@@ -72,7 +75,10 @@ function UsageWindowLine(props: {
       aria-label={t(row.label)}
       className='flex min-w-0 items-center gap-1.5'
     >
-      <span className='text-muted-foreground w-11 shrink-0 truncate text-[11px] tabular-nums'>
+      <span
+        title={t(row.label)}
+        className='text-muted-foreground w-14 shrink-0 truncate text-[11px] tabular-nums'
+      >
         {t(row.label)}
       </span>
       <span
@@ -93,13 +99,13 @@ function UsageWindowLine(props: {
       </span>
       <span
         className={cn(
-          'w-9 shrink-0 text-end text-[11px] tabular-nums',
+          'w-11 shrink-0 text-end text-[11px] tabular-nums',
           usageToneTextClass(tone)
         )}
       >
         {percent === null ? '-' : `${formatNumber(percent, locale)}%`}
       </span>
-      <span className='text-muted-foreground hidden w-16 shrink-0 truncate text-[11px] tabular-nums sm:inline'>
+      <span className='text-muted-foreground hidden w-14 shrink-0 truncate text-[11px] tabular-nums sm:inline'>
         {countdown}
       </span>
     </div>
@@ -127,7 +133,10 @@ function UsageBucketLine(props: { bucket: AccountQuotaBucket }) {
       data-usage-bucket={bucket.id}
       className='flex min-w-0 items-center gap-1.5 text-[11px]'
     >
-      <span className='text-muted-foreground w-11 shrink-0 truncate'>
+      <span
+        title={t(bucket.label)}
+        className='text-muted-foreground w-14 shrink-0 truncate'
+      >
         {t(bucket.label)}
       </span>
       <span

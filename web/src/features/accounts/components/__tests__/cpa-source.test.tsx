@@ -565,7 +565,7 @@ test('CPA rows show the account above the searchable credential filename', async
   await mountAccounts(`/accounts?filter=${filename}`)
   const row = await screen.findByRole('row', { name: email })
   expect(within(row).getByText(email)).toBeVisible()
-  expect(within(row).getByText(`${filename} · plus`)).toBeVisible()
+  expect(within(row).getByText(`Codex · ${filename} · plus`)).toBeVisible()
   expect(
     within(row).getByRole('button', { name: `Refresh usage for ${email}` })
   ).toBeEnabled()

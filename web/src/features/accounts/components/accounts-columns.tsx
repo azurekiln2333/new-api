@@ -16,7 +16,6 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTableRowActionMenu, TruncatedCell } from '@/components/data-table'
-import { ProviderBadge } from '@/components/provider-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -37,11 +36,8 @@ import { cnbStatusPresentation } from '../cnb-presentation'
 import { resolveAccountStatus } from '../lib/account-status'
 import { summarizeAccountUsage } from '../lib/usage-summary'
 import type { Account, UnifiedAccountRow } from '../types'
-import {
-  formatPlatformLabel,
-  platformIconKey,
-  canonicalPlatform,
-} from './account-platform'
+import { formatPlatformLabel, canonicalPlatform } from './account-platform'
+import { AccountPlatformIcon } from './account-platform-icon'
 import { AccountStatusPill } from './account-status'
 import { AccountUsageMeter } from './account-usage-meter'
 import { cpaErrorMessageKey } from './cpa-source-utils'
@@ -89,9 +85,10 @@ function renderRowAction(props: {
   )
 }
 
-/** Title is the account identity, subtitle the credential file and plan. */
+/** Title is the account identity, subtitle the platform, file and plan. */
 export function accountRowTitles(row: {
   kind: 'native' | 'cpa'
+  platform: string
   name: string
   type: string
   account?: { name: string; type: string; platform: string; notes: string }
@@ -104,14 +101,18 @@ export function accountRowTitles(row: {
     account_type?: string
   }
 }): { title: string; subtitle: string } {
+  const platform = formatPlatformLabel(row.platform)
   if (row.kind === 'native') {
     const account = row.account
     const title = (account?.name || row.name).trim()
     const type = (account?.type || row.type || '').toLowerCase()
-    let subtitle = type
-    if (type === 'apikey') subtitle = 'API Key'
-    else if (type === 'oauth') subtitle = 'OAuth'
-    return { title, subtitle }
+    let typeLabel = type
+    if (type === 'apikey') typeLabel = 'API Key'
+    else if (type === 'oauth') typeLabel = 'OAuth'
+    return {
+      title,
+      subtitle: [platform, typeLabel].filter(Boolean).join(' · '),
+    }
   }
   const credential = row.credential ?? {}
   const title =
@@ -119,7 +120,12 @@ export function accountRowTitles(row: {
     credential.account?.trim() ||
     credential.label?.trim() ||
     row.name
-  const subtitle = [credential.name?.trim(), credential.plan_type?.trim()]
+  const file = credential.name?.trim()
+  const subtitle = [
+    platform,
+    file === title ? '' : file,
+    credential.plan_type?.trim(),
+  ]
     .filter(Boolean)
     .join(' · ')
   return { title: title || row.name, subtitle }
@@ -246,12 +252,14 @@ export function useAccountsColumns(props: {
           row.kind === 'native'
             ? {
                 kind: 'native',
+                platform: row.platform,
                 name: row.name,
                 type: row.type,
                 account: row.account,
               }
             : {
                 kind: 'cpa',
+                platform: row.platform,
                 name: row.name,
                 type: row.type,
                 credential: row.credential,
@@ -263,12 +271,14 @@ export function useAccountsColumns(props: {
           original.kind === 'native'
             ? {
                 kind: 'native',
+                platform: original.platform,
                 name: original.name,
                 type: original.type,
                 account: original.account,
               }
             : {
                 kind: 'cpa',
+                platform: original.platform,
                 name: original.name,
                 type: original.type,
                 credential: original.credential,
@@ -276,15 +286,7 @@ export function useAccountsColumns(props: {
         )
         return (
           <div className='flex min-w-0 items-start gap-2'>
-            <span aria-hidden='true' className='shrink-0 pt-0.5'>
-              <ProviderBadge
-                iconKey={platformIconKey(original.platform)}
-                iconSize={18}
-                label={formatPlatformLabel(original.platform)}
-                copyable={false}
-                className='min-w-0'
-              />
-            </span>
+            <AccountPlatformIcon platform={original.platform} />
             <div className='min-w-0 flex-1 space-y-0.5'>
               <div className='flex min-w-0 items-center gap-1'>
                 {original.pinned && (

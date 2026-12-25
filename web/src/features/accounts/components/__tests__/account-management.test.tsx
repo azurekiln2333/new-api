@@ -1296,14 +1296,16 @@ test('accounts render the persisted card view, toggle the list view and open det
   const user = userEvent.setup()
   localStorage.setItem('accounts:view-mode', 'card')
   await renderAccounts(false)
-  // Card view renders the shared provider logo badge and no table rows.
+  // Card view renders the platform logo and no table rows.
   const card = screen.getByRole('button', {
     name: /^Details #17: Synthetic Claude$/,
   })
   expect(card).toBeVisible()
-  expect(card.querySelector('[data-slot="provider-badge"]')).not.toBeNull()
+  expect(
+    card.querySelector('[data-slot="account-platform-icon"]')
+  ).not.toBeNull()
   expect(screen.queryByRole('row')).not.toBeInTheDocument()
-  // The platform icon comes from the shared ProviderBadge (lobe icon), not a
+  // The platform icon is the shared lobe icon, not a
   // plain text cell.
   expect(
     screen.queryByRole('columnheader', { name: 'Platform' })

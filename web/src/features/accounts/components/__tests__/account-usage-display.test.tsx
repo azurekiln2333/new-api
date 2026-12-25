@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { summarizeAccountUsage } from '../../lib/usage-summary'
 import type { AccountQuotaWireBucket } from '../../quota-types'
 import {
   AccountUsageDisplay,
@@ -333,7 +334,7 @@ test('a window appearing after a long idle mount uses the current clock for its 
       />
     )
     expect(screen.getByRole('group', { name: '5h' })).toHaveTextContent(
-      'in 30 minutes'
+      /in 30 ?m/
     )
   } finally {
     vi.useRealTimers()
@@ -357,12 +358,40 @@ test('reset countdown advances on the minute interval when a window has a reset 
       />
     )
     const group = screen.getByRole('group', { name: '5h' })
-    expect(group).toHaveTextContent('in 30 minutes')
+    expect(group).toHaveTextContent(/in 30 ?m/)
     act(() => {
       vi.advanceTimersByTime(60_000)
     })
-    expect(group).toHaveTextContent('in 29 minutes')
+    expect(group).toHaveTextContent(/in 29 ?m/)
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('percentage buckets become one bar each and never a raw amount line', () => {
+  const summary = summarizeAccountUsage({
+    fetched_at: 1,
+    rate_limit: {
+      primary_window: { used_percent: 21, limit_window_seconds: 18000 },
+      secondary_window: { used_percent: 48, limit_window_seconds: 604800 },
+    },
+    quota_buckets: [
+      {
+        id: 'kimi-weekly',
+        label: '',
+        kind: 'rolling_percent',
+        unit: 'percent',
+        state: 'known',
+        total: 200,
+        remaining: 150,
+        utilization: 25,
+      },
+    ],
+  } as never)
+  expect(summary.windows.map((row) => [row.label, row.percent])).toEqual([
+    ['5h', 21],
+    ['7d', 48],
+    ['7d', 25],
+  ])
+  expect(summary.buckets).toEqual([])
 })

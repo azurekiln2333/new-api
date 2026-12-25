@@ -38,7 +38,7 @@ export interface UsageSummary {
   buckets: AccountQuotaBucket[]
 }
 
-const MAX_WINDOWS = 4
+const MAX_WINDOWS = 12
 const MAX_BUCKETS = 3
 
 // Known provider sentences are localized; upstream bodies are reduced to one
@@ -160,6 +160,21 @@ const WINDOW_LABELS: Record<string, string> = {
   'seven-day-opus': '7d Opus',
   primary: 'Primary',
   secondary: 'Secondary',
+  'kimi-5h': '5h',
+  'kimi-weekly': '7d',
+  'xai-weekly': '7d',
+  'xai-monthly': '30d',
+}
+
+/** Names a rolling window by its length, such as `5h` or `7d`. */
+function windowLengthLabel(
+  seconds: number | undefined,
+  fallback: string
+): string {
+  if (!seconds || seconds <= 0) return fallback
+  if (seconds % 86400 === 0) return `${seconds / 86400}d`
+  if (seconds % 3600 === 0) return `${seconds / 3600}h`
+  return fallback
 }
 
 /**
@@ -223,7 +238,7 @@ export function summarizeAccountUsage(
   if (primary) {
     addWindow(
       'primary',
-      WINDOW_LABELS.primary,
+      windowLengthLabel(primary.limit_window_seconds, WINDOW_LABELS.primary),
       primary.used_percent,
       primary.reset_at
     )
@@ -232,29 +247,33 @@ export function summarizeAccountUsage(
   if (secondary) {
     addWindow(
       'secondary',
-      WINDOW_LABELS.secondary,
+      windowLengthLabel(
+        secondary.limit_window_seconds,
+        WINDOW_LABELS.secondary
+      ),
       secondary.used_percent,
       secondary.reset_at
     )
   }
   const buckets: AccountQuotaBucket[] = []
   for (const wire of snapshot.quota_buckets ?? []) {
-    if (buckets.length >= MAX_BUCKETS) break
-    const bucket = adaptWireBucket(wire)
-    buckets.push(bucket)
     if (
       wire.kind === 'rolling_percent' &&
       wire.unit === 'percent' &&
-      wire.state === 'known' &&
-      !windows.some((row) => row.id === wire.id)
+      wire.state === 'known'
     ) {
-      addWindow(
-        wire.id,
-        wire.label || WINDOW_LABELS[wire.id] || wire.id,
-        wire.utilization,
-        wire.reset_at ?? undefined
-      )
+      // A percentage window is one bar; its raw amounts have no unit to show.
+      if (!windows.some((row) => row.id === wire.id)) {
+        addWindow(
+          wire.id,
+          wire.label || WINDOW_LABELS[wire.id] || wire.id,
+          wire.utilization,
+          wire.reset_at ?? undefined
+        )
+      }
+      continue
     }
+    if (buckets.length < MAX_BUCKETS) buckets.push(adaptWireBucket(wire))
   }
   return {
     supported,
