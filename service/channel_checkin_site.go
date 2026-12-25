@@ -145,8 +145,9 @@ func (adapter *channelCheckinSiteAdapter) directClient(ctx context.Context, targ
 	if settings.EgressNodeMode == "" || settings.EgressNodeMode == "direct" {
 		return client, nil
 	}
-	bound, err := ChannelEgressClient(ctx, ChannelEgressRequest{
-		ChannelID: target.ChannelID, Settings: settings, Purpose: ChannelEgressCheckin, AllowDisabled: true,
+	// Check-in also runs for a disabled channel, like an administrator test.
+	bound, err := ChannelEgressClient(WithNodeEgressChannelTest(ctx), ChannelEgressRequest{
+		ChannelID: target.ChannelID, Settings: settings, Purpose: ChannelEgressCheckin,
 	})
 	if err != nil {
 		return nil, ErrChannelCheckinSiteRequest

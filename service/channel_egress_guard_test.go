@@ -76,7 +76,7 @@ var nodeEgressUngovernedClients = map[string]string{
 
 	// Channel adaptors whose direct path keeps its original dialer; the bound
 	// path calls ChannelEgressClient/DialChannelEgressWebSocket before this one.
-	"relay/channel/aws/relay-aws.go|newAwsClient|&http.Client{":                                 "relay AWS: the transport was already resolved by ChannelEgressTransport",
+	"relay/channel/aws/relay-aws.go|newAwsClient|GetRelayHttpClientForContext(":                 "relay AWS: the client it returns is wrapped by ChannelEgressTransport in the same function",
 	"relay/channel/providerplugin/chain.go|dialWebSocket|websocket.DefaultDialer":               "provider plugin WebSocket direct path: bound channel uses DialChannelEgressWebSocket first",
 	"relay/channel/volcengine/tts.go|dialVolcengineTTSWebSocket|websocket.DefaultDialer":        "volcengine TTS WebSocket direct path: bound channel uses DialChannelEgressWebSocket first",
 	"relay/channel/xunfei/relay-xunfei.go|dialXunfeiWebSocket|websocket.Dialer":                 "xunfei WebSocket direct path: bound channel uses DialChannelEgressWebSocket first",
@@ -124,6 +124,7 @@ var nodeEgressUngovernedClients = map[string]string{
 	"service/public_key_usage.go||&http.Client{":                                      "public key usage fetch for site statistics",
 	"service/public_key_usage.go||&http.Transport{":                                   "public key usage fetch for site statistics",
 	"service/public_key_usage.go||&net.Dialer{":                                       "public key usage fetch for site statistics",
+	"service/fingerprint_bank_task.go|StubFingerprintBankUpdateFetcher|&http.Client{": "fingerprint bank download stub for tests, not a channel upstream",
 	"service/provider_plugin.go|RequestPluginFetcher|GetHttpClientWithProxySettings(": "request-processing plugin service host, explicitly not a channel upstream",
 
 	// Expanded pattern sites: none of these are channel upstream requests.

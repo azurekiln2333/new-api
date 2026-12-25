@@ -256,7 +256,11 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			method, parsedURL.String(), parsedURL.Host)
 	var client *http.Client
 	var clientErr error
-	if artifactOnChannelHost {
+	if !service.ChannelEgressIsBound(setting) && proxy == "" {
+		// The media URL comes from the upstream, so a direct fetch keeps the
+		// dial-time address check.
+		client = service.GetSSRFProtectedHTTPClient()
+	} else if artifactOnChannelHost {
 		client, clientErr = service.ChannelEgressClient(c.Request.Context(), service.ChannelEgressRequest{
 			ChannelID: channel.Id, Settings: setting, Purpose: service.ChannelEgressMedia,
 		})

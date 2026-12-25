@@ -62,13 +62,19 @@ func newAwsInvokeError(requestContext context.Context, err error, operation stri
 }
 
 func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.Client, error) {
-	transport, err := service.ChannelEgressTransport(c.Request.Context(), service.ChannelEgressRequest{
-		ChannelID: info.ChannelId, Settings: info.ChannelSetting, Purpose: service.ChannelEgressRelayRequest,
-	}, nil)
+	relayClient, err := service.GetRelayHttpClientForContext(c.Request.Context(), info.ChannelSetting)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
-	httpClient := &http.Client{Transport: transport}
+	egressClient := *relayClient
+	egressClient.Transport, err = service.ChannelEgressTransport(c.Request.Context(), service.ChannelEgressRequest{
+		ChannelID: info.ChannelId, Settings: info.ChannelSetting, Purpose: service.ChannelEgressRelayRequest,
+		AllowDisabled: info.IsChannelTest,
+	}, relayClient.Transport)
+	if err != nil {
+		return nil, err
+	}
+	httpClient := &egressClient
 
 	awsSecret := strings.Split(info.ApiKey, "|")
 	var client *bedrockruntime.Client

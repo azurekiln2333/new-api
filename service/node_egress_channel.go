@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -527,4 +528,82 @@ func hostPortKey(parsed *url.URL) string {
 		}
 	}
 	return strings.ToLower(parsed.Hostname()) + ":" + port
+}
+
+// nodeEgressRelayTargetsForPurposeWithSupport lists the targets that may carry
+// one purpose and reports whether any live target was skipped because it does
+// not advertise that purpose, so the caller can name the version gap.
+func nodeEgressRelayTargetsForPurposeWithSupport(decision *nodeEgressDecision, sourceName string, now int64, purpose ChannelEgressPurpose) ([]nodeEgressRelayTarget, bool) {
+	domainSecret := NodeRelayDomainSecret()
+	domainSecretReady := len(domainSecret) >= 32
+	clear(domainSecret)
+	signingReady := len(nodeEgressSigningKey()) != 0
+	var targets []nodeEgressRelayTarget
+	unsupported := false
+	for name, instance := range decision.allowed {
+		if name == sourceName {
+			continue
+		}
+		live := nodeEgressLiveInstance(name, now)
+		if live == nil || live.StartedAt != instance.StartedAt {
+			continue
+		}
+		if !channelEgressTargetSupports(live, purpose) || !nodeEgressInstanceAdvertises(live, purpose) {
+			unsupported = true
+			continue
+		}
+		if nodeEgressPeerDigestVersion(live) != NodeEgressDigestVersion {
+			unsupported = true
+			continue
+		}
+		if domain := NodeRelayDomain(name); domain != "" && domainSecretReady {
+			domainInfo := &SystemInstanceEgressInfo{RelayURL: domain, Ready: true, ProtocolVersion: NodeEgressProtocolVersion,
+				Purposes: nodeEgressAdvertisedPurposes()}
+			if nodeEgressEligibleForRelay(instance, domainInfo, now) {
+				targets = append(targets, nodeEgressRelayTarget{instance: instance, origin: domain, domainMode: true})
+				continue
+			}
+		}
+		if !signingReady {
+			continue
+		}
+		var info SystemInstanceInfo
+		if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.Egress == nil || !info.Egress.Ready || info.Egress.ProtocolVersion != NodeEgressProtocolVersion {
+			continue
+		}
+		origin, err := NodeRelayOrigin(info.Egress.RelayURL)
+		if err == nil && origin == info.Egress.RelayURL && nodeEgressEligibleForRelay(instance, info.Egress, now) {
+			targets = append(targets, nodeEgressRelayTarget{instance: instance, origin: info.Egress.RelayURL, domainMode: false})
+		}
+	}
+	return targets, unsupported
+}
+
+// nodeEgressInstanceAdvertises reads one heartbeat's own egress advertisement.
+func nodeEgressInstanceAdvertises(instance *model.SystemInstance, purpose ChannelEgressPurpose) bool {
+	if instance == nil {
+		return false
+	}
+	var info SystemInstanceInfo
+	if common.UnmarshalJsonStr(instance.Info, &info) != nil {
+		return false
+	}
+	return channelEgressPurposeAdvertised(info.Egress, purpose)
+}
+
+// nodeEgressEligibleForRelay is the single forwarding-eligibility check for a
+// candidate target. Only this process's own successful probe authorises a
+// relay; a shared record from another instance is display state and never a
+// grant.
+func nodeEgressEligibleForRelay(instance *model.SystemInstance, info *SystemInstanceEgressInfo, now int64) bool {
+	if instance == nil || info == nil {
+		return false
+	}
+	nodeEgressProbes.Lock()
+	observation, exists := nodeEgressProbes.observations[nodeEgressProbeIdentity(instance, info)]
+	nodeEgressProbes.Unlock()
+	if !exists || observation.CheckedAt == nil || now < *observation.CheckedAt || now-*observation.CheckedAt > int64(nodeEgressProbeMaxAge/time.Second) {
+		return false
+	}
+	return observation.Eligible
 }

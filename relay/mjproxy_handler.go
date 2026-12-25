@@ -51,7 +51,7 @@ func RelayMidjourneyImage(c *gin.Context) {
 				ChannelID: channel.Id, Settings: channelSetting, TaskIdentity: "mj:" + midjourneyTask.MjId,
 				Method: http.MethodGet, URL: midjourneyTask.ImageUrl,
 			})
-		} else {
+		} else if proxy != "" || service.ChannelEgressIsBound(channelSetting) {
 			egressClient, egressErr = service.ChannelEgressClient(c.Request.Context(), service.ChannelEgressRequest{
 				ChannelID: channel.Id, Settings: channelSetting, Purpose: service.ChannelEgressMedia,
 			})
