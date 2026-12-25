@@ -276,7 +276,7 @@ for (const width of [1440, 390]) {
     }))
     expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight)
 
-    const header = page.getByRole('heading', { level: 1 }).first()
+    const header = page.getByRole('heading', { name: 'Proxies', exact: true })
     const tabStrip = page.getByRole('tab', { name: 'IP / Egress', exact: true })
     const headerBefore = await header.boundingBox()
     const tabBefore = await tabStrip.boundingBox()
@@ -288,8 +288,9 @@ for (const width of [1440, 390]) {
       element.scrollTop = element.scrollHeight
     })
     await expect(lastNode).toBeInViewport()
+    // The wide table also has a Region groups column.
     await expect(
-      page.getByText('Region groups', { exact: true })
+      page.locator('p').filter({ hasText: /^Region groups$/ })
     ).toBeInViewport()
     const headerAfter = await header.boundingBox()
     const tabAfter = await tabStrip.boundingBox()
