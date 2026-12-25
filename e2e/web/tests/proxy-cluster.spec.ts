@@ -219,30 +219,38 @@ for (const width of [1440, 375]) {
     try {
       await page.goto('/proxies')
       await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
-      const row = page
+      // At narrow widths the directory renders cards instead of table rows;
+      // each node's own carrier exposes the same inline domain button.
+      const card = page
+        .locator('article')
+        .filter({ hasText: endpoint!.source_key })
+        .first()
+      const tableRow = page
         .getByRole('row')
         .filter({ hasText: endpoint!.source_key })
         .first()
-      await expect(row).toBeVisible()
+      await expect(width < 640 ? card : tableRow).toBeVisible()
+      const isNarrow = width < 640
+      const nodeRow = isNarrow ? card : tableRow
 
       // Inline editing: the domain cell opens an input in place; no dialog.
-      const openCell = async () => {
-        await row
+      const openCell = async (carrier: typeof nodeRow) => {
+        await carrier
           .getByRole('button', {
             name: `Edit domain ${endpoint!.source_key}`,
             exact: true,
           })
-          .or(row.getByRole('button', { name: 'Set domain', exact: true }))
+          .or(carrier.getByRole('button', { name: 'Set domain', exact: true }))
           .first()
           .click()
-        const input = row.getByLabel('Domain', { exact: true })
+        const input = carrier.getByLabel('Domain', { exact: true })
         await expect(input).toBeVisible()
         return input
       }
-      let input = await openCell()
+      let input = await openCell(nodeRow)
       await input.fill('https://invalid.example/path')
       await input.press('Enter')
-      await expect(row.getByRole('alert')).toContainText(
+      await expect(nodeRow.getByRole('alert')).toContainText(
         'Enter a domain without a protocol or path'
       )
       expect(
@@ -274,7 +282,7 @@ for (const width of [1440, 375]) {
         page.getByRole('dialog', { name: 'Security verification' })
       ).toHaveCount(0)
       await expect(
-        row.getByRole('button', {
+        nodeRow.getByRole('button', {
           name: `Edit domain ${endpoint!.source_key}`,
           exact: true,
         })
@@ -299,7 +307,7 @@ for (const width of [1440, 375]) {
       expect(savedNode?.domain).toBe(domain)
 
       // Clearing the domain is a valid edit and also needs no step-up.
-      input = await openCell()
+      input = await openCell(nodeRow)
       await input.fill('')
       const clearResponse = page.waitForResponse(
         (response) =>
@@ -335,35 +343,35 @@ test('egress tab: hidden failures remembered, auto refresh, narrow viewport stay
   await page.goto('/proxies')
   await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
 
-  // 1) The default is the online filter, which hides failed nodes.
-  const filter = page.locator('[data-slot="toggle-group"]').first()
-  await expect(filter).toBeVisible()
-  await expect(filter.getByRole('button', { name: /^All/ })).toBeVisible()
+  // 1) The directory has a single Show stale switch plus the search box.
+  const toggle = page.getByRole('button', { name: /^Show stale \(\d+\)$/ })
+  await expect(toggle).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
   await expect(
     page.getByRole('textbox', { name: 'Search egress nodes' })
   ).toBeVisible()
 
-  // 2) The choice survives a reload through localStorage.
-  await filter.getByRole('button', { name: /^All/ }).click()
-  await expect(
-    page
-      .locator('[data-slot="toggle-group"]')
-      .first()
-      .getByRole('button', { name: /^All/ })
-  ).toHaveAttribute('aria-pressed', 'true')
+  // 2) The choice survives a reload through localStorage. With no stale node
+  // the switch is disabled and stays unpressed after reload.
+  const staleCount = Number(
+    ((await toggle.textContent()) ?? '').match(/\((\d+)\)/)?.[1] ?? '0'
+  )
+  if (staleCount > 0) {
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  } else {
+    await expect(toggle).toBeDisabled()
+    await expect(page.getByText(/^\d+\s+online$/).first()).toBeVisible()
+  }
   await page.reload()
   await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
-  await expect(
-    page
-      .locator('[data-slot="toggle-group"]')
-      .first()
-      .getByRole('button', { name: /^All/ })
-  ).toHaveAttribute('aria-pressed', 'true')
-  await expect(
-    page
-      .getByLabel('Filter egress nodes by status')
-      .getByRole('button', { name: /^Online/ })
-  ).toHaveAttribute('aria-pressed', 'false')
+  const reloadedToggle = page.getByRole('button', {
+    name: /^Show stale \(\d+\)$/,
+  })
+  await expect(reloadedToggle).toHaveAttribute(
+    'aria-pressed',
+    staleCount > 0 ? 'true' : 'false'
+  )
 
   // 3) Visibility polling refetches the catalog in place every 10 seconds.
   const catalogRequests: string[] = []

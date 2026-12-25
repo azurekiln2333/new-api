@@ -16,12 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { getNodeUpdateTargets } from '@/features/system-info/api'
 import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -35,7 +37,11 @@ import {
   testEgressEndpoint,
 } from '../egress-api'
 import { useProxySession } from '../hooks/use-proxy-session'
-import { egressFailureText, egressProbeFailed } from '../lib/egress-display'
+import {
+  egressFailureText,
+  egressGroupOnlineCount,
+  egressNodeOffline,
+} from '../lib/egress-display'
 import { EgressBulkDomainDialog } from './egress-bulk-domain-dialog'
 import { useEgressCatalog } from './egress-catalog-select'
 import { DeleteEgressGroupDialog } from './egress-delete-dialog'
@@ -82,6 +88,17 @@ export function EgressManagement() {
   const [testErrors, setTestErrors] = useState<Record<string, string>>({})
   const [bulkEditing, setBulkEditing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  // The egress rows share the system-instance identity: the instance list
+  // reports which node this browser is and which node is the master, so the
+  // rows tag Local / Master exactly like the system-info page.
+  const selfTargets = useQuery({
+    queryKey: ['system-info', 'node-update', 'targets'],
+    queryFn: getNodeUpdateTargets,
+    staleTime: 30_000,
+    retry: false,
+    meta: { errorToast: false },
+  })
+  const selfNodeName = selfTargets.data?.data?.self ?? ''
   const conflictRefreshSeq = useRef(0)
   const groupSentRevision = useRef<number | undefined>(undefined)
   const deleteSentRevision = useRef<number | undefined>(undefined)
@@ -198,7 +215,7 @@ export function EgressManagement() {
   return (
     <div
       ref={pollingVisibility.ref}
-      className='flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto'
+      className='flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-x-clip overflow-y-auto'
     >
       {notice && (
         <p
@@ -210,6 +227,7 @@ export function EgressManagement() {
       )}
       <EgressEndpointsPanel
         endpoints={catalog.endpoints}
+        selfNodeName={selfNodeName}
         isPending={catalog.isLoading}
         isError={catalog.isError}
         isIncomplete={catalog.isIncomplete}
@@ -244,7 +262,7 @@ export function EgressManagement() {
           }}
         />
       )}
-      <div className='flex shrink-0 flex-col gap-2'>
+      <div className='flex shrink-0 flex-col gap-3'>
         <div className='flex items-center justify-between gap-2'>
           <p className='text-sm font-semibold'>{t('Region groups')}</p>
           <Button size='sm' onClick={() => setCreating(true)}>
@@ -478,10 +496,10 @@ export function EgressGroupsPanel(props: {
       )}
       <div className='grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3'>
         {props.groups.map((group) => {
-          const onlineCount = group.endpoint_ids.filter((id) => {
-            const endpoint = endpointsById.get(id)
-            return endpoint !== undefined && !egressProbeFailed(endpoint)
-          }).length
+          const onlineCount = egressGroupOnlineCount(
+            group,
+            props.endpoints ?? []
+          )
           // The API reports the available count at load time; a live probe
           // refresh can move it, so the row follows the loaded members and
           // only falls back to the reported count when they are unknown.
@@ -575,7 +593,7 @@ export function EgressGroupsPanel(props: {
                   group.endpoint_ids.map((id) => {
                     const endpoint = endpointsById.get(id)
                     const failed =
-                      endpoint !== undefined && egressProbeFailed(endpoint)
+                      endpoint !== undefined && egressNodeOffline(endpoint)
                     return (
                       <Badge
                         key={id}

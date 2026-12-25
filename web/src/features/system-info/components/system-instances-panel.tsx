@@ -39,7 +39,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   Tooltip,
   TooltipContent,
@@ -82,10 +81,20 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   deleteStaleSystemInstance,
   deleteStaleSystemInstances,
+  getNodeUpdateTargets,
   getSecretBoxStatus,
   listSystemInstances,
 } from '../api'
 import { useNodeSync } from '../hooks/use-node-sync'
+import {
+  getInstanceName,
+  isInstanceLocal,
+  isInstanceMaster,
+  isInstanceOnline,
+  readShowStaleInstances,
+  sortSystemInstances,
+  writeShowStaleInstances,
+} from '../lib/instance-order'
 import {
   nodeSyncState,
   registeredSyncTopics,
@@ -102,6 +111,7 @@ import { InstanceRotationControls } from './instance-rotation-controls'
 import { NodeUpdateDialog } from './node-update-dialog'
 
 const INSTANCE_POLL_INTERVAL_MS = 30_000
+const INFINITE_STALE_TIME = Number.POSITIVE_INFINITY
 const SECRET_BOX_QUERY_KEY = ['system-info', 'secret-box-status'] as const
 const INSTANCE_SKELETON_KEYS = [
   'system-instance-skeleton-1',
@@ -121,20 +131,14 @@ const STATUS_DOT_CLASS_NAME: Record<SystemInstanceStatus, string> = {
 }
 
 // Segmented status filter: the chosen item is raised on a muted track.
-const STATUS_FILTER_CLASS =
-  'bg-muted h-8 max-w-full shrink-0 overflow-x-auto rounded-lg p-[3px]'
-const STATUS_FILTER_ITEM_CLASS =
-  'text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground dark:aria-pressed:bg-input/40 h-full gap-1.5 rounded-md px-2.5 hover:bg-transparent aria-pressed:shadow-none'
-const STATUS_FILTER_COUNT_CLASS =
-  'bg-foreground/[0.06] group-aria-pressed/toggle:bg-primary/10 group-aria-pressed/toggle:text-primary min-w-5 rounded-full px-1.5 text-center text-xs tabular-nums'
 
 function roleLabel(instance: SystemInstance) {
-  if (instance.info?.role?.is_master) return 'master'
+  if (isInstanceMaster(instance)) return 'master'
   return 'worker'
 }
 
 function roleDescriptionKey(instance: SystemInstance) {
-  if (instance.info?.role?.is_master) {
+  if (isInstanceMaster(instance)) {
     return 'Master instances run scheduled background tasks.'
   }
   return 'Worker instances do not run master-only background tasks.'
@@ -152,7 +156,7 @@ function runtimeLabel(instance: SystemInstance) {
 }
 
 function getNodeName(instance: SystemInstance) {
-  return instance.info?.node?.name || instance.node_name
+  return getInstanceName(instance)
 }
 
 function formatBytes(bytes?: number): string {
@@ -338,16 +342,25 @@ function SecretBoxStatusAlert(props: SecretBoxStatusAlertProps) {
 type SystemInstancesTableProps = {
   canWrite: boolean
   instances: SystemInstance[]
+  selfNodeName: string
   sync?: NodeSync
   deletingNodeName: string | null
   isDeletingInstance: boolean
   onDeleteStaleInstance: (instance: SystemInstance) => void
 }
 
-function InstanceIdentity({ instance }: { instance: SystemInstance }) {
+function InstanceIdentity({
+  instance,
+  selfNodeName,
+}: {
+  instance: SystemInstance
+  selfNodeName: string
+}) {
   const { t } = useTranslation()
   const shouldConfigure =
     instance.info?.node?.should_configure_manually === true
+  const master = isInstanceMaster(instance)
+  const local = isInstanceLocal(instance, selfNodeName)
   return (
     <div className='flex min-w-0 items-center gap-2'>
       <span
@@ -362,6 +375,22 @@ function InstanceIdentity({ instance }: { instance: SystemInstance }) {
           <span className='truncate text-sm font-medium'>
             {getNodeName(instance)}
           </span>
+          {master && (
+            <Badge
+              variant='outline'
+              className='h-5 shrink-0 px-1.5 text-[11px]'
+            >
+              {t('Master')}
+            </Badge>
+          )}
+          {local && (
+            <Badge
+              variant='outline'
+              className='h-5 shrink-0 px-1.5 text-[11px]'
+            >
+              {t('Local')}
+            </Badge>
+          )}
           {shouldConfigure && (
             <Popover>
               <PopoverTrigger
@@ -517,7 +546,10 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   <InstanceRole instance={instance} />
                 </TableCell>
                 <TableCell className='px-4 py-2.5 align-middle'>
-                  <InstanceIdentity instance={instance} />
+                  <InstanceIdentity
+                    instance={instance}
+                    selfNodeName={props.selfNodeName}
+                  />
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <ResourceUsage value={resources?.cpu?.usage_percent} />
@@ -628,39 +660,42 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                 </TableCell>
                 <TableCell className='py-2.5 pr-4 text-right align-middle'>
                   {props.canWrite && instance.status === 'stale' ? (
-                    <TooltipProvider delay={100}>
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type='button'
-                              variant='destructive'
-                              size='icon-xs'
-                              onClick={() =>
-                                props.onDeleteStaleInstance(instance)
-                              }
-                              disabled={
-                                props.isDeletingInstance ||
-                                isDeletingThisInstance
-                              }
-                              aria-label={t('Delete stale instance')}
-                            >
-                              {isDeletingThisInstance ? (
-                                <Loader2
-                                  className='size-3 animate-spin'
-                                  aria-hidden='true'
-                                />
-                              ) : (
-                                <Trash2 className='size-3' aria-hidden='true' />
-                              )}
-                            </Button>
-                          }
-                        />
-                        <TooltipContent>
-                          {t('Delete stale instance')}
-                        </TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
+                    <div className='flex items-center justify-end gap-1'>
+                      <TooltipProvider delay={100}>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type='button'
+                                variant='ghost'
+                                size='icon-sm'
+                                onClick={() =>
+                                  props.onDeleteStaleInstance(instance)
+                                }
+                                disabled={
+                                  props.isDeletingInstance ||
+                                  isDeletingThisInstance
+                                }
+                                aria-label={t('Delete stale instance')}
+                                className='text-destructive hover:text-destructive'
+                              />
+                            }
+                          >
+                            {isDeletingThisInstance ? (
+                              <Loader2
+                                className='size-4 animate-spin'
+                                aria-hidden='true'
+                              />
+                            ) : (
+                              <Trash2 className='size-4' aria-hidden='true' />
+                            )}
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {t('Delete stale instance')}
+                          </TooltipContent>
+                        </Tooltip>
+                      </TooltipProvider>
+                    </div>
                   ) : (
                     <span className='text-muted-foreground text-xs'>-</span>
                   )}
@@ -691,7 +726,10 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
             className='bg-background space-y-3 rounded-lg border p-3'
           >
             <div className='flex items-start justify-between gap-3'>
-              <InstanceIdentity instance={instance} />
+              <InstanceIdentity
+                instance={instance}
+                selfNodeName={props.selfNodeName}
+              />
               <Badge
                 variant='secondary'
                 className={cn('shrink-0', STATUS_CLASS_NAME[instance.status])}
@@ -800,23 +838,39 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
               )}
             </div>
             {instance.status === 'stale' && (
-              <Button
-                type='button'
-                variant='destructive'
-                size='sm'
-                className='w-full'
-                disabled={props.isDeletingInstance || isDeletingThisInstance}
-                onClick={() => props.onDeleteStaleInstance(instance)}
-              >
-                {isDeletingThisInstance && (
-                  <Loader2
-                    data-icon='inline-start'
-                    className='size-3.5 animate-spin'
-                    aria-hidden='true'
-                  />
-                )}
-                {t('Delete stale instance')}
-              </Button>
+              <div className='flex items-center justify-end gap-1 border-t pt-3'>
+                <TooltipProvider delay={100}>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type='button'
+                          variant='ghost'
+                          size='icon-sm'
+                          className='text-destructive hover:text-destructive'
+                          disabled={
+                            props.isDeletingInstance || isDeletingThisInstance
+                          }
+                          onClick={() => props.onDeleteStaleInstance(instance)}
+                          aria-label={t('Delete stale instance')}
+                        />
+                      }
+                    >
+                      {isDeletingThisInstance ? (
+                        <Loader2
+                          className='size-4 animate-spin'
+                          aria-hidden='true'
+                        />
+                      ) : (
+                        <Trash2 className='size-4' aria-hidden='true' />
+                      )}
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {t('Delete stale instance')}
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              </div>
             )}
           </article>
         )
@@ -840,7 +894,18 @@ export function SystemInstancesPanel() {
     useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
   const [deleteAllConfirmOpen, setDeleteAllConfirmOpen] = useState(false)
   const [deletingNodeName, setDeletingNodeName] = useState<string | null>(null)
-  const [statusFilter, setStatusFilter] = useState<'online' | 'all'>('online')
+  const [showStale, setShowStale] = useState<boolean>(() =>
+    readShowStaleInstances()
+  )
+  const selfTargetsQuery = useQuery({
+    queryKey: ['system-info', 'node-update', 'targets'],
+    queryFn: getNodeUpdateTargets,
+    enabled: visibility.visible && canRead,
+    staleTime: INFINITE_STALE_TIME,
+    retry: false,
+    meta: { errorToast: false },
+  })
+  const selfNodeName = selfTargetsQuery.data?.data?.self ?? ''
   const instancesQuery = useQuery({
     queryKey: ['system-info', 'instances'],
     queryFn: async () => {
@@ -870,16 +935,19 @@ export function SystemInstancesPanel() {
   })
 
   const instances = instancesQuery.data ?? []
-  const staleInstances = instances.filter(
-    (instance) => instance.status === 'stale'
+  const sortedInstances = sortSystemInstances(instances)
+  const staleInstances = sortedInstances.filter(
+    (instance) => !isInstanceOnline(instance)
   )
-  const visibleInstances =
-    statusFilter === 'all'
-      ? instances
-      : instances.filter((instance) => instance.status !== 'stale')
-  const onlineCount = instances.length - staleInstances.length
+  const visibleInstances = showStale
+    ? sortedInstances
+    : sortedInstances.filter((instance) => isInstanceOnline(instance))
   const hasStaleInstances = staleInstances.length > 0
   const filteredToEmpty = instances.length > 0 && visibleInstances.length === 0
+  const changeShowStale = (next: boolean) => {
+    setShowStale(next)
+    writeShowStaleInstances(next)
+  }
   const loading = instancesQuery.isPending
   const refreshing = instancesQuery.isFetching && !instancesQuery.isLoading
 
@@ -995,7 +1063,7 @@ export function SystemInstancesPanel() {
           variant='outline'
           size='sm'
           className='mt-3'
-          onClick={() => setStatusFilter('all')}
+          onClick={() => changeShowStale(true)}
         >
           {t('Show all instances')}
         </Button>
@@ -1007,6 +1075,7 @@ export function SystemInstancesPanel() {
         <InstanceList
           canWrite={canWrite}
           instances={visibleInstances}
+          selfNodeName={selfNodeName}
           sync={syncQuery.data}
           deletingNodeName={deletingNodeName}
           isDeletingInstance={
@@ -1051,44 +1120,19 @@ export function SystemInstancesPanel() {
           </div>
           <div className='flex shrink-0 flex-wrap items-center gap-2 sm:justify-end'>
             {instances.length > 0 ? (
-              <ToggleGroup
-                value={[statusFilter]}
-                onValueChange={(value) => {
-                  const next = value[0]
-                  if (next !== 'online' && next !== 'all') return
-                  setStatusFilter(next)
-                }}
-                aria-label={t('Filter instances by status')}
-                spacing={1}
-                className={STATUS_FILTER_CLASS}
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                aria-pressed={showStale}
+                onClick={() => changeShowStale(!showStale)}
               >
-                <ToggleGroupItem
-                  value='online'
-                  className={STATUS_FILTER_ITEM_CLASS}
-                >
-                  {t('Online')}{' '}
-                  <span className={STATUS_FILTER_COUNT_CLASS}>
-                    {formatNumber(onlineCount, locale)}
-                  </span>
-                </ToggleGroupItem>
-                <ToggleGroupItem
-                  value='all'
-                  className={STATUS_FILTER_ITEM_CLASS}
-                >
-                  {t('All')}{' '}
-                  <span className={STATUS_FILTER_COUNT_CLASS}>
-                    {formatNumber(instances.length, locale)}
-                  </span>
-                  {hasStaleInstances ? (
-                    <span
-                      className='min-w-5 rounded-full bg-amber-50 px-1.5 text-center text-xs text-amber-700 tabular-nums dark:bg-amber-500/15 dark:text-amber-300'
-                      title={t('Stale instances')}
-                    >
-                      {formatNumber(staleInstances.length, locale)}
-                    </span>
-                  ) : null}
-                </ToggleGroupItem>
-              </ToggleGroup>
+                {showStale
+                  ? t('Hide stale instances')
+                  : t('Show stale ({{count}})', {
+                      count: formatNumber(staleInstances.length, locale),
+                    })}
+              </Button>
             ) : null}
             {isRoot && (
               <Button

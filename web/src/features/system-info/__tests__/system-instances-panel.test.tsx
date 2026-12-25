@@ -124,6 +124,7 @@ const sync: NodeSync = {
 }
 
 beforeEach(() => {
+  window.localStorage.clear()
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
@@ -137,12 +138,22 @@ beforeEach(() => {
     if (url === '/api/system-info/secret-box/status') {
       return { data: { success: true, message: '', data: healthySecretBox } }
     }
+    if (url === '/api/system-info/update/targets') {
+      return {
+        data: {
+          success: true,
+          message: '',
+          data: { nodes: [], self: '' },
+        },
+      }
+    }
     throw new Error(`Unexpected GET ${url}`)
   })
 })
 
 afterEach(() => {
   cleanup()
+  window.localStorage.clear()
   focusManager.setFocused(undefined)
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -244,7 +255,7 @@ test('the sync column shows each online node as synced, updating or failed', asy
 test('an offline node or one that reports no sync shows a dash', async () => {
   const user = userEvent.setup()
   renderPanel()
-  await user.click(await screen.findByRole('button', { name: /^All/ }))
+  await user.click(await screen.findByRole('button', { name: /Show stale/ }))
   const cells = await syncCells()
 
   expect(cells['node-d']).toHaveTextContent(/^-$/)
@@ -371,7 +382,7 @@ test('mobile cards keep instance actions and show the probe reason', async () =>
   }))
   const user = userEvent.setup()
   renderPanel()
-  await user.click(await screen.findByRole('button', { name: /^All/ }))
+  await user.click(await screen.findByRole('button', { name: /Show stale/ }))
   const card = await screen.findByRole('article')
   expect(card).toHaveTextContent('8.8.8.8')
   expect(card).toHaveTextContent('tls_failed')
@@ -592,25 +603,19 @@ test('desktop columns list role, instances, resources and version before the rem
   ])
 })
 
-test('stale instances are hidden by default and shown after switching to all', async () => {
+test('stale instances are hidden by default and shown after switching to show stale', async () => {
   const user = userEvent.setup()
   renderPanel()
 
   expect(await screen.findByRole('row', { name: /node-a/ })).toBeInTheDocument()
   expect(screen.queryByRole('row', { name: /node-d/ })).toBeNull()
-  expect(screen.getByRole('button', { name: /^Online/ })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  )
-  expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute(
-    'aria-pressed',
-    'false'
-  )
+  const toggle = screen.getByRole('button', { name: /Show stale \(1\)/ })
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
 
-  await user.click(screen.getByRole('button', { name: /^All/ }))
+  await user.click(toggle)
 
   expect(await screen.findByRole('row', { name: /node-d/ })).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute(
+  expect(screen.getByRole('button', { name: /Hide stale/ })).toHaveAttribute(
     'aria-pressed',
     'true'
   )

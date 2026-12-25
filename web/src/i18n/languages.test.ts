@@ -122,10 +122,7 @@ describe('locale files', () => {
     expect(Object.keys(locales)).toHaveLength(7)
     for (const load of Object.values(locales)) {
       const { translation, ...misplaced } = (await load()).default
-      const unloaded = Object.keys(misplaced).filter(
-        (key) => !(key in translation)
-      )
-      expect(unloaded).toEqual([])
+      expect(Object.keys(misplaced)).toEqual([])
       expect(translation['Import from check-in tool']).toBeTruthy()
     }
   })
