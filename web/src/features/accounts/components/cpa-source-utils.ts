@@ -7,9 +7,21 @@ export function cpaErrorMessageKey(code?: string): string {
     case 'CPA_SETTINGS_INVALID':
       return 'Invalid parameters'
     case 'CPA_TIMEOUT':
-      return 'Request failed'
+    case 'timeout':
+      return 'Request timed out. Try again later.'
     case 'CPA_RATE_LIMITED':
+    case 'rate_limit':
       return 'Too many requests'
+    case 'CPA_INVALID_RESPONSE':
+    case 'response':
+      return 'Invalid response'
+    case 'CPA_CREDENTIAL_NOT_FOUND':
+    case 'not_found':
+      return 'Content not found.'
+    case 'CPA_CREDENTIAL_AUTH_FAILED':
+    case 'credential_auth':
+    case 'auth':
+      return 'CPA rejected the credential. Update the credential and try again.'
     case 'CPA_BUSY':
       return 'Please try again later.'
     default:

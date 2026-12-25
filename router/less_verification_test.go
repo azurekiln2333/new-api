@@ -52,6 +52,7 @@ var (
 		"POST /api/account/batch/clear-error":          true,
 		"POST /api/account/batch/update-credentials":   true,
 		"POST /api/account/batch/refresh-usage":        true,
+		"POST /api/account/batch/update":               true,
 		"POST /api/account/:id/usage":                  true,
 		"POST /api/account/:id/test":                   true,
 		"POST /api/account/import":                     true,
@@ -62,9 +63,10 @@ var (
 		"POST /api/account/cnb/orgs/:id/quota/refresh": true,
 	}
 	unverifiedCPASourceRoutes = map[string]bool{
-		"POST /api/cpa/sources":       true,
-		"PUT /api/cpa/sources/:id":    true,
-		"DELETE /api/cpa/sources/:id": true,
+		"POST /api/cpa/sources":                         true,
+		"PUT /api/cpa/sources/:id":                      true,
+		"DELETE /api/cpa/sources/:id":                   true,
+		"PATCH /api/cpa/sources/:id/credentials/status": true,
 	}
 	retainedProofAccountRoutes = map[string]bool{
 		"GET /api/account/export":               true,
@@ -231,6 +233,7 @@ func tableWrites() []tableWrite {
 		{"batch clear errors", "POST", "/api/account/batch/clear-error", `{"ids":[99999]}`},
 		{"batch update credentials", "POST", "/api/account/batch/update-credentials", `{"ids":[99999],"credentials":{}}`},
 		{"batch refresh usage", "POST", "/api/account/batch/refresh-usage", `{"ids":[99999]}`},
+		{"batch update accounts", "POST", "/api/account/batch/update", `{"ids":[99999],"patch":{"status":"active"}}`},
 		{"refresh account usage", "POST", "/api/account/:account/usage", `{}`},
 		{"test account", "POST", "/api/account/:account/test", `{}`},
 		{"import accounts", "POST", "/api/account/import", `{"data":{"type":"sub2api-data","accounts":[],"proxies":[]}}`},
@@ -242,6 +245,7 @@ func tableWrites() []tableWrite {
 		{"create cpa source", "POST", "/api/cpa/sources", `{"name":"matrix","base_url":"https://cpa.example.test","management_key":"synthetic-matrix-cpa"}`},
 		{"update cpa source", "PUT", "/api/cpa/sources/99999", `{"name":"matrix"}`},
 		{"delete cpa source", "DELETE", "/api/cpa/sources/99999", ""},
+		{"toggle cpa credentials", "PATCH", "/api/cpa/sources/99999/credentials/status", `{"items":[{"auth_index":"matrix","disabled":true}]}`},
 		{"create proxy", "POST", "/api/proxy/", `{"name":"matrix-proxy","protocol":"http","host":"127.0.0.1","port":8080}`},
 		{"update proxy", "PUT", "/api/proxy/:proxy", `{"name":"matrix-proxy-updated"}`},
 		{"delete proxy", "DELETE", "/api/proxy/:proxy", ""},

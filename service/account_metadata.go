@@ -59,7 +59,18 @@ type AccountCredentialList struct {
 	Page     int                      `json:"page"`
 	PageSize int                      `json:"page_size"`
 	Groups   []string                 `json:"groups"`
+	Stats    AccountCredentialStats   `json:"stats"`
 	Errors   []AccountCredentialError `json:"errors"`
+}
+
+// AccountCredentialStats counts every credential matching the filters before
+// paging, across local accounts and all CPA sources.
+type AccountCredentialStats struct {
+	All      int `json:"all"`
+	Normal   int `json:"normal"`
+	Abnormal int `json:"abnormal"`
+	Disabled int `json:"disabled"`
+	Hidden   int `json:"hidden"`
 }
 
 type AccountCredentialGroup struct {
@@ -302,6 +313,7 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 	}
 	groups := make(map[string]struct{})
 	filtered := make([]AccountCredentialRow, 0, len(rows))
+	stats := AccountCredentialStats{}
 	keyword := strings.ToLower(query.Keyword)
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -313,7 +325,12 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 		if row.GroupName != "" {
 			groups[row.GroupName] = struct{}{}
 		}
-		if query.Visibility == "visible" && row.Hidden || query.Visibility == "hidden" && !row.Hidden || query.Pinned != nil && row.Pinned != *query.Pinned ||
+		// Visibility picks which half of the same filtered set is displayed. The
+		// chip counts are independent of it: a visible query must still report
+		// the hidden rows (so the Hidden chip shows its count), and a hidden
+		// query must still report the visible ones. Every other filter applies
+		// to both halves, so each chip's count matches the list it opens.
+		if query.Pinned != nil && row.Pinned != *query.Pinned ||
 			query.GroupName != nil && row.GroupName != *query.GroupName || query.Tag != "" && !slices.Contains(row.Tags, query.Tag) ||
 			query.Platform != "" && row.Platform != query.Platform || query.Type != "" && row.Type != query.Type || query.Status != "" && row.Status != query.Status {
 			continue
@@ -336,6 +353,26 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 			if !strings.Contains(strings.ToLower(strings.Join(search, "\n")), keyword) {
 				continue
 			}
+		}
+		// Stats count every row that survived the filters, not just the page.
+		// Counted before the visibility split so the Hidden chip always shows
+		// how many hidden rows the other filters would list.
+		if row.Hidden {
+			stats.Hidden++
+		} else {
+			stats.All++
+			status := strings.ToLower(row.Status)
+			switch {
+			case row.Account != nil && row.Account.QuotaPaused || status == "error":
+				stats.Abnormal++
+			case status == "disabled":
+				stats.Disabled++
+			case status == "active":
+				stats.Normal++
+			}
+		}
+		if query.Visibility == "visible" && row.Hidden || query.Visibility == "hidden" && !row.Hidden {
+			continue
 		}
 		if query.Sort == "quota_remaining" {
 			row.quota = accountCredentialQuotaRemaining(row)
@@ -398,7 +435,7 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 		row.Type = strings.ToLower(view.Type)
 		row.Status = strings.ToLower(view.Status)
 	}
-	return &AccountCredentialList{Items: filtered[start:end], Total: total, Page: query.Page, PageSize: query.PageSize, Groups: groupNames, Errors: []AccountCredentialError{}}, nil
+	return &AccountCredentialList{Items: filtered[start:end], Total: total, Page: query.Page, PageSize: query.PageSize, Groups: groupNames, Stats: stats, Errors: []AccountCredentialError{}}, nil
 }
 
 func accountCredentialSortValue(row AccountCredentialRow, field string) *float64 {
