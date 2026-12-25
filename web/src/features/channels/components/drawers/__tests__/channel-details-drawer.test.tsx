@@ -2010,6 +2010,67 @@ describe('ChannelDetailsDrawer', () => {
     )
   })
 
+  it('keeps a saved schedule when a poll that left before the save answers late', async () => {
+    const before = checkinSummary({
+      pending_action: 'check',
+      result: '',
+      daily_time: '08:00',
+      time_zone: 'UTC',
+      jitter_minutes: 0,
+      paused: false,
+    })
+    let stored = before
+    let reads = 0
+    const latePoll = deferred<unknown>()
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => stored
+    )
+    const detailGet = get.getMockImplementation()
+    get.mockImplementation(async (url, config) => {
+      if (url === '/api/channel/7/checkin') {
+        reads += 1
+        if (reads === 2) {
+          await latePoll.promise
+          return { data: { success: true, data: before } }
+        }
+      }
+      return detailGet?.(url, config)
+    })
+    vi.spyOn(api, 'put').mockImplementation(async (_url, body) => {
+      stored = checkinSummary({
+        ...before,
+        ...(body as { daily_time: string }),
+      })
+      return { data: { success: true, data: stored } }
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const timeInput = await within(panel).findByLabelText('Daily check-in time')
+    const user = userEvent.setup()
+    await user.clear(timeInput)
+    await user.type(timeInput, '09:30')
+    // The queued check polls every five seconds; this read is still on its way
+    // when the operator saves.
+    await waitFor(() => expect(reads).toBe(2), { timeout: 8_000 })
+    await user.click(
+      within(panel).getByRole('button', { name: 'Save schedule' })
+    )
+    await waitFor(() =>
+      expect(within(panel).getByText('Schedule saved')).toBeVisible()
+    )
+    await act(async () => {
+      latePoll.resolve(undefined)
+      await latePoll.promise
+    })
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(timeInput).toHaveValue('09:30')
+    expect(within(panel).getByText('Schedule saved')).toBeVisible()
+  }, 15_000)
+
   it('validates the schedule fields locally before sending', async () => {
     mockDetailApi(
       usageWithModels,

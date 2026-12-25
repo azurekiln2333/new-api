@@ -479,7 +479,7 @@ function CheckinScheduleEditor(props: {
   channelId: number
   summary: ChannelCheckinSummary
   canOperate: boolean
-  onSaved: (summary: ChannelCheckinSummary) => void
+  onSaved: (summary: ChannelCheckinSummary) => Promise<void>
 }) {
   const { t } = useTranslation()
   const { summary } = props
@@ -536,10 +536,10 @@ function CheckinScheduleEditor(props: {
       }),
     retry: false,
     meta: { errorToast: false },
-    onSuccess: (next) => {
+    onSuccess: async (next) => {
       setFieldError('')
       setFieldErrorTarget('')
-      props.onSaved(next)
+      await props.onSaved(next)
     },
   })
 
@@ -1249,7 +1249,9 @@ function ChannelCheckinContent(props: {
           channelId={props.channelId}
           summary={summary}
           canOperate={props.canOperate}
-          onSaved={(next) => {
+          onSaved={async (next) => {
+            // A poll that left before the save still carries the old schedule.
+            await client.cancelQueries({ queryKey, exact: true })
             client.setQueryData(queryKey, next)
           }}
         />
