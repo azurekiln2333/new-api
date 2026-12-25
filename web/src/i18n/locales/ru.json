@@ -1,11 +1,4 @@
 {
-  "AI review failed": "ИИ-проверка не удалась",
-  "AI review: allowed": "ИИ-проверка: разрешено",
-  "AI review: violation": "ИИ-проверка: нарушение",
-  "All audit outcomes": "Все результаты аудита",
-  "Prohibited words blocked": "Запрещённые слова заблокированы",
-  "Prohibited words suspected": "Подозрение на запрещённые слова",
-  "Security audit outcome": "Результат аудита безопасности",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -3919,7 +3912,6 @@
     "Filter by username": "Фильтр по имени пользователя",
     "Filter by username, name or email...": "Фильтр по имени пользователя, имени или email...",
     "Filter Dashboard Models": "Фильтровать модели панели управления",
-    "Filter egress nodes by status": "Фильтр узлов выхода по состоянию",
     "Filter instances by status": "Фильтровать экземпляры по состоянию",
     "Filter mappings": "Фильтр сопоставлений",
     "Filter models by provider, group, type, endpoint, and tags.": "Фильтруйте модели по поставщику, группе, типу, endpoint и тегам.",
@@ -4290,6 +4282,7 @@
     "Hide selected models from model square": "Скрыть выбранные модели в каталоге",
     "Hide sensitive data": "Скрыть конфиденциальные данные",
     "Hide setup guide": "Скрыть руководство по настройке",
+    "Hide stale instances": "Скрыть устаревшие экземпляры",
     "High": "Высокий",
     "High Performance": "Высокая производительность",
     "High risk": "Высокий риск",
@@ -5141,6 +5134,7 @@
     "Marketplace sources updated": "Источники магазина обновлены",
     "Masked parts": "Скрытые фрагменты",
     "master": "master",
+    "Master": "Мастер",
     "Master instances run scheduled background tasks.": "Экземпляры master выполняют плановые фоновые задачи.",
     "Match All (AND)": "Все совпадения (AND)",
     "Match Any (OR)": "Любое совпадение (OR)",
@@ -8221,6 +8215,7 @@
     "Show setup guide": "Показать руководство по настройке",
     "Show sidebar personalization card to ordinary users": "Показывать карточку настройки боковой панели обычным пользователям",
     "Show source": "Показать исходный текст",
+    "Show stale ({{count}})": "Показать устаревшие ({{count}})",
     "Show the referral card in Wallet": "Показывать карточку реферальной программы в кошельке",
     "Show token usage statistics in the UI": "Показывать статистику использования токенов в пользовательском интерфейсе",
     "Showcase core capabilities with demo credentials and limited access.": "Демонстрация основных возможностей с демо-учётными данными и ограниченным доступом.",
@@ -10350,6 +10345,5 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита"
+  }
 }

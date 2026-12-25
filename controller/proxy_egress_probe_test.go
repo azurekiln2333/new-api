@@ -30,6 +30,8 @@ type proxyEgressProbeItem struct {
 	ObservedBy        string `json:"observed_by"`
 	IsLocal           bool   `json:"is_local"`
 	InstanceOnline    bool   `json:"instance_online"`
+	HeartbeatAt       *int64 `json:"heartbeat_at"`
+	IsMaster          bool   `json:"is_master"`
 }
 
 type proxyEgressProbeFixture struct {
@@ -116,6 +118,53 @@ func assertProxyEgressManualMatchesList(t *testing.T, identity service.AuthIdent
 	assert.Equal(t, manual["instance_online"], listed.InstanceOnline)
 	assert.Equal(t, manual["eligible"], listed.Eligible)
 	return listed
+}
+
+// TestProxyEgressEndpointExposesHeartbeatAndMasterRole proves the directory
+// carries the instance heartbeat timestamp and master role for every node, so
+// the console shows the heartbeat time when no probe ran yet and marks the
+// master node without a second request.
+func TestProxyEgressEndpointExposesHeartbeatAndMasterRole(t *testing.T) {
+	_, identity, _ := setupAdminUserTest(t)
+	prepareProxyEgressHandlerTest(t)
+	now := common.GetTimestamp()
+
+	master := &model.SystemInstance{
+		NodeName:   "egress-meta-master",
+		Info:       `{"role":{"is_master":true}}`,
+		StartedAt:  common.StartTime,
+		LastSeenAt: now - 5,
+	}
+	require.NoError(t, model.DB.Create(master).Error)
+	require.NoError(t, model.DB.Model(master).Update("last_seen_at", master.LastSeenAt).Error)
+	worker := &model.SystemInstance{
+		NodeName:   "egress-meta-worker",
+		Info:       `{"role":{"is_master":false}}`,
+		StartedAt:  common.StartTime,
+		LastSeenAt: now - 12,
+	}
+	require.NoError(t, model.DB.Create(worker).Error)
+	require.NoError(t, model.DB.Model(worker).Update("last_seen_at", worker.LastSeenAt).Error)
+	for _, name := range []string{master.NodeName, worker.NodeName} {
+		_, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, name)
+		require.NoError(t, err)
+	}
+
+	page := getProxyEgressProbeItemPage(t, identity, 1, 20)
+	byKey := make(map[string]proxyEgressProbeItem, len(page))
+	for _, item := range page {
+		byKey[item.SourceKey] = item
+	}
+	require.Contains(t, byKey, master.NodeName)
+	require.Contains(t, byKey, worker.NodeName)
+	require.NotNil(t, byKey[master.NodeName].HeartbeatAt)
+	assert.Equal(t, master.LastSeenAt, *byKey[master.NodeName].HeartbeatAt)
+	assert.True(t, byKey[master.NodeName].IsMaster, "master role comes from the instance info")
+	assert.True(t, byKey[master.NodeName].InstanceOnline)
+	require.NotNil(t, byKey[worker.NodeName].HeartbeatAt)
+	assert.Equal(t, worker.LastSeenAt, *byKey[worker.NodeName].HeartbeatAt)
+	assert.False(t, byKey[worker.NodeName].IsMaster)
+	assert.True(t, byKey[worker.NodeName].InstanceOnline)
 }
 
 // TestProxyEgressLocalProbeMemoryFromRealAPI reproduces the reported outage

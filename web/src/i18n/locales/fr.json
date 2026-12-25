@@ -1,11 +1,4 @@
 {
-  "AI review failed": "Échec de la revue IA",
-  "AI review: allowed": "Revue IA : autorisé",
-  "AI review: violation": "Revue IA : violation",
-  "All audit outcomes": "Tous les résultats d'audit",
-  "Prohibited words blocked": "Mots interdits bloqués",
-  "Prohibited words suspected": "Mots interdits suspects",
-  "Security audit outcome": "Résultat d'audit de sécurité",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -3919,7 +3912,6 @@
     "Filter by username": "Filtrer par nom d'utilisateur",
     "Filter by username, name or email...": "Filtrer par nom d'utilisateur, nom ou e-mail...",
     "Filter Dashboard Models": "Filtrer les modèles du tableau de bord",
-    "Filter egress nodes by status": "Filtrer les nœuds de sortie par état",
     "Filter instances by status": "Filtrer les instances par état",
     "Filter mappings": "Filtrer les correspondances",
     "Filter models by provider, group, type, endpoint, and tags.": "Filtrer les modèles par fournisseur, groupe, type, endpoint et tags.",
@@ -4290,6 +4282,7 @@
     "Hide selected models from model square": "Masquer la sélection dans la galerie",
     "Hide sensitive data": "Masquer les données sensibles",
     "Hide setup guide": "Masquer le guide de configuration",
+    "Hide stale instances": "Masquer les instances obsolètes",
     "High": "Élevé",
     "High Performance": "Hautes performances",
     "High risk": "Risque élevé",
@@ -5141,6 +5134,7 @@
     "Marketplace sources updated": "Sources du marché mises à jour",
     "Masked parts": "Parties masquées",
     "master": "Master",
+    "Master": "Maître",
     "Master instances run scheduled background tasks.": "Les instances master exécutent les tâches planifiées en arrière-plan.",
     "Match All (AND)": "Toutes (AND)",
     "Match Any (OR)": "N'importe laquelle (OR)",
@@ -8221,6 +8215,7 @@
     "Show setup guide": "Afficher le guide de configuration",
     "Show sidebar personalization card to ordinary users": "Afficher la carte de personnalisation de la barre latérale aux utilisateurs standard",
     "Show source": "Afficher la source",
+    "Show stale ({{count}})": "Afficher les obsolètes ({{count}})",
     "Show the referral card in Wallet": "Afficher la carte de parrainage dans le portefeuille",
     "Show token usage statistics in the UI": "Afficher les statistiques d'utilisation des jetons dans l'interface utilisateur",
     "Showcase core capabilities with demo credentials and limited access.": "Présenter les fonctionnalités principales avec des identifiants de démonstration et un accès limité.",
@@ -10350,6 +10345,5 @@
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit"
+  }
 }
