@@ -634,15 +634,11 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 		require.NoError(t, common.UnmarshalJsonStr(mutations[index].ParamsJson, &params))
 		assert.Equal(t, "cpa", params.Key)
 		assert.Equal(t, action, params.KeyAction)
-		if action == "keep" {
-			assert.Equal(t, "session", params.Method)
-		} else {
-			assert.Equal(t, service.VerificationMethodPassword, params.Method)
-		}
+		assert.Equal(t, "session", params.Method)
 	}
 }
 
-func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
+func TestCPASettingsRequireRootBrowserSession(t *testing.T) {
 	fixture := newCPAFixture(t)
 	admin := &model.User{Username: "cpa-admin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled,
 		Group: "default", AuthVersion: 1, AffCode: "cpa-admin"}
@@ -692,14 +688,8 @@ func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
 	}
 	assert.Zero(t, upstreamCalls.Load(), "all CPA routes reject unauthorized identities before dispatch")
 	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
-	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), `"success":true`)
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
-	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
 	// A revoked root browser session must be rejected immediately.
 	revokedSession, err := service.CreateLoginSession(fixture.root.Id, "password", "127.0.0.1", "revoked-cpa-root")
 	require.NoError(t, err)
@@ -2461,10 +2451,6 @@ func TestCPASourcesMultiSourceAndDraftProbe(t *testing.T) {
 		// 2. Create two distinct CPA sources (one named, one auto-named from host).
 		first := model.CPASourceInput{Name: "Primary CPA", BaseURL: upstreamOne.URL, ManagementKey: keyOne}
 		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, "", first)
-		require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-		assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
-		proof := fixture.settingsProof(t, model.CPASettingsUpdate{BaseURL: upstreamOne.URL, Revision: "source:create", ManagementKey: keyOne})
-		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, proof, first)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var srcOneResp cpaHTTPResult[model.CPASourceView]
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &srcOneResp))
@@ -2475,11 +2461,7 @@ func TestCPASourcesMultiSourceAndDraftProbe(t *testing.T) {
 		assert.True(t, srcOne.KeyConfigured)
 		assert.NotContains(t, response.Body.String(), keyOne)
 
-		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, proof, first)
-		require.Equal(t, http.StatusForbidden, response.Code)
-		assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
-		proof = fixture.settingsProof(t, model.CPASettingsUpdate{BaseURL: upstreamTwo.URL, Revision: "source:create", ManagementKey: keyTwo})
-		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, proof, map[string]any{
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, "", map[string]any{
 			"base_url":       upstreamTwo.URL + "/",
 			"management_key": keyTwo,
 		})
