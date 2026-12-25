@@ -1,11 +1,4 @@
 {
-  "AI review failed": "AI 審核失敗",
-  "AI review: allowed": "AI 審核：放行",
-  "AI review: violation": "AI 審核：違規",
-  "All audit outcomes": "全部審計結果",
-  "Prohibited words blocked": "違禁詞已攔截",
-  "Prohibited words suspected": "違禁詞疑似",
-  "Security audit outcome": "安全審計結果",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -3960,7 +3953,6 @@
     "Filter by username": "按用戶名篩選",
     "Filter by username, name or email...": "按用戶名、姓名或電郵篩選...",
     "Filter Dashboard Models": "篩選儀表板模型",
-    "Filter egress nodes by status": "按狀態篩選出口節點",
     "Filter instances by status": "按狀態篩選實例",
     "Filter mappings": "篩選映射",
     "Filter models by provider, group, type, endpoint, and tags.": "按供應商、分組、類型、端點和標籤篩選模型。",
@@ -4334,6 +4326,7 @@
     "Hide selected models from model square": "從模型廣場隱藏所選模型",
     "Hide sensitive data": "隱藏敏感數據",
     "Hide setup guide": "隱藏設定引導",
+    "Hide stale instances": "隱藏失聯實例",
     "High": "高",
     "High Performance": "高效能",
     "High risk": "高風險",
@@ -5188,6 +5181,7 @@
     "Marketplace sources updated": "市集來源已更新",
     "Masked parts": "遮蓋的片段",
     "master": "master",
+    "Master": "主控",
     "Master instances run scheduled background tasks.": "master 實例執行排程背景任務。",
     "Match All (AND)": "必須全部滿足（AND）",
     "Match Any (OR)": "滿足任一條件（OR）",
@@ -8276,6 +8270,7 @@
     "Show setup guide": "顯示設定引導",
     "Show sidebar personalization card to ordinary users": "向一般使用者顯示側邊欄個人化卡片",
     "Show source": "顯示源碼",
+    "Show stale ({{count}})": "顯示失聯（{{count}}）",
     "Show the referral card in Wallet": "在錢包中顯示推廣卡片",
     "Show token usage statistics in the UI": "在用戶介面中顯示令牌使用統計資訊",
     "Showcase core capabilities with demo credentials and limited access.": "使用演示憑證和有限存取權限展示核心功能。",
@@ -10438,6 +10433,5 @@
     "Stopped at the per-run time limit; cleanup continues at the next check": "已達到單次時間上限，下次檢查繼續清理",
     "{{count}} flagged messages": "{{count}} 條預雜湊項目",
     "{{count}} flagged messages cleared": "已清空 {{count}} 條預雜湊項目"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化"
+  }
 }

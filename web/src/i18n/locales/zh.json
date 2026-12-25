@@ -1,11 +1,4 @@
 {
-  "AI review failed": "AI 审核失败",
-  "AI review: allowed": "AI 审核：放行",
-  "AI review: violation": "AI 审核：违规",
-  "All audit outcomes": "全部审计结果",
-  "Prohibited words blocked": "违禁词已拦截",
-  "Prohibited words suspected": "违禁词疑似",
-  "Security audit outcome": "安全审计结果",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -3960,7 +3953,6 @@
     "Filter by username": "按用户名筛选",
     "Filter by username, name or email...": "按用户名、姓名或邮箱筛选...",
     "Filter Dashboard Models": "筛选仪表板模型",
-    "Filter egress nodes by status": "按状态过滤出口节点",
     "Filter instances by status": "按状态筛选实例",
     "Filter mappings": "筛选映射",
     "Filter models by provider, group, type, endpoint, and tags.": "按供应商、分组、类型、端点和标签筛选模型。",
@@ -4334,6 +4326,7 @@
     "Hide selected models from model square": "从模型广场隐藏所选模型",
     "Hide sensitive data": "隐藏敏感数据",
     "Hide setup guide": "隐藏设置引导",
+    "Hide stale instances": "隐藏失联实例",
     "High": "高",
     "High Performance": "高性能",
     "High risk": "高风险",
@@ -5188,6 +5181,7 @@
     "Marketplace sources updated": "市场源已更新",
     "Masked parts": "遮盖的片段",
     "master": "master",
+    "Master": "主控",
     "Master instances run scheduled background tasks.": "master 实例执行定时后台任务。",
     "Match All (AND)": "必须全部满足（AND）",
     "Match Any (OR)": "满足任一条件（OR）",
@@ -8276,6 +8270,7 @@
     "Show setup guide": "显示设置引导",
     "Show sidebar personalization card to ordinary users": "向普通用户显示侧边栏个性化卡片",
     "Show source": "显示源码",
+    "Show stale ({{count}})": "显示失联（{{count}}）",
     "Show the referral card in Wallet": "在钱包中显示推广卡片",
     "Show token usage statistics in the UI": "在用户界面中显示令牌使用统计信息",
     "Showcase core capabilities with demo credentials and limited access.": "使用演示凭据和有限访问权限展示核心功能。",
@@ -10438,6 +10433,5 @@
     "Stopped at the per-run time limit; cleanup continues at the next check": "已达到单次时间上限，下次检查继续清理",
     "{{count}} flagged messages": "{{count}} 条预哈希条目",
     "{{count}} flagged messages cleared": "已清空 {{count}} 条预哈希条目"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化"
+  }
 }

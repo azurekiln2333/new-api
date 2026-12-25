@@ -1,11 +1,4 @@
 {
-  "AI review failed": "AI review failed",
-  "AI review: allowed": "AI review: allowed",
-  "AI review: violation": "AI review: violation",
-  "All audit outcomes": "All audit outcomes",
-  "Prohibited words blocked": "Prohibited words blocked",
-  "Prohibited words suspected": "Prohibited words suspected",
-  "Security audit outcome": "Security audit outcome",
   "translation": {
     "360": "360",
     "1000": "1000",
@@ -3960,7 +3953,6 @@
     "Filter by username": "Filter by username",
     "Filter by username, name or email...": "Filter by username, name or email...",
     "Filter Dashboard Models": "Filter Dashboard Models",
-    "Filter egress nodes by status": "Filter egress nodes by status",
     "Filter instances by status": "Filter instances by status",
     "Filter mappings": "Filter mappings",
     "Filter models by provider, group, type, endpoint, and tags.": "Filter models by provider, group, type, endpoint, and tags.",
@@ -4334,6 +4326,7 @@
     "Hide selected models from model square": "Hide selected models from model square",
     "Hide sensitive data": "Hide sensitive data",
     "Hide setup guide": "Hide setup guide",
+    "Hide stale instances": "Hide stale instances",
     "High": "High",
     "High Performance": "High Performance",
     "High risk": "High risk",
@@ -5188,6 +5181,7 @@
     "Marketplace sources updated": "Marketplace sources updated",
     "Masked parts": "Masked parts",
     "master": "Master",
+    "Master": "Master",
     "Master instances run scheduled background tasks.": "Master instances run scheduled background tasks.",
     "Match All (AND)": "Match All (AND)",
     "Match Any (OR)": "Match Any (OR)",
@@ -8276,6 +8270,7 @@
     "Show setup guide": "Show setup guide",
     "Show sidebar personalization card to ordinary users": "Show sidebar personalization card to ordinary users",
     "Show source": "Show source",
+    "Show stale ({{count}})": "Show stale ({{count}})",
     "Show the referral card in Wallet": "Show the referral card in Wallet",
     "Show token usage statistics in the UI": "Show token usage statistics in the UI",
     "Showcase core capabilities with demo credentials and limited access.": "Showcase core capabilities with demo credentials and limited access.",
@@ -10438,6 +10433,5 @@
     "Stopped at the per-run time limit; cleanup continues at the next check": "Stopped at the per-run time limit; cleanup continues at the next check",
     "{{count}} flagged messages": "{{count}} flagged messages",
     "{{count}} flagged messages cleared": "{{count}} flagged messages cleared"
-  },
-  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
+  }
 }
