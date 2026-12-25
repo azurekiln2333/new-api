@@ -38,7 +38,10 @@ function resultData<T>(value: Envelope<T>): T {
   return value.data
 }
 
-function proofOptions(proof: string, signal: AbortSignal) {
+// Routine changes need only the signed-in browser session. A proof exists, and
+// is sent, only for an action that discloses clear credentials.
+function proofOptions(proof: string | undefined, signal: AbortSignal) {
+  if (!proof) return { signal }
   return {
     signal,
     singleUseAuthorization: true,
@@ -83,7 +86,7 @@ export async function getProxy(
 export async function saveProxy(
   id: number | undefined,
   input: ProxyInput,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<ProxyView> {
   const options = proofOptions(proof, signal)
@@ -101,7 +104,7 @@ export async function saveProxy(
 
 export async function deleteProxy(
   id: number,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<void> {
   const response = await api.delete<Envelope<unknown>>(
@@ -113,7 +116,7 @@ export async function deleteProxy(
 
 export async function batchDeleteProxies(
   ids: number[],
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<number> {
   const response = await api.post<Envelope<number>>(
@@ -126,7 +129,7 @@ export async function batchDeleteProxies(
 
 export async function batchCreateProxies(
   data: string,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<ProxyBatchCreateResult> {
   const response = await api.post<Envelope<ProxyBatchCreateResult>>(
@@ -166,7 +169,7 @@ export async function checkProxyQuality(
 /** Accept the raw sub2api DataPayload restricted to its proxy-only subset. */
 export async function importProxies(
   payload: ProxyDataPayload,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<ProxyImportResult> {
   const response = await api.post<Envelope<ProxyImportResult>>(
@@ -179,7 +182,7 @@ export async function importProxies(
 
 export async function exportProxies(
   ids: number[],
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<void> {
   const response = await api.post<Blob>(
@@ -271,13 +274,13 @@ export async function getAllProxyNodes(
 }
 
 /** Applies one batch change to node IDs. The backend accepts at most
- * BATCH_ENABLE_LIMIT IDs per proof-bound request, so larger selections are
- * sent as consecutive batches, each with its own proof. */
+ * BATCH_ENABLE_LIMIT IDs per request, so larger selections are sent as
+ * consecutive batches. */
 export async function setProxyNodesEnabledBatched(
   ids: number[],
   enabled: boolean,
   authorize: (ids: number[]) => Promise<{
-    proof: string
+    proof?: string
     request: { signal: AbortSignal; finish: () => void }
   } | null>,
   onProgress?: (done: number, total: number) => void
@@ -329,7 +332,7 @@ export async function getMihomoSettings(
 
 export async function importClash(
   input: ClashImportInput,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<ClashImportResult> {
   const response = await api.post<Envelope<ClashImportResult>>(
@@ -355,7 +358,7 @@ export async function previewClash(
 export async function batchSetProxyNodesEnabled(
   ids: number[],
   enabled: boolean,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<ProxyNodeBatchResult> {
   const response = await api.post<Envelope<ProxyNodeBatchResult>>(
@@ -369,7 +372,7 @@ export async function batchSetProxyNodesEnabled(
 export async function setProxyNodeEnabled(
   id: number,
   enabled: boolean,
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<ProxyNode> {
   const response = await api.post<Envelope<ProxyNode>>(
@@ -382,7 +385,7 @@ export async function setProxyNodeEnabled(
 
 export async function saveMihomoSettings(
   input: Partial<MihomoSettings> & { secret?: string; clear_secret?: boolean },
-  proof: string,
+  proof: string | undefined,
   signal: AbortSignal
 ): Promise<MihomoSettings> {
   const response = await api.put<Envelope<MihomoSettings>>(
@@ -397,7 +400,7 @@ export async function synchronizeMihomo(
   signal?: AbortSignal
 ): Promise<{ enabled: boolean; applied: number }> {
   // Applying the current engine configuration is authorized by the root
-  // browser session; saving the settings themselves still needs a proof.
+  // browser session, like saving the settings themselves.
   const response = await api.post<
     Envelope<{ enabled: boolean; applied: number }>
   >('/api/proxy/mihomo/sync', {}, { signal })

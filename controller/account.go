@@ -76,10 +76,12 @@ func accountBody(c *gin.Context, target any) bool {
 	return true
 }
 
+// accountMutationAudit persists authorization intent before every account
+// mutation. The live root browser session alone authorizes the action; the
+// durable event records who authorized it and stops the write if it cannot be
+// recorded. Credential values, request bodies, names, upstream bodies and raw
+// errors are never audit parameters.
 func accountMutationAudit(c *gin.Context, action string, ids []int) bool {
-	// Persist authorization intent before a credential-bearing mutation. The
-	// root middleware still records the final result; a crash between the
-	// business commit and that result cannot erase who authorized the action.
 	err := model.RecordAuditLogDurable(c, model.AuditLog{
 		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
 		Category: model.AuditCategorySecurity, Action: "account.authorization", AuthMethod: "session", Status: http.StatusOK, Success: true,
@@ -94,6 +96,9 @@ func accountMutationAudit(c *gin.Context, action string, ids []int) bool {
 	return true
 }
 
+// accountProof keeps the single-use proof for the actions that display or
+// download clear credentials. Every other account mutation relies on the live
+// root session and the durable audit recorded by accountMutationAudit.
 func accountProof(c *gin.Context, action string, ids []int) bool {
 	context, err := common.Marshal(service.AccountManageContext{Action: action, IDs: ids})
 	if err != nil {
@@ -103,16 +108,13 @@ func accountProof(c *gin.Context, action string, ids []int) bool {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) == nil {
 		return false
 	}
-	if action == "export" || action == "export-credentials" {
-		// Export records its disclosure audit after building the attachment but
-		// before sending any clear credentials.
-		return true
-	}
-	return accountMutationAudit(c, action, ids)
+	// Export records its disclosure audit after building the attachment but
+	// before sending any clear credentials.
+	return true
 }
 
-// Persist only action/actor/target counts. Credential values, request bodies,
-// names, upstream bodies and raw errors are never audit parameters.
+// accountAudit records the result of a read-only or disclosure action. The
+// root middleware fallback may retry it.
 func accountAudit(c *gin.Context, action string, count int) bool {
 	err := model.RecordAuditLogDurable(c, model.AuditLog{
 		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
@@ -247,7 +249,7 @@ func DeleteAccount(c *gin.Context) {
 		return
 	}
 	id, ok := accountID(c)
-	if !ok || !accountProof(c, "delete", []int{id}) {
+	if !ok || !accountMutationAudit(c, "delete", []int{id}) {
 		return
 	}
 	count, err := model.DeleteAccounts(c.Request.Context(), []int{id})
@@ -289,7 +291,7 @@ func accountBatch(c *gin.Context) (*accountBatchRequest, bool) {
 
 func BatchDeleteAccounts(c *gin.Context) {
 	input, ok := accountBatch(c)
-	if !ok || !accountProof(c, "delete", input.IDs) {
+	if !ok || !accountMutationAudit(c, "delete", input.IDs) {
 		return
 	}
 	count, err := model.DeleteAccounts(c.Request.Context(), input.IDs)

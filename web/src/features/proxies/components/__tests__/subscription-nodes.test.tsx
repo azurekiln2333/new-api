@@ -442,30 +442,6 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function answerVerification(user: ReturnType<typeof userEvent.setup>) {
-  const verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
-  const input = await within(verification).findByLabelText('Password', {
-    exact: true,
-    selector: 'input',
-  })
-  await user.type(input, 'synthetic-root-password')
-  await waitFor(() => expect(input).toHaveValue('synthetic-root-password'))
-  const verify = within(verification).getByRole('button', { name: 'Verify' })
-  await waitFor(() => expect(verify).toBeEnabled())
-  await user.click(verify)
-}
-
-async function verifyPassword(user: ReturnType<typeof userEvent.setup>) {
-  await answerVerification(user)
-  await waitFor(() =>
-    expect(
-      screen.queryByRole('dialog', { name: 'Security verification' })
-    ).not.toBeInTheDocument()
-  )
-}
-
 test('a card names nodes that failed to synchronize and leaves engine controls to the page', async () => {
   const { user } = renderSubscriptions()
   await user.click(
@@ -572,7 +548,7 @@ test('sorting toggles column order, sends sort params and persists the choice', 
   ).toContain('latency')
 })
 
-test('batch enabling sends one request with batch proof and lists per-node failures', async () => {
+test('batch enabling sends one request without step-up and lists per-node failures', async () => {
   const { user } = renderSubscriptions()
   await user.click(
     await screen.findByRole('button', {
@@ -583,24 +559,17 @@ test('batch enabling sends one request with batch proof and lists per-node failu
   await user.click(screen.getByLabelText('Select node HK 1'))
   await user.click(screen.getByLabelText('Select node HK 10'))
   await user.click(screen.getByRole('button', { name: 'Enable selected' }))
-  await verifyPassword(user)
-
-  await waitFor(() =>
-    expect(api.post).toHaveBeenCalledWith(
-      '/api/verify',
-      expect.objectContaining({
-        scope: 'proxy.manage',
-        context: { action: 'node_enable_batch', ids: [11, 12] },
-      }),
-      expect.anything()
-    )
-  )
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       '/api/proxy/nodes/batch-enable',
       { ids: [11, 12], enabled: true },
-      expect.objectContaining({ singleUseAuthorization: true })
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
+  )
+  expect(api.post).not.toHaveBeenCalledWith(
+    '/api/verify',
+    expect.anything(),
+    expect.anything()
   )
   expect(await screen.findByRole('status')).toHaveTextContent(
     'Completed 1 of 2'
@@ -691,14 +660,11 @@ test('a group is enabled like a node and an unusable group says why', async () =
   expect(screen.getByRole('button', { name: 'Enable Auto' })).toBeDisabled()
 
   await user.click(screen.getByRole('button', { name: 'Enable Streaming' }))
-  await verifyPassword(user)
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
-      '/api/verify',
-      expect.objectContaining({
-        context: { action: 'node_enable', ids: [41] },
-      }),
-      expect.anything()
+      '/api/proxy/nodes/41/enable',
+      expect.objectContaining({ enabled: true }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
   )
 })
@@ -976,7 +942,6 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
   await user.click(screen.getByLabelText('Sync group Existing'))
 
   await user.click(within(dialog).getByRole('button', { name: 'Import' }))
-  await answerVerification(user)
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       '/api/proxy/subscriptions/import',
@@ -984,24 +949,14 @@ test('import dialog previews nodes and groups and enables all supported nodes', 
         name: 'Synthetic',
         group_selection: ['Streaming'],
       }),
-      expect.objectContaining({ singleUseAuthorization: true })
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
   )
-  await answerVerification(user)
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       '/api/proxy/nodes/batch-enable',
       { ids: supportedIds, enabled: true },
-      expect.objectContaining({ singleUseAuthorization: true })
-    )
-  )
-  await waitFor(() =>
-    expect(api.post).toHaveBeenCalledWith(
-      '/api/verify',
-      expect.objectContaining({
-        context: { action: 'node_enable_batch', ids: supportedIds },
-      }),
-      expect.anything()
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
   )
 })
@@ -1070,23 +1025,11 @@ test('filters, selection and enable all cover the whole subscription across page
   expect(await screen.findByText('120 selected')).toBeVisible()
 
   await user.click(screen.getByRole('button', { name: 'Enable all' }))
-  await verifyPassword(user)
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
-      '/api/verify',
-      expect.objectContaining({
-        scope: 'proxy.manage',
-        context: expect.objectContaining({
-          action: 'node_enable_batch',
-          ids: expect.arrayContaining([
-            manyNodes[0].id,
-            manyNodes[99].id,
-            manyNodes[100].id,
-            manyNodes[119].id,
-          ]),
-        }),
-      }),
-      expect.anything()
+      '/api/proxy/nodes/batch-enable',
+      { ids: manyNodes.map((node) => node.id), enabled: true },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
   )
 })

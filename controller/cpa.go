@@ -68,21 +68,8 @@ func UpdateCPASettings(c *gin.Context) {
 	if input.ClearKey {
 		keyAction = "clear"
 	}
-	verificationMethod := "session"
-	if keyAction != "keep" {
-		operation, err := service.CPASettingsOperation(input)
-		if err != nil {
-			writeCPAError(c, model.ErrCPASettingsInvalid)
-			return
-		}
-		authorization := middleware.RequireSecurityProof(c, operation)
-		if authorization == nil {
-			return
-		}
-		verificationMethod = authorization.Method
-	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{
-		"key": "cpa", "key_action": keyAction, "verification_method": verificationMethod,
+		"key": "cpa", "key_action": keyAction, "verification_method": "session",
 	})
 	settings, err := model.UpdateCPASettings(c.Request.Context(), input, identity, draft)
 	input.ManagementKey = ""
@@ -243,24 +230,12 @@ func CreateCPASource(c *gin.Context) {
 		writeCPAError(c, model.ErrCPASettingsInvalid)
 		return
 	}
-	_, baseURL, err := model.ValidateCPASourceInput(input, true)
-	if err != nil {
+	if _, _, err := model.ValidateCPASourceInput(input, true); err != nil {
 		writeCPAError(c, err)
 		return
 	}
-	operation, err := service.CPASettingsOperation(model.CPASettingsUpdate{
-		BaseURL: baseURL, Revision: "source:create", ManagementKey: input.ManagementKey,
-	})
-	if err != nil {
-		writeCPAError(c, model.ErrCPASettingsInvalid)
-		return
-	}
-	authorization := middleware.RequireSecurityProof(c, operation)
-	if authorization == nil {
-		return
-	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "cpa_source.create", map[string]any{
-		"key_action": "replace", "verification_method": authorization.Method,
+		"key_action": "replace", "verification_method": "session",
 	})
 	created, err := model.CreateCPASource(c.Request.Context(), input, identity, draft)
 	input.ManagementKey = ""
@@ -293,7 +268,6 @@ func UpdateCPASource(c *gin.Context) {
 	if input.ClearKey {
 		keyAction = "clear"
 	}
-	verificationMethod := "session"
 	if keyAction != "keep" {
 		if _, _, err := model.ValidateCPASourceInput(input, false); err != nil {
 			writeCPAError(c, err)
@@ -304,27 +278,16 @@ func UpdateCPASource(c *gin.Context) {
 			writeCPAError(c, err)
 			return
 		}
-		// Bind the existing settings proof to both the source and its current
-		// revision, keeping legacy settings and other sources distinct.
+		// Replacing or clearing the management key stays bound to the source
+		// revision the editor started from, keeping a stale draft from
+		// overwriting a key another tab already changed.
 		if input.Revision == "" || input.Revision != source.Revision {
 			writeCPAError(c, model.ErrCPASettingsChanged)
 			return
 		}
-		operation, err := service.CPASettingsOperation(model.CPASettingsUpdate{
-			BaseURL: input.BaseURL, Revision: "source:" + strconv.Itoa(id) + ":" + input.Revision, ManagementKey: input.ManagementKey, ClearKey: input.ClearKey,
-		})
-		if err != nil {
-			writeCPAError(c, model.ErrCPASettingsInvalid)
-			return
-		}
-		authorization := middleware.RequireSecurityProof(c, operation)
-		if authorization == nil {
-			return
-		}
-		verificationMethod = authorization.Method
 	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "cpa_source.update", map[string]any{
-		"source_id": id, "key_action": keyAction, "verification_method": verificationMethod,
+		"source_id": id, "key_action": keyAction, "verification_method": "session",
 	})
 	saved, err := model.UpdateCPASource(c.Request.Context(), id, input, identity, draft)
 	input.ManagementKey = ""

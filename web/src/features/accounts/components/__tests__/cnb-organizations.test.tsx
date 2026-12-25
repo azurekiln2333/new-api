@@ -91,7 +91,6 @@ const orgAccount: Account = {
 
 const authorizeOperation = vi.fn<AccountContext['authorizeOperation']>()
 const context: AccountContext = {
-  authorize: vi.fn(async () => 'proof'),
   authorizeOperation,
   cancelVerification: vi.fn(),
   verificationActive: false,

@@ -272,20 +272,6 @@ function cpaMethods(method = 'password') {
   }
 }
 
-function cpaProof(method = 'password') {
-  return {
-    data: {
-      success: true,
-      data: {
-        proof_token: 'synthetic-cpa-proof',
-        scope: 'cpa.settings.update',
-        method,
-        expires_at: Math.floor(Date.now() / 1000) + 60,
-      },
-    },
-  }
-}
-
 beforeEach(() => {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
@@ -623,17 +609,15 @@ test('a failed saved probe or successful draft probe cannot resume the saved sou
   expect(screen.getByRole('button', { name })).toBeDisabled()
 })
 
-test('a new CPA source requires verification to save its key but not to test', async () => {
+test('a new CPA source tests and saves its key without verification', async () => {
   const user = userEvent.setup()
   vi.mocked(api.get).mockImplementation(async (url) => {
-    if (url === '/api/verify/methods') return cpaMethods()
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [] } }
     }
     return { data: { success: true, data: { items: [], total: 0 } } }
   })
   const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-    if (url === '/api/verify') return cpaProof()
     if (url === '/api/cpa/sources/test') {
       return {
         data: {
@@ -693,36 +677,17 @@ test('a new CPA source requires verification to save its key but not to test', a
   )
 
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-  const verification = within(
-    await screen.findByRole('dialog', { name: 'Security verification' })
-  )
-  expect(post).toHaveBeenCalledTimes(1)
-  await user.type(
-    verification.getByLabelText('Password', { selector: 'input' }),
-    'synthetic-password'
-  )
-  await user.click(verification.getByRole('button', { name: 'Verify' }))
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/cpa/sources',
       expect.objectContaining({ management_key: 'synthetic-live-cpa-key' }),
-      expect.objectContaining({
-        headers: { 'X-Security-Proof': 'synthetic-cpa-proof' },
-      })
+      expect.not.objectContaining({ headers: expect.anything() })
     )
   )
-  expect(post).toHaveBeenCalledWith(
-    '/api/verify',
-    expect.objectContaining({
-      scope: 'cpa.settings.update',
-      context: {
-        base_url: 'https://cpa.azurekiln.cn',
-        revision: 'source:create',
-        key_action: 'replace',
-      },
-    }),
-    expect.any(Object)
-  )
+  expect(
+    screen.queryByRole('dialog', { name: 'Security verification' })
+  ).not.toBeInTheDocument()
+  expect(post.mock.calls.map(([url]) => url)).not.toContain('/api/verify')
   expect(localStorage.length).toBe(0)
 })
 
@@ -803,9 +768,7 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
     .mockResolvedValueOnce({
       data: { success: true, data: { items: [credOne, credTwo] } },
     })
-    .mockResolvedValueOnce(cpaProof('session'))
     .mockRejectedValueOnce(cpaError('CPA_STORAGE_UNAVAILABLE'))
-    .mockResolvedValueOnce(cpaProof('session'))
     .mockResolvedValueOnce({ data: { success: true, data: saved } })
   await mountAccounts()
   await user.click(
@@ -818,7 +781,6 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
   await user.click(dialog.getByRole('button', { name: 'Test CPA connection' }))
   await dialog.findByText('Connected (2 credentials)')
   const save = dialog.getByRole('button', { name: 'Save changes' })
-  vi.mocked(api.get).mockResolvedValueOnce(cpaMethods('session'))
   await user.click(save)
   await dialog.findByText('Failed to save configuration')
   expect(
@@ -828,9 +790,7 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
     dialog.queryByText('Failed to load CPA credentials')
   ).not.toBeInTheDocument()
   expect(dialog.getByLabelText('Management key')).toHaveValue('synthetic-test')
-  vi.mocked(api.get)
-    .mockResolvedValueOnce(cpaMethods('session'))
-    .mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
+  vi.mocked(api.get).mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
   await user.click(save)
   expect(await dialog.findByText(saved.name)).toBeVisible()
   expect(
@@ -838,9 +798,7 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
   ).not.toBeInTheDocument()
   expect(post.mock.calls.map(([url]) => url)).toEqual([
     '/api/cpa/sources/test',
-    '/api/verify',
     '/api/cpa/sources',
-    '/api/verify',
     '/api/cpa/sources',
   ])
 })
@@ -851,7 +809,6 @@ test('a failed CPA probe still allows saving the source', async () => {
   const post = vi
     .spyOn(api, 'post')
     .mockRejectedValueOnce(cpaError('CPA_TIMEOUT'))
-    .mockResolvedValueOnce(cpaProof('session'))
     .mockResolvedValueOnce({ data: { success: true, data: saved } })
   await mountAccounts()
   await user.click(
@@ -863,29 +820,29 @@ test('a failed CPA probe still allows saving the source', async () => {
   await user.type(dialog.getByLabelText('Management key'), 'synthetic-test')
   await user.click(dialog.getByRole('button', { name: 'Test CPA connection' }))
   await dialog.findByText('Request failed')
-  vi.mocked(api.get)
-    .mockResolvedValueOnce(cpaMethods('session'))
-    .mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
+  vi.mocked(api.get).mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
   await user.click(dialog.getByRole('button', { name: 'Save changes' }))
   expect(await dialog.findByText(saved.name)).toBeVisible()
   expect(post.mock.calls.map(([url]) => url)).toEqual([
     '/api/cpa/sources/test',
-    '/api/verify',
     '/api/cpa/sources',
   ])
 })
 
 test.each(['replace', 'clear'] as const)(
-  'CPA management key %s requires verification and cancellation preserves the draft',
+  'CPA management key %s saves directly and a failed save preserves the draft',
   async (action) => {
     const user = userEvent.setup()
-    const post = vi.spyOn(api, 'post').mockResolvedValue(cpaProof())
-    const put = vi.spyOn(api, 'put').mockResolvedValue({
-      data: {
-        success: true,
-        data: { ...sourceOne, revision: 'rev-key-changed' },
-      },
-    })
+    const post = vi.spyOn(api, 'post')
+    const put = vi
+      .spyOn(api, 'put')
+      .mockRejectedValueOnce(cpaError('CPA_STORAGE_UNAVAILABLE'))
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: { ...sourceOne, revision: 'rev-key-changed' },
+        },
+      })
     await mountAccounts()
     await user.click(
       await screen.findByRole('button', { name: 'CPA sources (2)' })
@@ -895,7 +852,7 @@ test.each(['replace', 'clear'] as const)(
         name: 'Edit',
       })[0]
     )
-    let form = within(screen.getByRole('dialog', { name: 'Edit CPA source' }))
+    const form = within(screen.getByRole('dialog', { name: 'Edit CPA source' }))
     if (action === 'replace') {
       await user.type(
         form.getByLabelText('Management key'),
@@ -907,15 +864,7 @@ test.each(['replace', 'clear'] as const)(
       )
     }
     await user.click(form.getByRole('button', { name: 'Save changes' }))
-    let verification = within(
-      await screen.findByRole('dialog', { name: 'Security verification' })
-    )
-    expect(put).not.toHaveBeenCalled()
-    expect(post).not.toHaveBeenCalled()
-    await user.click(verification.getByRole('button', { name: 'Cancel' }))
-    form = within(
-      await screen.findByRole('dialog', { name: 'Edit CPA source' })
-    )
+    await form.findByText('Failed to save configuration')
     if (action === 'replace') {
       expect(form.getByLabelText('Management key')).toHaveValue(
         'synthetic-new-key'
@@ -925,40 +874,20 @@ test.each(['replace', 'clear'] as const)(
         form.getByRole('checkbox', { name: 'Clear saved management key' })
       ).toBeChecked()
     }
-    expect(put).not.toHaveBeenCalled()
     await user.click(form.getByRole('button', { name: 'Save changes' }))
-    verification = within(
-      await screen.findByRole('dialog', { name: 'Security verification' })
-    )
-    await user.type(
-      verification.getByLabelText('Password', { selector: 'input' }),
-      'synthetic-password'
-    )
-    await user.click(verification.getByRole('button', { name: 'Verify' }))
-    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-    expect(post).toHaveBeenCalledWith(
-      '/api/verify',
-      expect.objectContaining({
-        scope: 'cpa.settings.update',
-        context: {
-          base_url: sourceOne.base_url,
-          revision: `source:${sourceOne.id}:${sourceOne.revision}`,
-          key_action: action,
-        },
-      }),
-      expect.any(Object)
-    )
-    expect(put).toHaveBeenCalledWith(
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(post).not.toHaveBeenCalled()
+    expect(
+      screen.queryByRole('dialog', { name: 'Security verification' })
+    ).not.toBeInTheDocument()
+    expect(put).toHaveBeenLastCalledWith(
       '/api/cpa/sources/1',
       expect.objectContaining(
         action === 'clear'
           ? { clear_key: true }
           : { management_key: 'synthetic-new-key' }
       ),
-      expect.objectContaining({
-        headers: { 'X-Security-Proof': 'synthetic-cpa-proof' },
-        signal: expect.any(AbortSignal),
-      })
+      expect.not.objectContaining({ headers: expect.anything() })
     )
   }
 )
@@ -2144,7 +2073,6 @@ test('saving a CPA source refetches the unified list and group options through t
   const get = vi.mocked(api.get)
   let saved: CpaSource | null = null
   get.mockImplementation(async (url) => {
-    if (url === '/api/verify/methods') return cpaMethods()
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: saved ? [saved] : [] } }
     }
@@ -2167,7 +2095,6 @@ test('saving a CPA source refetches the unified list and group options through t
     return { data: { success: true, data: { items: [], total: 0 } } }
   })
   vi.spyOn(api, 'post').mockImplementation(async (url) => {
-    if (url === '/api/verify') return cpaProof()
     if (url === '/api/cpa/sources') {
       saved = {
         ...sourceOne,
@@ -2204,18 +2131,6 @@ test('saving a CPA source refetches the unified list and group options through t
     'synthetic-key'
   )
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-  // Saving a management key asks for step-up verification before the create
-  // request carries the proof header. The sources dialog closes while the
-  // verification dialog is up, so it remounts once the proof is accepted.
-  const verification = within(
-    await screen.findByRole('dialog', { name: 'Security verification' })
-  )
-  await user.type(
-    verification.getByLabelText('Password', { selector: 'input' }),
-    'synthetic-password'
-  )
-  await user.click(verification.getByRole('button', { name: 'Verify' }))
-
   await waitFor(() =>
     expect(credentialCalls()).toBeGreaterThan(beforeCredentials)
   )

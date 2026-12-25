@@ -5,8 +5,6 @@ import { expect, test, type Page } from '@playwright/test'
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
-const rootPassword = process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!'
-
 interface ProxyClusterView {
   local_enabled: boolean
   nodes: { name: string; status: string }[]
@@ -18,54 +16,9 @@ interface EgressGroupView {
   source_subscription_id?: string
 }
 
-async function securityProof(
-  page: Page,
-  action: string,
-  ids: number[]
-): Promise<string> {
-  const response = await apiRequest<{ proof_token: string }>(
-    page,
-    '/api/verify',
-    {
-      method: 'POST',
-      data: {
-        method: 'password',
-        password: rootPassword,
-        scope: 'proxy.manage',
-        context: { action, ids },
-      },
-    }
-  )
-  if (!response.data?.proof_token) {
-    throw new Error(
-      `Proxy management verification did not issue a proof for ${action}`
-    )
-  }
-  return response.data.proof_token
-}
-
-async function answerVerification(page: Page): Promise<void> {
-  const dialog = page.getByRole('dialog', {
-    name: 'Security verification',
-    exact: true,
-  })
-  await expect(dialog).toBeVisible()
-  await dialog
-    .getByLabel('Password', { exact: true })
-    .and(page.locator('input'))
-    .fill(rootPassword)
-  await expect(
-    dialog.getByRole('button', { name: 'Verify', exact: true })
-  ).toBeEnabled()
-  await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
-  await expect(dialog).toHaveCount(0)
-}
-
 async function setClusterEngine(page: Page, enabled: boolean): Promise<void> {
-  const proof = await securityProof(page, 'mihomo_deploy', [])
   const response = await apiRequest(page, '/api/proxy/cluster/mihomo', {
     method: 'PUT',
-    headers: { 'X-Security-Proof': proof },
     data: { enabled },
   })
   if (!response.data) throw new Error('Cluster engine switch was rejected')
@@ -166,7 +119,6 @@ for (const width of [1440, 390]) {
         !(response.request().postDataJSON() as { preview?: boolean }).preview
     )
     await importer.getByRole('button', { name: 'Import', exact: true }).click()
-    await answerVerification(page)
     const importedResponse = await imported
     expect(importedResponse.ok()).toBe(true)
     await expect(importer).toHaveCount(0)
@@ -308,7 +260,6 @@ for (const width of [1440, 390]) {
       await importer
         .getByRole('button', { name: 'Import', exact: true })
         .click()
-      await answerVerification(page)
       const importedResponse = await imported
       expect(importedResponse.ok()).toBe(true)
       const importedBody = (await importedResponse.json()) as {
@@ -386,7 +337,6 @@ for (const width of [1440, 390]) {
       await card
         .getByRole('button', { name: `Enable ${groupName}`, exact: true })
         .click()
-      await answerVerification(page)
       await expect(
         card.getByRole('button', { name: `Disable ${groupName}`, exact: true })
       ).toBeVisible()

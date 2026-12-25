@@ -24,14 +24,12 @@ export async function listCpaSources(signal?: AbortSignal) {
 
 export async function createCpaSource(
   input: CpaSourceInput,
-  signal?: AbortSignal,
-  proof?: string
+  signal?: AbortSignal
 ) {
   return authResult<CpaSource>(
     api.post('/api/cpa/sources', input, {
       ...authRequestOptions,
       signal,
-      ...(proof ? { headers: { 'X-Security-Proof': proof } } : {}),
     })
   )
 }
@@ -39,14 +37,12 @@ export async function createCpaSource(
 export async function updateCpaSource(
   id: number,
   input: CpaSourceInput,
-  signal?: AbortSignal,
-  proof?: string
+  signal?: AbortSignal
 ) {
   return authResult<CpaSource>(
     api.put(`/api/cpa/sources/${id}`, input, {
       ...authRequestOptions,
       signal,
-      ...(proof ? { headers: { 'X-Security-Proof': proof } } : {}),
     })
   )
 }

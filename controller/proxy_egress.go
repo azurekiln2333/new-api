@@ -494,7 +494,7 @@ func DeleteEgressGroup(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid egress data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "egress_group_delete", []int{id})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}

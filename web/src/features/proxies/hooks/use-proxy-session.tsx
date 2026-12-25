@@ -7,11 +7,12 @@ export type ProxySession = {
   queryKey: readonly ['managed-proxies', string]
   beginRequest: (externalSignal?: AbortSignal) => ProxyRequest
   isCurrent: () => boolean
+  /** Starts a guarded change. Only credential export asks for verification. */
   authorize: (
     action: ProxyAction,
     ids: number[],
     externalSignal?: AbortSignal
-  ) => Promise<{ proof: string; request: ProxyRequest } | null>
+  ) => Promise<{ proof?: string; request: ProxyRequest } | null>
   cancelVerification: () => void
 }
 export const ProxySessionContext = createContext<ProxySession | null>(null)
