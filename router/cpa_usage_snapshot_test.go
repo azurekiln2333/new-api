@@ -386,11 +386,16 @@ func TestCPACredentialStatusToggle(t *testing.T) {
 		{"auth_index":"gone-row","name":"gone.json","provider":"kimi","status":"active"},
 		{"auth_index":"disabled-row","name":"disabled.json","provider":"kimi","status":"disabled","disabled":true}
 	]}`
-	fixture, _ := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{})
+	fixture, upstream := newCPAUsageFixture(t, files, map[string]cpaSnapshotUsageResponse{})
 	sources, err := model.ListCPASources(t.Context(), fixture.database)
 	require.NoError(t, err)
 	require.Len(t, sources, 1)
 	sourceID := sources[0].Id
+	listPaths := []string{"/api/cpa/credentials", "/api/cpa/sources/credentials"}
+	for _, path := range listPaths {
+		listed := fixture.request(t, http.MethodGet, path, fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+	}
 
 	// Disable an enabled credential and re-enable a disabled one, each through
 	// PATCH /v0/management/auth-files/status with the credential's file name.
@@ -418,6 +423,15 @@ func TestCPACredentialStatusToggle(t *testing.T) {
 	assert.False(t, toggled.Data.Items[2].Success)
 	assert.NotContains(t, response.Body.String(), "synthetic-cpa-usage-key")
 	assert.Equal(t, "", toggled.Data.Items[0].Message)
+
+	// The next list shows the new state instead of the cached one.
+	upstream.files = `{"files":[{"auth_index":"kimi-row","name":"toggled.json","provider":"kimi","status":"disabled","disabled":true},
+		{"auth_index":"gone-row","name":"gone.json","provider":"kimi","status":"active"}]}`
+	for _, path := range listPaths {
+		listed := fixture.request(t, http.MethodGet, path, fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+		assert.Contains(t, listed.Body.String(), "toggled.json", path)
+	}
 
 	// The management contract is PATCH only; a POST on the same path stays
 	// unrouted so a client cannot reach the toggle with the wrong method.

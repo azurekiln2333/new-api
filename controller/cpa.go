@@ -499,6 +499,10 @@ func PatchCPACredentialStatus(c *gin.Context) {
 		}
 		items = append(items, result)
 	}
+	// The credential lists are cached for a minute; drop them so the next list
+	// shows the new state.
+	service.DefaultCPAClient.InvalidateSourceCache(sourceID)
+	service.DefaultCPAClient.InvalidateSourceCache(0)
 	// The toggle changes upstream credential state, so it carries the same
 	// durable audit obligation as the other CPA credential mutations. Only the
 	// source id, auth indices, requested state and per-item outcome are recorded.
