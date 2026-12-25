@@ -661,6 +661,13 @@ func runManagedProxyProbe(c *gin.Context, quality bool) {
 		}
 		snapshot = model.ProxyProbeSnapshot{Success: true, ExitIP: qualityResult.ExitIP, Country: qualityResult.Country,
 			CountryCode: qualityResult.CountryCode, CheckedAt: qualityResult.CheckedAt, Status: status, Quality: string(encoded)}
+		// The first item is the plain connection. When it fails, the proxy itself
+		// is down, so the row keeps that reason instead of a missed target.
+		if connection := qualityResult.Items[0]; connection.Status == "pass" {
+			snapshot.LatencyMs = connection.LatencyMs
+		} else {
+			snapshot.Success, snapshot.Status = false, connection.ErrorClass
+		}
 		result = qualityResult
 	} else {
 		probeResult, err := prober.Probe(c.Request.Context(), proxy)

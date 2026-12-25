@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -511,6 +513,52 @@ proxies:
 	after := nodes()["Enabled"]
 	assert.Equal(t, "unavailable", after.LastProbeStatus, "the reason survives a page reload")
 	assert.Equal(t, result.CheckedAt, after.LastCheckedAt)
+}
+
+// A quality check also answers whether the proxy works at all, and the proxy
+// list shows that answer: the latency, or why the connection failed.
+func TestProxyQualityCheckStoresTheConnectionResult(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-controller-quality-secret-32bytes!!")
+	_, identity, _ := setupAdminUserTest(t)
+	prepareProxyEgressHandlerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}, &model.Account{}))
+	// The proxy answers the exit lookup itself and refuses every tunnel, so the
+	// connection passes and all quality targets fail.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"status":"success","query":"203.0.113.9","country":"Testland","countryCode":"TL"}`))
+	}))
+	t.Cleanup(upstream.Close)
+	address, err := url.Parse(upstream.URL)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(address.Port())
+	require.NoError(t, err)
+	proxy, err := model.CreateProxy(t.Context(), model.ProxyInput{Name: common.GetPointer("Quality"), Protocol: common.GetPointer("http"),
+		Host: common.GetPointer(address.Hostname()), Port: &port})
+	require.NoError(t, err)
+	proxyID := strconv.Itoa(proxy.Id)
+	check := func() model.Proxy {
+		response := adminUserRequest(http.MethodPost, "/api/proxy/"+proxyID+"/quality", "{}", "", identity, common.RoleRootUser,
+			gin.Params{{Key: "id", Value: proxyID}}, CheckManagedProxyQuality)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var stored model.Proxy
+		require.NoError(t, model.DB.First(&stored, proxy.Id).Error)
+		require.NotNil(t, stored.LastLatencyMs)
+		return stored
+	}
+
+	reachable := check()
+	assert.Equal(t, "fail", reachable.LastProbeStatus)
+	assert.Positive(t, *reachable.LastLatencyMs, "the connection itself worked")
+
+	upstream.Close()
+	unreachable := check()
+	assert.Equal(t, "network", unreachable.LastProbeStatus, "the reason names the connection, not a target")
+	assert.Equal(t, *reachable.LastLatencyMs, *unreachable.LastLatencyMs, "a failed check never invents a latency")
 }
 
 // A CDN replaces a 502 or 504 from this server with its own page, so a failure
