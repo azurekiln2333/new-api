@@ -8,10 +8,12 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { downloadBlob } from '@/lib/download'
+import { createAppQueryClient } from '@/lib/query-client'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -150,10 +152,11 @@ function signIn(role = 100, sid = 'proxy-ui-session'): void {
   })
 }
 
-function setup(): ReturnType<typeof userEvent.setup> {
-  const client = new QueryClient({
+function setup(
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+): ReturnType<typeof userEvent.setup> {
   clients.push(client)
   render(
     <QueryClientProvider client={client}>
@@ -1033,6 +1036,34 @@ test('an empty or unreadable list says so and offers the next step', async () =>
   failing = false
   await again.click(screen.getByRole('button', { name: 'Retry' }))
   expect(await screen.findByText('No proxies found')).toBeVisible()
+})
+
+test('a server failure keeps the list page open with its reason and a retry', async () => {
+  const reply = vi.mocked(api.get).getMockImplementation()
+  let failing = true
+  vi.mocked(api.get).mockImplementation(async (url, options) => {
+    if (failing && String(url) === '/api/proxy/') {
+      throw Object.assign(new Error('Request failed'), {
+        isAxiosError: true,
+        response: {
+          status: 500,
+          data: { success: false, message: 'Please try again later.' },
+        },
+      })
+    }
+    return reply?.(url, options)
+  })
+  const leavePage = vi.fn()
+  const notify = vi.spyOn(toast, 'error')
+  const user = setup(createAppQueryClient(leavePage))
+  expect(await screen.findByText('Failed to load proxies')).toBeVisible()
+  expect(screen.getByText('Please try again later.')).toBeVisible()
+  expect(leavePage).not.toHaveBeenCalled()
+  expect(notify).not.toHaveBeenCalled()
+
+  failing = false
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('Synthetic proxy')).toBeVisible()
 })
 
 test('enabled mihomo node can be disabled after controller settings are empty', async () => {

@@ -85,14 +85,15 @@ export function NodeNameCell(props: { node: SubscriptionNodeRow }) {
       >
         {node.name}
       </Button>
-      <span className='text-muted-foreground max-w-full truncate text-xs font-normal sm:hidden'>
+      <span className='text-muted-foreground max-w-full truncate text-xs sm:hidden'>
         {[node.type, probeText(proxyProbe(node), locale)]
           .filter(Boolean)
           .join(' · ')}
       </span>
       {node.chain && (
         <span
-          className='text-muted-foreground max-w-full truncate text-xs font-normal'
+          data-table-text='secondary'
+          className='text-muted-foreground max-w-full truncate text-xs'
           title={node.chain}
         >
           {node.chain}
@@ -147,7 +148,9 @@ export function NodeLatencyCell(props: { node: SubscriptionNodeRow }) {
   const node = props.node
   if (node.proxy_id && tests.running.has(node.proxy_id)) {
     return (
-      <span className='text-muted-foreground text-xs'>{t('Testing...')}</span>
+      <span data-table-text='secondary' className='text-muted-foreground'>
+        {t('Testing...')}
+      </span>
     )
   }
   const text = probeText(proxyProbe(node), locale)

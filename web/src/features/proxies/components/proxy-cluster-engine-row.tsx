@@ -74,7 +74,10 @@ export function ProxyClusterEngineRow(props: {
         role='alert'
         className='text-destructive flex flex-wrap items-center gap-2 text-xs'
       >
-        {t('Failed to load cluster')}
+        {[
+          t('Failed to load cluster'),
+          getServerErrorMessage(cluster.error),
+        ].join(' · ')}
         <Button
           type='button'
           size='sm'

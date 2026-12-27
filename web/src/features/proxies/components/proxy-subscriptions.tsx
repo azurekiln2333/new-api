@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import type { SubscriptionWork } from '../hooks/use-node-row-actions'
 import {
@@ -44,8 +45,7 @@ export function ProxySubscriptions(props: {
   const subscriptions = useProxySubscriptions()
   const settings = useMihomoSettings()
   const cluster = useProxyCluster()
-  const engineConfigured =
-    settings.isSuccess && settings.data.controller_url.trim() !== ''
+  const engineConfigured = Boolean(settings.data?.controller_url.trim())
   const externalEngine =
     engineConfigured && cluster.data?.local_enabled === false
   let content = (
@@ -62,6 +62,7 @@ export function ProxySubscriptions(props: {
     content = (
       <ErrorState
         title={t('Failed to load subscriptions')}
+        description={getServerErrorMessage(subscriptions.error)}
         onRetry={() => void subscriptions.refetch()}
       />
     )
@@ -83,10 +84,23 @@ export function ProxySubscriptions(props: {
         externalEngine={externalEngine}
         onOpen={props.onOpenEngine}
       />
-      {settings.isError && (
-        <p role='alert' className='text-destructive text-sm'>
-          {t('Failed to load engine settings')}
-        </p>
+      {settings.isLoadingError && (
+        <div
+          role='alert'
+          className='text-destructive flex flex-wrap items-center gap-2 text-sm'
+        >
+          {[
+            t('Failed to load engine settings'),
+            getServerErrorMessage(settings.error),
+          ].join(' · ')}
+          <Button
+            size='sm'
+            variant='outline'
+            onClick={() => void settings.refetch()}
+          >
+            {t('Retry')}
+          </Button>
+        </div>
       )}
       {content}
     </div>

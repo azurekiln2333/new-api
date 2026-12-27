@@ -26,6 +26,7 @@ import { FilterCard } from '@/components/stat-badge'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useMediaQuery } from '@/hooks'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   NodeRowContext,
@@ -119,10 +120,11 @@ export function SubscriptionNodes(props: {
         keyword={groupKeyword}
       />
     )
-  } else if (nodes.isError) {
+  } else if (nodes.error) {
     content = (
       <ErrorState
         title={t('Failed to load nodes')}
+        description={getServerErrorMessage(nodes.error)}
         onRetry={() =>
           void client.refetchQueries({
             queryKey: [...session.queryKey, 'subscription-nodes'],

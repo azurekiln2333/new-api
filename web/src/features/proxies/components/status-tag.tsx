@@ -67,7 +67,10 @@ export function StatusNote(props: {
   }
 }) {
   return (
-    <span className='flex w-full max-w-44 min-w-0 items-center gap-1.5 text-xs sm:max-w-none'>
+    <span
+      data-table-text='secondary'
+      className='flex w-full max-w-44 min-w-0 items-center gap-1.5 text-xs sm:max-w-none'
+    >
       {props.text && (
         <span className='text-destructive min-w-0 truncate' title={props.text}>
           {props.text}

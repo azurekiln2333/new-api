@@ -22,6 +22,8 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query'
 
+import { SHOWN_IN_PLACE } from '@/lib/query-client'
+
 import {
   getAllProxies,
   getAllProxyNodes,
@@ -42,6 +44,7 @@ export function useProxyList() {
   return useQuery({
     queryKey: [...session.queryKey, 'list'],
     queryFn: ({ signal }) => runInSession(session, signal, getAllProxies),
+    meta: SHOWN_IN_PLACE,
   })
 }
 
@@ -51,23 +54,28 @@ export function useProxySubscriptions() {
     queryKey: [...session.queryKey, 'subscriptions'],
     queryFn: ({ signal }) =>
       runInSession(session, signal, getAllProxySubscriptions),
+    meta: SHOWN_IN_PLACE,
   })
 }
 
-export function useMihomoSettings() {
+export function useMihomoSettings(enabled = true) {
   const session = useProxySession()
   return useQuery({
     queryKey: [...session.queryKey, 'mihomo-settings'],
     queryFn: ({ signal }) => runInSession(session, signal, getMihomoSettings),
+    enabled,
+    meta: SHOWN_IN_PLACE,
   })
 }
 
 /** The cluster engine on every instance, read again until all have settled. */
-export function useProxyCluster() {
+export function useProxyCluster(enabled = true) {
   const session = useProxySession()
   return useQuery({
     queryKey: [...session.queryKey, 'proxy-cluster'],
     queryFn: ({ signal }) => runInSession(session, signal, getProxyCluster),
+    enabled,
+    meta: SHOWN_IN_PLACE,
     refetchInterval: (query) =>
       clusterEngineSummary(query.state.data, false).pending ? 2000 : false,
   })
@@ -96,6 +104,7 @@ export function useSubscriptionNodes(
         runInSession(session, signal, (scoped) =>
           read(subscription.id, scoped)
         ),
+      meta: SHOWN_IN_PLACE,
       refetchInterval: (query: { state: { data?: ProxyNode[] } }) =>
         query.state.data?.some((node) => node.engine_status === 'pending')
           ? SETTLING_POLL_INTERVAL
@@ -110,7 +119,7 @@ function combineNodes(results: UseQueryResult<ProxyNode[]>[]) {
     /** One entry per subscription; undefined until it is loaded. */
     data: results.map((result) => result.data),
     isPending: results.some((result) => result.isPending),
-    /** One of them never loaded; a failed refresh keeps the loaded rows. */
-    isError: results.some((result) => result.isLoadingError),
+    /** Set when one of them never loaded; a failed refresh keeps the rows. */
+    error: results.find((result) => result.isLoadingError)?.error ?? null,
   }
 }

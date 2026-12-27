@@ -24,6 +24,7 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { getAllProxies } from '@/features/proxies/api'
+import { SHOWN_IN_PLACE } from '@/lib/query-client'
 
 import {
   GROUP_NAME_MAX_LENGTH,
@@ -159,7 +160,7 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
     enabled: checks.proxy && localCount > 0,
     retry: false,
     staleTime: 60_000,
-    meta: { errorToast: false },
+    meta: SHOWN_IN_PLACE,
   })
 
   const toggle = (field: BatchEditField, checked: boolean) => {

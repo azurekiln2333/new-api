@@ -232,6 +232,7 @@ export function EgressManagement() {
         selfNodeName={selfNodeName}
         isPending={catalog.isLoading}
         isError={catalog.isError}
+        error={catalog.error}
         isIncomplete={catalog.isIncomplete}
         loaded={catalog.loaded}
         groupNames={

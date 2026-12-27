@@ -25,9 +25,11 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { createAppQueryClient } from '@/lib/query-client'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ProxySessionProvider } from '../../hooks/proxy-session-provider'
@@ -261,10 +263,11 @@ function Page() {
   )
 }
 
-function renderPage() {
-  const client = new QueryClient({
+function renderPage(
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+) {
   clients.push(client)
   render(
     <QueryClientProvider client={client}>
@@ -777,12 +780,31 @@ test('the empty tab offers the import and a failed load can be repeated', async 
   const reply = get.getMockImplementation()
   let failing = true
   get.mockImplementation(async (url, config) => {
-    if (failing && String(url).endsWith('/nodes')) throw new Error('offline')
+    if (failing && /\/(nodes|cluster)$/.test(String(url))) {
+      throw Object.assign(new Error('Request failed'), {
+        isAxiosError: true,
+        response: {
+          status: 500,
+          data: { success: false, message: 'Please try again later.' },
+        },
+      })
+    }
     return reply?.(url, config)
   })
-  const again = renderPage()
+  const leavePage = vi.fn()
+  const notify = vi.spyOn(toast, 'error')
+  const again = renderPage(createAppQueryClient(leavePage))
   expect(await screen.findByText('Failed to load nodes')).toBeVisible()
+  expect(screen.getByText('Please try again later.')).toBeVisible()
+  const engine = screen.getByText(
+    'Failed to load cluster · Please try again later.'
+  )
+  expect(leavePage).not.toHaveBeenCalled()
+  expect(notify).not.toHaveBeenCalled()
+
   failing = false
+  await again.click(within(engine).getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText(/^Ready/)).toBeVisible()
   await again.click(screen.getByRole('button', { name: 'Retry' }))
   await findRow('HK 1')
 })

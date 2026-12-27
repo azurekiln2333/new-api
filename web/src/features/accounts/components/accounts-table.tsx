@@ -61,6 +61,7 @@ import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { SHOWN_IN_PLACE } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 
 import {
@@ -403,7 +404,7 @@ function AccountsTableContent() {
     enabled: isRoot,
     retry: false,
     refetchOnWindowFocus: false,
-    meta: { errorToast: false },
+    meta: SHOWN_IN_PLACE,
   })
   const cpaSources = cpaSourcesQuery.data ?? emptyCpaSources
   const enabledCpaSources = useMemo(
@@ -439,7 +440,7 @@ function AccountsTableContent() {
       ),
     enabled: isRoot,
     retry: false,
-    meta: { errorToast: false },
+    meta: SHOWN_IN_PLACE,
   })
   const credentials = credentialsQuery.data
 
@@ -452,7 +453,7 @@ function AccountsTableContent() {
     enabled: isRoot,
     retry: false,
     refetchOnWindowFocus: false,
-    meta: { errorToast: false },
+    meta: SHOWN_IN_PLACE,
   })
   const cnbByAccountId = useMemo(() => {
     const map = new Map<number, CNBOrganization>()
@@ -474,7 +475,7 @@ function AccountsTableContent() {
       ),
     enabled: isRoot,
     retry: false,
-    meta: { errorToast: false },
+    meta: SHOWN_IN_PLACE,
   })
 
   // A change to one source must not unblock other sources.

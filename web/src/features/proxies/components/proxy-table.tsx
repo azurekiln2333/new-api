@@ -17,6 +17,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { useMediaQuery } from '@/hooks'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   matchesOption,
@@ -171,6 +172,7 @@ export function ProxyTable(props: {
     return (
       <ErrorState
         title={t('Failed to load proxies')}
+        description={getServerErrorMessage(list.error)}
         onRetry={() => void list.refetch()}
       />
     )

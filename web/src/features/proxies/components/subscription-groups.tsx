@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import type { EgressGroup } from '../egress-api'
 import { useSubscriptionNodes } from '../hooks/use-proxy-data'
@@ -107,10 +108,11 @@ export function SubscriptionGroups(props: {
       </div>
     )
   }
-  if (stored.isError) {
+  if (stored.error) {
     return (
       <ErrorState
         title={t('Failed to load groups')}
+        description={getServerErrorMessage(stored.error)}
         onRetry={() =>
           void client.refetchQueries({
             queryKey: [...session.queryKey, 'subscription-nodes'],

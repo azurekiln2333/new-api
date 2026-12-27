@@ -67,14 +67,15 @@ export function ProxyNameCell(props: { proxy: ProxyView }) {
         {name}
       </Button>
       <span
-        className='text-muted-foreground max-w-full truncate font-mono text-xs font-normal'
+        data-table-text='secondary'
+        className='text-muted-foreground max-w-full truncate text-xs'
         title={address}
       >
         <span className='sm:hidden'>{protocol.toUpperCase()} </span>
         {address}
       </span>
       {numbers.length > 0 && (
-        <span className='text-muted-foreground max-w-full truncate text-xs font-normal tabular-nums sm:hidden'>
+        <span className='text-muted-foreground max-w-full truncate text-xs tabular-nums sm:hidden'>
           {numbers.join(' · ')}
         </span>
       )}
@@ -105,6 +106,7 @@ export function ProxyStatusCell(props: { proxy: ProxyView }) {
         </StatusTag>
         {detail && (
           <span
+            data-table-text='secondary'
             className='text-muted-foreground text-xs tabular-nums max-sm:hidden'
             title={t('Last checked: {{time}}', {
               time: formatTimestampRelative(

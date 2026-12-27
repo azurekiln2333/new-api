@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -9,7 +9,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { markServerErrorHandled } from '@/lib/handle-server-error'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import { deployMihomo, getMihomoSettings, getProxyCluster } from '../api'
+import { deployMihomo } from '../api'
+import { useMihomoSettings, useProxyCluster } from '../hooks/use-proxy-data'
 import { useProxySession } from '../hooks/use-proxy-session'
 import { clusterEngineSummary } from '../lib/mihomo-engine-status'
 import type { ProxyCluster } from '../types'
@@ -43,44 +44,8 @@ export function MihomoSettingsDialog(props: {
   const [busy, setBusy] = useState(false)
   const [action, setAction] = useState<'enable' | 'disable' | 'none'>('none')
   const [deployError, setDeployError] = useState('')
-  const settings = useQuery({
-    queryKey: [...session.queryKey, 'mihomo-settings'],
-    queryFn: async ({ signal }) => {
-      const request = session.beginRequest(signal)
-      try {
-        const result = await getMihomoSettings(request.signal)
-        if (!session.isCurrent()) {
-          throw new DOMException('Aborted', 'AbortError')
-        }
-        return result
-      } finally {
-        request.finish()
-      }
-    },
-    enabled: props.open,
-  })
-  const cluster = useQuery({
-    queryKey: [...session.queryKey, 'proxy-cluster'],
-    queryFn: async ({ signal }) => {
-      const request = session.beginRequest(signal)
-      try {
-        const result = await getProxyCluster(request.signal)
-        if (!session.isCurrent()) {
-          throw new DOMException('Aborted', 'AbortError')
-        }
-        return result
-      } finally {
-        request.finish()
-      }
-    },
-    enabled: props.open,
-    refetchInterval: (query) => {
-      if (!props.open) return false
-      return clusterEngineSummary(query.state.data, false).pending
-        ? CLUSTER_POLL_INTERVAL_MS
-        : false
-    },
-  })
+  const settings = useMihomoSettings(props.open)
+  const cluster = useProxyCluster(props.open)
   const deploying = busy && action !== 'none'
   const summary = clusterEngineSummary(cluster.data, deploying)
   const enabled = cluster.data?.local_enabled ?? false
@@ -203,6 +168,7 @@ export function MihomoSettingsDialog(props: {
           {settings.isError && (
             <ErrorState
               title={t('Failed to load engine settings')}
+              description={getServerErrorMessage(settings.error)}
               onRetry={() => void settings.refetch()}
             />
           )}

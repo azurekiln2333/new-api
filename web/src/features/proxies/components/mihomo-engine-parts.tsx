@@ -184,7 +184,10 @@ export function ClusterEnginePanel(props: {
       )}
       {data && visible.length > 0 && (
         <div className='overflow-x-auto'>
-          <table className='text-start text-xs' aria-busy={summary.pending}>
+          <table
+            className='w-full text-start text-xs'
+            aria-busy={summary.pending}
+          >
             <thead className='text-muted-foreground'>
               <tr>
                 <th className='p-2 text-start font-medium'>{t('Name')}</th>

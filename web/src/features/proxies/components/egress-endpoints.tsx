@@ -122,6 +122,8 @@ export function EgressEndpointsPanel(props: {
   selfNodeName?: string
   isPending: boolean
   isError: boolean
+  /** Why the directory could not be loaded. */
+  error?: Error | null
   isIncomplete?: boolean
   /** True only after a complete directory was loaded. */
   loaded?: boolean
@@ -159,6 +161,9 @@ export function EgressEndpointsPanel(props: {
     return (
       <ErrorState
         title={t('Failed to load egress endpoints')}
+        description={
+          props.error ? getServerErrorMessage(props.error) : undefined
+        }
         onRetry={props.onRetry}
       />
     )
@@ -462,14 +467,20 @@ function DomainHint(props: { endpoint: EgressEndpoint }) {
   if (status.hint === 'none') return null
   if (status.hint === 'unset') {
     return (
-      <p className='text-muted-foreground mt-1 line-clamp-2 text-[11px]'>
+      <p
+        data-table-text='secondary'
+        className='text-muted-foreground mt-1 line-clamp-2 text-xs'
+      >
         {t('No domain. Cannot forward.')}
       </p>
     )
   }
   if (status.hint === 'checking') {
     return (
-      <p className='text-muted-foreground mt-1 text-[11px]'>
+      <p
+        data-table-text='secondary'
+        className='text-muted-foreground mt-1 text-xs'
+      >
         {t('Checking domain')}
       </p>
     )
@@ -479,7 +490,8 @@ function DomainHint(props: { endpoint: EgressEndpoint }) {
   })
   return (
     <p
-      className='text-destructive mt-1 line-clamp-2 text-[11px] break-words'
+      data-table-text='secondary'
+      className='text-destructive mt-1 line-clamp-2 text-xs break-words'
       title={reason}
     >
       {reason}
@@ -531,7 +543,10 @@ function NodeSubtitle(props: { endpoint: EgressEndpoint }) {
     .join(' · ')
   if (!subtitle) return null
   return (
-    <div className='text-muted-foreground truncate font-mono text-[11px]'>
+    <div
+      data-table-text='secondary'
+      className='text-muted-foreground truncate text-xs'
+    >
       {subtitle}
     </div>
   )
@@ -713,7 +728,11 @@ function EndpointTableRow(props: {
         <ReachBadge endpoint={endpoint} />
         <DomainHint endpoint={endpoint} />
         {props.testError && (
-          <p role='alert' className='text-destructive mt-1 text-[11px]'>
+          <p
+            role='alert'
+            data-table-text='secondary'
+            className='text-destructive mt-1 text-xs'
+          >
             {t('Test failed: {{reason}}', { reason: props.testError })}
           </p>
         )}
@@ -780,7 +799,7 @@ function MobileEndpointCard(props: {
       </div>
       <DomainHint endpoint={endpoint} />
       {props.testError && (
-        <p role='alert' className='text-destructive text-[11px]'>
+        <p role='alert' className='text-destructive text-xs'>
           {t('Test failed: {{reason}}', { reason: props.testError })}
         </p>
       )}
@@ -903,6 +922,7 @@ function DomainCell(props: {
       return (
         <button
           type='button'
+          data-table-text='secondary'
           className='text-muted-foreground hover:text-foreground w-fit max-w-full truncate rounded text-left text-xs underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none'
           onClick={startEdit}
           aria-label={t('Set domain')}
@@ -914,7 +934,8 @@ function DomainCell(props: {
     return (
       <button
         type='button'
-        className='block max-w-full truncate rounded text-left font-mono text-xs underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none'
+        data-table-text='secondary'
+        className='text-muted-foreground hover:text-foreground block max-w-full truncate rounded text-left text-xs underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none'
         onClick={startEdit}
         aria-label={t('Edit domain {{name}}', {
           name: props.endpoint.source_key || props.endpoint.id,
@@ -952,7 +973,11 @@ function DomainCell(props: {
         className='h-7 max-w-[220px] font-mono text-xs'
       />
       {error && (
-        <p role='alert' className='text-destructive text-[11px]'>
+        <p
+          role='alert'
+          data-table-text='secondary'
+          className='text-destructive text-xs'
+        >
           {error}
         </p>
       )}
