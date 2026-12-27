@@ -1359,13 +1359,8 @@ async function renderAccounts(
       wrapper(app)
     )
   )
-  if (localStorage.getItem('accounts:view-mode') === 'card') {
-    const first = fixture.items?.[0] ?? account
-    return screen.findByRole('button', {
-      name: `Details #${first.id}: ${first.name}`,
-    })
-  }
-  return screen.findByRole(mobile ? 'group' : 'row', {
+  const cards = mobile || localStorage.getItem('accounts:view-mode') === 'card'
+  return screen.findByRole(cards ? 'group' : 'row', {
     name: `Details #${options.items?.[0]?.id ?? account.id}: ${options.items?.[0]?.name ?? account.name}`,
   })
 }
@@ -1375,13 +1370,11 @@ test('accounts render the persisted card view, toggle the list view and open det
   localStorage.setItem('accounts:view-mode', 'card')
   await renderAccounts(false)
   // Card view renders the platform logo and no table rows.
-  const card = screen.getByRole('button', {
+  const card = screen.getByRole('group', {
     name: /^Details #17: Synthetic Claude$/,
   })
   expect(card).toBeVisible()
-  expect(
-    card.querySelector('[data-slot="account-platform-icon"]')
-  ).not.toBeNull()
+  expect(within(card).getByRole('img', { name: 'Claude' })).toBeVisible()
   expect(screen.queryByRole('row')).not.toBeInTheDocument()
   // The platform icon is the shared lobe icon, not a
   // plain text cell.
@@ -1399,7 +1392,7 @@ test('accounts render the persisted card view, toggle the list view and open det
   // Switching back to cards keeps the stored choice.
   await user.click(screen.getByRole('button', { name: 'Card view' }))
   expect(
-    await screen.findByRole('button', {
+    await screen.findByRole('group', {
       name: /^Details #17: Synthetic Claude$/,
     })
   ).toBeVisible()
@@ -1418,7 +1411,7 @@ test('clicking a card opens its details while controls inside the card do not', 
     },
   })
   await renderAccounts(false)
-  const card = await screen.findByRole('button', {
+  const card = await screen.findByRole('group', {
     name: /^Details #17: Synthetic Claude$/,
   })
   // A control inside the card handles its own click: selecting the row does
@@ -1711,23 +1704,32 @@ test('the accounts content keeps a single scrollable column instead of nested ta
 test('header actions use icon-plus-label buttons and row actions live in the two-icon plus More cluster', async () => {
   const user = userEvent.setup()
   await renderAccounts(false)
-  for (const name of ['Refresh usage', 'Create account']) {
+  for (const name of ['Refresh usage', 'Add credential']) {
     const button = screen.getByRole('button', { name })
     const icon = button.querySelector('svg')
     expect(icon).not.toBeNull()
     expect(icon).toHaveAttribute('aria-hidden', 'true')
     expect(button).toHaveTextContent(name)
   }
-  expect(screen.getByRole('button', { name: 'Create account' })).toHaveClass(
+  expect(screen.getByRole('button', { name: 'Add credential' })).toHaveClass(
     'bg-primary'
   )
   expect(screen.getByRole('button', { name: 'Refresh usage' })).toHaveClass(
     'border-border'
   )
-  await user.click(screen.getByRole('button', { name: 'More' }))
-  for (const name of ['CPA sources', 'Import accounts', 'Export accounts']) {
+  // One menu adds, whatever the way; the rest of the page actions stay apart.
+  await user.click(screen.getByRole('button', { name: 'Add credential' }))
+  for (const name of ['Local account', 'Import accounts', 'CPA source']) {
     expect(screen.getByRole('menuitem', { name })).toBeVisible()
   }
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  )
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  expect(
+    screen.getAllByRole('menuitem').map((item) => item.textContent)
+  ).toEqual(['Export accounts'])
   await user.keyboard('{Escape}')
   await waitFor(() =>
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()

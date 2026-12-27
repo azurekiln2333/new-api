@@ -440,7 +440,7 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
               disabled={!checks.hidden || props.isPending}
               items={[
                 { value: 'visible', label: t('Visible') },
-                { value: 'hidden', label: t('Hidden') },
+                { value: 'hidden', label: t('Hidden from list') },
               ]}
             >
               <SelectTrigger
@@ -451,7 +451,7 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value='visible'>{t('Visible')}</SelectItem>
-                <SelectItem value='hidden'>{t('Hidden')}</SelectItem>
+                <SelectItem value='hidden'>{t('Hidden from list')}</SelectItem>
               </SelectContent>
             </Select>
           </div>

@@ -5,7 +5,7 @@
 export const ACCOUNT_STATUS_TONE = {
   active: {
     code: 'active',
-    label: 'Active',
+    label: 'Healthy',
     variant: 'success',
     abnormal: false,
   },
@@ -77,6 +77,8 @@ export interface ResolvedAccountStatus {
   abnormal: boolean
   /** Short reason line shown next to the badge; the caller truncates it. */
   detail: string
+  /** Unix seconds when the cooldown ends; 0 when no end is known. */
+  until: number
 }
 
 const ERROR_CODE_MAP: Record<string, ResolvedStatusCode> = {
@@ -131,16 +133,14 @@ function nativeStatusCode(
   row: AccountStatusContextRow,
   options: {
     errorMessage?: string
-    rateLimitResetAt?: number
-    tempUnschedulableUntil?: number
     quotaPaused?: boolean
+    coolingDown: boolean
   }
 ): ResolvedStatusCode {
   const status = (row.status || '').toLowerCase()
   if (status === 'disabled') return 'disabled'
   if (options.quotaPaused) return 'quota_exhausted'
-  const until = options.rateLimitResetAt || options.tempUnschedulableUntil || 0
-  if (until * 1000 > Date.now()) return 'rate_limited'
+  if (options.coolingDown) return 'rate_limited'
   if (status === 'error') {
     return inferCodeFromText(options.errorMessage || '') ?? 'error'
   }
@@ -185,10 +185,18 @@ export function resolveAccountStatus(
       variant: tone.variant,
       abnormal: tone.abnormal,
       detail: '',
+      until: 0,
     }
   }
+  const until = Math.max(
+    options.rateLimitResetAt ?? 0,
+    options.tempUnschedulableUntil ?? 0
+  )
+  const coolingDown = until * 1000 > Date.now()
   const code =
-    row.kind === 'cpa' ? cpaStatusCode(row) : nativeStatusCode(row, options)
+    row.kind === 'cpa'
+      ? cpaStatusCode(row)
+      : nativeStatusCode(row, { ...options, coolingDown })
   const tone = ACCOUNT_STATUS_TONE[code]
   let detail = row.statusMessage || options.errorMessage || ''
   if (code === 'rate_limited' && !detail && options.tempUnschedulableReason) {
@@ -200,5 +208,32 @@ export function resolveAccountStatus(
     variant: tone.variant,
     abnormal: tone.abnormal,
     detail,
+    until: code === 'rate_limited' && coolingDown ? until : 0,
+  }
+}
+
+/**
+ * What to do about a status, in one sentence. Empty when nothing is wrong or
+ * the administrator turned the account off.
+ */
+export function accountStatusAdvice(
+  code: AccountStatusCode,
+  kind: AccountStatusContextRow['kind']
+): string {
+  switch (code) {
+    case 'token_expired':
+      return kind === 'cpa'
+        ? 'Sign in to this account again on the CPA server, then refresh its usage.'
+        : 'Sign in again or replace the credential, then refresh its usage.'
+    case 'rate_limited':
+      return 'Nothing to do: the account is used again once the cooldown ends.'
+    case 'quota_exhausted':
+      return 'Nothing to do: the account is used again once its quota resets.'
+    case 'error':
+      return kind === 'cpa'
+        ? 'Check this account on the CPA server, then refresh its usage.'
+        : 'Test the account. If it keeps failing, replace the credential or check its proxy.'
+    default:
+      return ''
   }
 }

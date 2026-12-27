@@ -324,7 +324,7 @@ function cpaError(code: string) {
   )
 }
 
-/** Opens the page header More menu (CPA sources, Import, Export). */
+/** Opens the page header More menu. */
 async function openHeaderMore(user: ReturnType<typeof userEvent.setup>) {
   // The bulk action bar renders its own More trigger; the header one comes
   // first in the document order.
@@ -339,6 +339,24 @@ async function clickHeaderMore(
 ) {
   await openHeaderMore(user)
   await user.click(await screen.findByRole('menuitem', { name }))
+}
+
+/** Opens the list of CPA sources from the button beside the source filter. */
+async function openCpaSources(
+  user: ReturnType<typeof userEvent.setup>,
+  count: number
+) {
+  await user.click(
+    await screen.findByRole('button', { name: `Manage sources (${count})` })
+  )
+}
+
+/** Opens the form for a new CPA source from the page header. */
+async function addCpaSource(user: ReturnType<typeof userEvent.setup>) {
+  // An empty list offers the same button again below the header.
+  const [trigger] = screen.getAllByRole('button', { name: 'Add credential' })
+  await user.click(trigger as HTMLElement)
+  await user.click(await screen.findByRole('menuitem', { name: 'CPA source' }))
 }
 
 /** Opens a row's More actions menu and selects one of its items. */
@@ -494,25 +512,27 @@ test('unified accounts table merges local and multiple CPA sources without tabs 
   const cpaOneRow = await screen.findByRole('row', {
     name: 'Synthetic CPA Claude',
   })
-  expect(within(cpaOneRow).getByText('CPA · Primary CPA')).toBeVisible()
+  expect(within(cpaOneRow).getByText('Primary CPA')).toBeVisible()
   expect(
-    within(cpaOneRow).getByText('Usage has not been fetched')
+    within(cpaOneRow).getByText('Waiting for the first refresh')
   ).toBeVisible()
 
   const cpaTwoRow = await screen.findByRole('row', {
     name: 'Synthetic CPA Codex',
   })
-  expect(within(cpaTwoRow).getByText('CPA · Backup CPA')).toBeVisible()
+  expect(within(cpaTwoRow).getByText('Backup CPA')).toBeVisible()
 
-  // Local action buttons remain visible; CPA sources moved into the header
-  // More menu.
+  // Every way to add a credential is behind one button, and the sources open
+  // beside the filter that narrows the list to one of them.
   const user = userEvent.setup()
-  expect(screen.getByRole('button', { name: 'Create account' })).toBeVisible()
-  await openHeaderMore(user)
-  expect(
-    screen.getByRole('menuitem', { name: 'CPA sources (2)' })
-  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Add credential' }))
+  for (const name of ['Local account', 'Import accounts', 'CPA source']) {
+    expect(await screen.findByRole('menuitem', { name })).toBeVisible()
+  }
   await closeMenus()
+  expect(
+    screen.getByRole('button', { name: 'Manage sources (2)' })
+  ).toBeVisible()
 
   // Per-row CPA usage calls the mixed batch endpoint and preserves true 0%.
   await user.click(
@@ -536,7 +556,8 @@ test('unified accounts table merges local and multiple CPA sources without tabs 
   })
 })
 
-test('CPA rows show the account above the searchable credential filename', async () => {
+test('CPA rows show the account and its plan, and keep the file name in the details', async () => {
+  const user = userEvent.setup()
   const filename = 'credential-0123.json'
   const email = 'primary@example.test'
   const originalGet = vi.mocked(api.get).getMockImplementation()
@@ -551,10 +572,29 @@ test('CPA rows show the account above the searchable credential filename', async
   await mountAccounts(`/accounts?filter=${filename}`)
   const row = await screen.findByRole('row', { name: email })
   expect(within(row).getByText(email)).toBeVisible()
-  expect(within(row).getByText(`Codex · ${filename} · plus`)).toBeVisible()
+  expect(within(row).getByText('Plus')).toBeVisible()
+  expect(within(row).getByRole('img', { name: 'Codex' })).toBeVisible()
+  expect(row).not.toHaveTextContent(filename)
   expect(
     within(row).getByRole('button', { name: `Refresh usage for ${email}` })
-  ).toBeEnabled()
+  ).not.toHaveAttribute('aria-disabled', 'true')
+
+  await user.click(within(row).getByText(email))
+  const dialog = await screen.findByRole('dialog', { name: 'Account details' })
+  expect(within(dialog).getByText(filename)).toBeVisible()
+  expect(within(dialog).getByText('synthetic-codex-index')).toBeVisible()
+  for (const name of ['Copy Credential file', 'Copy Auth index']) {
+    expect(within(dialog).getByRole('button', { name })).toBeVisible()
+  }
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Manage source' })
+  )
+  expect(
+    await screen.findByRole('dialog', { name: 'Edit CPA source' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: 'Account details' })
+  ).not.toBeInTheDocument()
 })
 
 test.each([20, 21])(
@@ -602,13 +642,8 @@ test.each([20, 21])(
     await mountAccounts()
     const next = () => screen.getByRole('button', { name: 'Go to next page' })
     await screen.findByText(String(localCount + credentials.length))
-    // Text providers are the title plus the "file · plan" subtitle; keep the
-    // account titles only so page membership stays assertable.
     const titles = () =>
-      screen
-        .getAllByText(/^(Local|CPA) row /)
-        .filter((node) => !/ · (pro|plus)$/.test(node.textContent ?? ''))
-        .map((node) => node.textContent)
+      screen.getAllByText(/^(Local|CPA) row /).map((node) => node.textContent)
     expect(titles()).toEqual(locals.slice(0, 20).map((item) => item.name))
     await user.click(next())
     await screen.findByText('CPA row 1')
@@ -657,11 +692,9 @@ test('a direct mixed page waits for the unified count before rendering the reque
     return { data: { success: true, data: { items, total: 1 } } }
   })
   await mountAccounts('/accounts?page=2&pageSize=2')
-  await openHeaderMore(userEvent.setup())
   expect(
-    screen.getByRole('menuitem', { name: 'CPA sources (2)' })
+    await screen.findByRole('button', { name: 'Manage sources (2)' })
   ).toBeVisible()
-  await closeMenus()
   // The page must not silently fall back to an unfiltered legacy list while
   // the unified request is still pending.
   expect(screen.queryByRole('row', { name: credOne.name })).toBeNull()
@@ -679,6 +712,7 @@ test.each([
 ])(
   'CPA %s only stops the whole source for source-level failures',
   async (code) => {
+    toastError.mockClear()
     vi.spyOn(api, 'post').mockResolvedValue({
       data: {
         success: true,
@@ -726,30 +760,26 @@ test.each([
         ).findByRole('button', {
           name: 'Refresh usage for Synthetic CPA Claude',
         })
-      ).toBeDisabled()
-      expect(screen.queryByText('CPA credential refresh failed')).toBeNull()
+      ).toHaveAttribute('aria-disabled', 'true')
     } else {
-      await waitFor(() =>
-        expect(screen.getByText('CPA credential refresh failed')).toBeVisible()
-      )
-      expect(refreshOne).toBeEnabled()
+      // The row that failed says why; nothing else on the page changes.
+      const reason =
+        code === 'CPA_RATE_LIMITED' ? 'Too many requests' : 'Invalid response'
       expect(
-        screen
-          .getByText('CPA credential refresh failed')
-          .closest('[role="alert"]')
-      ).toHaveTextContent(
-        code === 'CPA_RATE_LIMITED'
-          ? 'Synthetic CPA Claude: Too many requests'
-          : 'Synthetic CPA Claude: Invalid response'
-      )
+        await within(
+          screen.getByRole('row', { name: 'Synthetic CPA Claude' })
+        ).findByRole('button', { name: reason })
+      ).toBeVisible()
+      expect(refreshOne).not.toHaveAttribute('aria-disabled', 'true')
       expect(screen.queryByText('CPA source connection issue')).toBeNull()
+      expect(toastError).not.toHaveBeenCalled()
       expect(
         within(
           screen.getByRole('row', { name: 'Synthetic CPA Codex' })
         ).getByRole('button', {
           name: 'Refresh usage for Synthetic CPA Codex',
         })
-      ).toBeEnabled()
+      ).not.toHaveAttribute('aria-disabled', 'true')
     }
   }
 )
@@ -781,7 +811,7 @@ test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN'])(
         within(rowNow).getByRole('button', {
           name: 'Refresh usage for Synthetic CPA Claude',
         })
-      ).toBeDisabled()
+      ).toHaveAttribute('aria-disabled', 'true')
     })
     // Source 2 and Local account remain completely functional.
     expect(
@@ -792,7 +822,7 @@ test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN'])(
       within(cpaTwoRow).getByRole('button', {
         name: 'Refresh usage for Synthetic CPA Codex',
       })
-    ).toBeEnabled()
+    ).not.toHaveAttribute('aria-disabled', 'true')
   }
 )
 
@@ -826,16 +856,20 @@ test('a saved source probe restores only its stopped rows without reloading the 
     screen.getByRole('button', { name: `Refresh usage for ${credential.name}` })
   await screen.findByRole('row', { name: credOne.name })
   await user.click(refresh(credOne))
-  await waitFor(() => expect(refresh(credOne)).toBeDisabled())
+  await waitFor(() =>
+    expect(refresh(credOne)).toHaveAttribute('aria-disabled', 'true')
+  )
   await user.click(refresh(credTwo))
   await waitFor(() => {
     expect(screen.getByRole('alert')).toHaveTextContent('Primary CPA:')
     expect(screen.getByRole('alert')).toHaveTextContent('Backup CPA:')
   })
 
-  await clickHeaderMore(user, 'CPA sources (2)')
+  await openCpaSources(user, 2)
   const dialog = screen.getByRole('dialog', { name: 'CPA sources' })
-  await user.click(within(dialog).getAllByRole('button', { name: 'Test' })[0])
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Test Primary CPA' })
+  )
   await within(dialog).findByText('Connected (1 credentials)')
   expect(post).toHaveBeenLastCalledWith(
     '/api/cpa/sources/test',
@@ -846,8 +880,8 @@ test('a saved source probe restores only its stopped rows without reloading the 
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
   expect(screen.getByRole('alert')).not.toHaveTextContent('Primary CPA:')
   expect(screen.getByRole('alert')).toHaveTextContent('Backup CPA:')
-  expect(refresh(credTwo)).toBeDisabled()
-  expect(refresh(credOne)).toBeEnabled()
+  expect(refresh(credTwo)).toHaveAttribute('aria-disabled', 'true')
+  expect(refresh(credOne)).not.toHaveAttribute('aria-disabled', 'true')
   await user.click(refresh(credOne))
   const usage = await screen.findByRole('progressbar', { name: '5h' })
   expect(usage).toHaveAttribute('aria-valuenow', '37')
@@ -882,7 +916,10 @@ test('a failed saved probe or successful draft probe cannot resume the saved sou
   await user.click(within(dialog).getByRole('button', { name: 'Close' }))
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
   expect(screen.getByRole('alert')).toHaveTextContent('Primary CPA:')
-  expect(screen.getByRole('button', { name })).toBeDisabled()
+  expect(screen.getByRole('button', { name })).toHaveAttribute(
+    'aria-disabled',
+    'true'
+  )
 })
 
 test('a new CPA source tests and saves its key without verification', async () => {
@@ -919,9 +956,7 @@ test('a new CPA source tests and saves its key without verification', async () =
   })
 
   await mountAccounts()
-  await clickHeaderMore(user, 'CPA sources')
-
-  // When no CPA sources exist yet, dialog opens straight into Add CPA source form.
+  await addCpaSource(user)
   const dialog = screen.getByRole('dialog', { name: 'Add CPA source' })
   const testButton = within(dialog).getByRole('button', {
     name: 'Test CPA connection',
@@ -980,13 +1015,13 @@ test('editing an existing CPA source keeps management key write-only and support
   })
 
   await mountAccounts()
-  await clickHeaderMore(user, 'CPA sources (2)')
+  await openCpaSources(user, 2)
   const listDialog = screen.getByRole('dialog', { name: 'CPA sources' })
   expect(within(listDialog).getByText('Primary CPA')).toBeVisible()
   expect(within(listDialog).getByText('Backup CPA')).toBeVisible()
 
   await user.click(
-    within(listDialog).getAllByRole('button', { name: 'Edit' })[0]
+    within(listDialog).getByRole('button', { name: 'Edit Primary CPA' })
   )
   const editDialog = screen.getByRole('dialog', { name: 'Edit CPA source' })
   const keyInput = within(editDialog).getByLabelText('Management key', {
@@ -1045,7 +1080,7 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
     .mockRejectedValueOnce(cpaError('CPA_STORAGE_UNAVAILABLE'))
     .mockResolvedValueOnce({ data: { success: true, data: saved } })
   await mountAccounts()
-  await clickHeaderMore(user, 'CPA sources (2)')
+  await openCpaSources(user, 2)
   const dialog = within(screen.getByRole('dialog'))
   await user.click(dialog.getByRole('button', { name: 'Add CPA source' }))
   await user.type(dialog.getByLabelText('Base URL'), saved.base_url)
@@ -1083,7 +1118,7 @@ test('a failed CPA probe still allows saving the source', async () => {
     .mockRejectedValueOnce(cpaError('CPA_TIMEOUT'))
     .mockResolvedValueOnce({ data: { success: true, data: saved } })
   await mountAccounts()
-  await clickHeaderMore(user, 'CPA sources (2)')
+  await openCpaSources(user, 2)
   const dialog = within(screen.getByRole('dialog'))
   await user.click(dialog.getByRole('button', { name: 'Add CPA source' }))
   await user.type(dialog.getByLabelText('Base URL'), saved.base_url)
@@ -1114,11 +1149,11 @@ test.each(['replace', 'clear'] as const)(
         },
       })
     await mountAccounts()
-    await clickHeaderMore(user, 'CPA sources (2)')
+    await openCpaSources(user, 2)
     await user.click(
-      within(screen.getByRole('dialog')).getAllByRole('button', {
-        name: 'Edit',
-      })[0]
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Edit Primary CPA',
+      })
     )
     const form = within(screen.getByRole('dialog', { name: 'Edit CPA source' }))
     if (action === 'replace') {
@@ -1399,8 +1434,12 @@ test('metadata batch actions only target visible rows in the current filtered li
     visibilityCalls().filter((v) => v === 'all').length
   ).toBeGreaterThanOrEqual(1)
 
+  // The bulk actions stand where the filters were until nothing is selected.
+  expect(screen.queryByRole('button', { name: 'Expand' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Clear selection' }))
   // Switching the visibility filter re-queries the server; rows absent from the
-  // fresh response cannot stay selected for a batch metadata request.
+  // fresh response cannot be part of a batch metadata request.
+  await user.click(screen.getByRole('button', { name: 'Expand' }))
   await user.click(screen.getByRole('button', { name: /Visibility/ }))
   await user.click(await screen.findByRole('option', { name: 'Visible' }))
   await waitFor(() =>
@@ -2153,7 +2192,11 @@ test('metadata tags round-trip commas and newlines without splitting', async () 
   const rowAfterSave = await screen.findByRole('row', {
     name: /Tagged Local/,
   })
-  await within(rowAfterSave).findByText('one,two')
+  await user.click(
+    await within(rowAfterSave).findByRole('button', { name: 'Show all tags' })
+  )
+  expect(await screen.findByText('one,two')).toBeVisible()
+  await user.keyboard('{Escape}')
   await clickRowMore(user, 'Tagged Local', 'Edit tags')
   const thirdDialog = screen.getByRole('dialog', { name: 'Edit tags' })
   // Removing an item shifts the later items down by one, so the first slot
@@ -2236,30 +2279,64 @@ test('View toggles a hideable column off and back on', async () => {
   ).toHaveAttribute('aria-checked', 'true')
 })
 
-test('redesigned list keeps the account, source, status, usage, group, scheduling and expiry columns', async () => {
+test('columns nobody filled stay out of the list and the View menu brings them back', async () => {
+  const user = userEvent.setup()
   await mountAccounts()
   await screen.findByRole('row', { name: 'Details #17: Local Claude' })
-  for (const header of [
-    'Account',
-    'Source',
-    'Status',
-    'Plan usage',
-    'Group & tags',
-    'Scheduling',
-    'Expires',
-    'Actions',
-  ]) {
-    expect(screen.getByRole('columnheader', { name: header })).toBeVisible()
+  for (const name of ['Account', 'Status', 'Plan usage', 'Source', 'Actions']) {
+    expect(screen.getByRole('columnheader', { name })).toBeVisible()
   }
-  // Filter-only helper columns stay hidden.
-  expect(
-    screen.queryByRole('columnheader', { name: 'Group' })
-  ).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('columnheader', { name: 'Visibility' })
-  ).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'View' })).toBeVisible()
+  const extra = ['Group & tags', 'Scheduling', 'Expires at']
+  for (const name of extra) {
+    expect(screen.queryByRole('columnheader', { name })).toBeNull()
+  }
+  await user.click(screen.getByRole('button', { name: 'View' }))
+  for (const name of extra) {
+    await user.click(await screen.findByRole('menuitemcheckbox', { name }))
+    expect(await screen.findByRole('columnheader', { name })).toBeVisible()
+  }
 })
+
+test('group, tags and expiry take a column as soon as one row has them', async () => {
+  const page = unifiedRowsMock([
+    {
+      kind: 'local',
+      name: 'Grouped Local',
+      pinned: false,
+      hidden: false,
+      group_name: 'Team A',
+    },
+  ])
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/credentials') {
+      return {
+        data: {
+          ...page.data,
+          data: {
+            ...page.data.data,
+            items: page.data.data.items.map((item) => ({
+              ...item,
+              account: { ...localAccount, expires_at: 1_925_035_200 },
+            })),
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts()
+  const row = await screen.findByRole('row', { name: /Local Claude|Grouped/ })
+  expect(within(row).getByText('Team A')).toBeVisible()
+  expect(
+    screen.getByRole('columnheader', { name: 'Group & tags' })
+  ).toBeVisible()
+  expect(within(row).getByText(/^2031-01-01$/)).toBeVisible()
+  expect(screen.getByRole('columnheader', { name: 'Expires at' })).toBeVisible()
+})
+
 test('tag editing preserves a tag containing a newline and a comma through labelled items', async () => {
   const user = userEvent.setup()
   const patch = vi
@@ -2379,9 +2456,9 @@ test('deleting a CPA source through the dialog refetches the unified list and gr
   const beforeCredentials = credentialCalls()
   const beforeGroups = groupCalls()
 
-  await clickHeaderMore(user, 'CPA sources (1)')
+  await openCpaSources(user, 1)
   const dialog = await screen.findByRole('dialog', { name: /CPA sources/ })
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+  await clickRowMore(user, 'Primary CPA', 'Delete Primary CPA')
   const confirm = await screen.findByRole('alertdialog')
   await user.click(within(confirm).getByRole('button', { name: 'Delete' }))
 
@@ -2510,7 +2587,9 @@ test('row and details usage refreshes stay in sync in both directions', async ()
   const cpaRow = await screen.findByRole('row', {
     name: 'Synthetic CPA Claude',
   })
-  expect(within(cpaRow).getByText('Usage has not been fetched')).toBeVisible()
+  expect(
+    within(cpaRow).getByText('Waiting for the first refresh')
+  ).toBeVisible()
 })
 
 test('saving a CPA source refetches the unified list and group options through the dialog', async () => {
@@ -2559,8 +2638,7 @@ test('saving a CPA source refetches the unified list and group options through t
   const beforeCredentials = credentialCalls()
   const beforeGroups = groupCalls()
 
-  await clickHeaderMore(user, 'CPA sources')
-  // With no sources the dialog opens directly on the add form.
+  await addCpaSource(user)
   const dialog = await screen.findByRole('dialog', {
     name: 'Add CPA source',
   })
@@ -2695,7 +2773,7 @@ test('server credential counts stay stable across pages with local and CPA rows'
     ).toHaveTextContent('41')
   )
   expect(
-    within(chips).getByRole('button', { name: /^Normal/ })
+    within(chips).getByRole('button', { name: /^Healthy/ })
   ).toHaveTextContent('36')
   expect(
     within(chips).getByRole('button', { name: /^Abnormal/ })
@@ -2740,8 +2818,8 @@ test('a stored CPA usage error code renders its translated message instead of th
     'aria-valuenow',
     '42'
   )
-  expect(within(row).getByRole('alert')).toHaveTextContent(
-    'CPA rejected the management key'
-  )
+  expect(
+    within(row).getByRole('button', { name: 'CPA rejected the management key' })
+  ).toBeVisible()
   expect(within(row).queryByText('CPA_AUTH_FAILED')).not.toBeInTheDocument()
 })

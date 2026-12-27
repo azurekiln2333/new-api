@@ -165,6 +165,22 @@ function credentialsResponse(items: unknown[], stats?: Record<string, number>) {
   }
 }
 
+/** Serves one page of the list; a function is asked again on every read. */
+function mockList(
+  items: unknown[] | (() => unknown[]),
+  sources: CpaSource[] = [sourceOne]
+) {
+  return vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: sources } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse(typeof items === 'function' ? items() : items)
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+}
+
 async function mountAccounts(options?: { pageSize?: string }) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -230,9 +246,10 @@ test('stored CPA usage renders from the list payload without a browser-memory fe
   const row = await screen.findByRole('row', {
     name: /cpa-user@example\.test/,
   })
-  // Title is the account identity (email), subtitle the credential file name.
+  // The account and its plan say who it is; the file name is a detail.
   expect(within(row).getByText('cpa-user@example.test')).toBeVisible()
-  expect(within(row).getByText(/cpa-record\.json/)).toBeVisible()
+  expect(within(row).getByText('Pro')).toBeVisible()
+  expect(row).not.toHaveTextContent('cpa-record.json')
   // Both windows render from `usage_snapshot`, including the threshold colour.
   expect(within(row).getByRole('progressbar', { name: '5h' })).toHaveAttribute(
     'aria-valuenow',
@@ -247,7 +264,7 @@ test('stored CPA usage renders from the list payload without a browser-memory fe
   // Freshness line instead of "usage has not been fetched".
   expect(within(row).getByText(/Updated/)).toBeVisible()
   expect(
-    within(row).queryByText('Usage has not been fetched')
+    within(row).queryByText('Waiting for the first refresh')
   ).not.toBeInTheDocument()
   // No per-row usage request; the snapshot came with the list.
   const usagePosts = post.mock.calls.filter(([url]) =>
@@ -477,41 +494,223 @@ test('partial batch failure keeps failed rows selected and names each reason', a
   expect(within(firstAgain).getByRole('checkbox')).not.toBeChecked()
 })
 
-test('both views render every row without duplicating group and pin markers', async () => {
+test('a card holds the same facts as the row in the list', async () => {
   const user = userEvent.setup()
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/cpa/sources') {
-      return { data: { success: true, data: [sourceOne] } }
-    }
-    if (url === '/api/account/credentials') {
-      return credentialsResponse([
-        {
-          ...localRow(localAccount),
-          pinned: true,
-          group_name: 'Team Alpha',
-          tags: ['prod'],
-        },
-        credentialRow(cpaCredential),
-      ])
-    }
-    if (url === '/api/account/groups') {
-      return { data: { success: true, data: { items: [] } } }
-    }
-    return { data: { success: true, data: { items: [], total: 0 } } }
-  })
-
+  mockList([
+    {
+      ...credentialRow({
+        ...cpaCredential,
+        status: 'error',
+        status_message: 'Refresh token was revoked',
+        access_token_expires_at: '2031-05-06T12:00:00Z',
+      }),
+      pinned: true,
+      group_name: 'Team Alpha',
+      tags: ['prod'],
+    },
+    localRow(localAccount),
+  ])
   await mountAccounts()
-  await screen.findByRole('row', { name: /Local Claude/ })
 
+  const facts = async (role: 'row' | 'group') => {
+    const item = within(
+      await screen.findByRole(role, { name: 'cpa-user@example.test' })
+    )
+    expect(item.getByRole('img', { name: 'Claude' })).toBeVisible()
+    expect(item.getByLabelText('Pinned')).toBeVisible()
+    for (const text of [
+      'cpa-user@example.test',
+      'Pro',
+      'Error',
+      'Primary CPA',
+      'Team Alpha',
+      '2031-05-06',
+      '42%',
+      '88%',
+    ]) {
+      expect(item.getAllByText(text)).toHaveLength(1)
+    }
+    expect(
+      item.getByRole('button', { name: 'Refresh token was revoked' })
+    ).toBeVisible()
+    return item
+  }
+  await facts('row')
   await user.click(screen.getByRole('button', { name: 'Card view' }))
-  const cards = await screen.findAllByText('Local Claude')
-  expect(cards.length).toBeGreaterThan(0)
-  // The group appears once (footer); tags are not repeated on the card.
-  expect(screen.getAllByText('Team Alpha')).toHaveLength(1)
-  expect(screen.queryByText('prod')).not.toBeInTheDocument()
+  const card = await facts('group')
+  expect(card.getByText('prod')).toBeVisible()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+  // Cards have no header row, so the page is selected from above them.
+  await user.click(screen.getByRole('checkbox', { name: 'Select all' }))
+  expect(
+    screen.getByRole('toolbar', { name: 'Bulk actions for 2 selected records' })
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Clear selection' }))
 
   await user.click(screen.getByRole('button', { name: 'Table view' }))
   expect(await screen.findByRole('row', { name: /Local Claude/ })).toBeVisible()
+})
+
+test('only credentials that look the same carry a mark', async () => {
+  const team = { ...cpaCredential, auth_index: 'synthetic-team-a1b2' }
+  const plus = {
+    ...cpaCredential,
+    auth_index: 'synthetic-plus-c3d4',
+    plan_type: 'max_5x',
+  }
+  const elsewhere = {
+    ...cpaCredential,
+    source_id: 2,
+    source_name: 'Backup CPA',
+    auth_index: 'synthetic-other-e5f6',
+  }
+  mockList(
+    [credentialRow(team), credentialRow(plus), credentialRow(elsewhere)],
+    [sourceOne, { ...sourceOne, id: 2, name: 'Backup CPA' }]
+  )
+  await mountAccounts()
+  const rows = await screen.findAllByRole('row', {
+    name: 'cpa-user@example.test',
+  })
+  expect(within(rows[0]).getByText('#a1b2')).toBeVisible()
+  expect(within(rows[1]).getByText('#c3d4')).toBeVisible()
+  expect(within(rows[1]).getByText('Max 5x')).toBeVisible()
+  expect(rows[2]).not.toHaveTextContent('#')
+})
+
+test('a failing credential says why in one line that opens to what to do', async () => {
+  const user = userEvent.setup()
+  const reason = 'invalid_grant: the refresh token was already used'
+  mockList([
+    localRow({ ...localAccount, status: 'error', error_message: reason }),
+    localRow({ ...localAccount, id: 18, name: 'Paused', quota_paused: true }),
+    localRow({
+      ...localAccount,
+      id: 19,
+      name: 'Cooling',
+      rate_limit_reset_at: Math.floor(Date.now() / 1000) + 3600,
+    }),
+    localRow({ ...localAccount, id: 20, name: 'Off', status: 'disabled' }),
+  ])
+  await mountAccounts()
+  const failed = await screen.findByRole('row', { name: /Local Claude/ })
+  expect(within(failed).getByText('Token expired')).toBeVisible()
+  await user.click(within(failed).getByRole('button', { name: reason }))
+  const popover = await screen.findByRole('dialog', { name: 'Token expired' })
+  expect(within(popover).getByText(reason)).toBeVisible()
+  expect(
+    within(popover).getByText(
+      'Sign in again or replace the credential, then refresh its usage.'
+    )
+  ).toBeVisible()
+  // Reading the reason is not opening the account.
+  expect(
+    screen.queryByRole('dialog', { name: 'Account details' })
+  ).not.toBeInTheDocument()
+
+  const status = (name: string) =>
+    within(screen.getByRole('row', { name: new RegExp(name) }))
+  expect(status('Paused').getByText('Quota exhausted')).toBeVisible()
+  expect(
+    status('Paused').getByRole('button', { name: /once its quota resets/ })
+  ).toBeVisible()
+  expect(
+    status('Cooling').getByRole('button', { name: /^Cooldown ends at / })
+  ).toBeVisible()
+  // The administrator turned this one off, so there is nothing to explain.
+  expect(status('Off').getByText('Disabled')).toBeVisible()
+  expect(
+    status('Off')
+      .getAllByRole('button')
+      .map((button) => button.getAttribute('aria-label'))
+  ).toEqual(['Refresh usage for Off', 'Edit', 'More actions for Off'])
+})
+
+test('a first usage the server is still fetching appears without a click', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const waiting = { ...cpaCredential, usage_snapshot: undefined }
+    const stopped = {
+      ...waiting,
+      source_id: 2,
+      source_name: 'Paused CPA',
+      auth_index: 'synthetic-paused-index',
+      email: 'paused@example.test',
+    }
+    let fetched = false
+    const get = mockList(
+      () => [
+        credentialRow(fetched ? cpaCredential : waiting),
+        credentialRow(stopped),
+      ],
+      [sourceOne, { ...sourceOne, id: 2, name: 'Paused CPA', enabled: false }]
+    )
+    const reads = () =>
+      get.mock.calls.filter(([url]) => url === '/api/account/credentials')
+        .length
+    await mountAccounts()
+    const row = await screen.findByRole('row', { name: /cpa-user/ })
+    expect(
+      await within(row).findByText('Waiting for the first refresh')
+    ).toBeVisible()
+    // Nobody fetches a source that is turned off, so its row promises nothing.
+    expect(
+      within(screen.getByRole('row', { name: /paused@/ })).queryByText(
+        'Waiting for the first refresh'
+      )
+    ).not.toBeInTheDocument()
+
+    fetched = true
+    const before = reads()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(await within(row).findByText('42%')).toBeVisible()
+    expect(reads()).toBe(before + 1)
+    // With every usage in place the list stops asking.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(reads()).toBe(before + 1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a reload that fails keeps the list and says so', async () => {
+  const get = mockList([localRow(localAccount)])
+  const client = await mountAccounts()
+  await screen.findByRole('row', { name: /Local Claude/ })
+  get.mockRejectedValue(new Error('gateway went away'))
+  await client.invalidateQueries()
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Failed to load accounts · gateway went away'
+  )
+  expect(screen.getByRole('row', { name: /Local Claude/ })).toBeVisible()
+})
+
+test('an empty gateway offers every way to add the first credential', async () => {
+  const user = userEvent.setup()
+  mockList([], [])
+  await mountAccounts()
+  expect(await screen.findByText('No accounts found')).toBeVisible()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('region', { name: 'Account filters' })
+  ).not.toBeInTheDocument()
+
+  const add = () => screen.getAllByRole('button', { name: 'Add credential' })
+  expect(add()).toHaveLength(2)
+  for (const [item, dialog] of [
+    ['Local account', 'Create account'],
+    ['Import accounts', 'Import accounts'],
+    ['CPA source', 'Add CPA source'],
+  ]) {
+    await user.click(add()[1])
+    await user.click(await screen.findByRole('menuitem', { name: item }))
+    const opened = await screen.findByRole('dialog', { name: dialog })
+    await user.click(
+      within(opened).getAllByRole('button', { name: /^(Cancel|Close)$/ })[0]
+    )
+    await waitFor(() => expect(opened).not.toBeInTheDocument())
+  }
 })
 
 test('changing pages clears selection instead of restoring it on return', async () => {
@@ -789,14 +988,15 @@ test('stat chip counts match the status each chip filters, and rate limit is sep
   await mountAccounts()
   await screen.findByRole('row', { name: /Local Claude/ })
   const stats = screen.getByRole('group', { name: 'Account statistics' })
-  expect(
-    screen.getByText('Statistics cover all matching credentials')
-  ).toBeVisible()
+  expect(stats).toHaveAttribute(
+    'title',
+    'Statistics cover all matching credentials'
+  )
   expect(within(stats).getByRole('button', { name: /^All/ })).toHaveTextContent(
     '4'
   )
   expect(
-    within(stats).getByRole('button', { name: /^Normal/ })
+    within(stats).getByRole('button', { name: /^Healthy/ })
   ).toHaveTextContent('1')
   expect(
     within(stats).getByRole('button', { name: /^Abnormal/ })

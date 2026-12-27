@@ -1,12 +1,14 @@
 import { act, cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { summarizeAccountUsage } from '../../lib/usage-summary'
-import type { AccountQuotaWireBucket } from '../../quota-types'
 import {
-  AccountUsageDisplay,
+  summarizeAccountUsage,
+  usageWindowTone,
   type AccountQuotaBucket,
-} from '../account-usage-display'
+} from '../../lib/usage-summary'
+import type { AccountQuotaWireBucket } from '../../quota-types'
+import { AccountUsageDisplay } from '../account-usage-display'
 import { AccountUsageMeter } from '../account-usage-meter'
 
 afterEach(cleanup)
@@ -394,4 +396,89 @@ test('percentage buckets become one bar each and never a raw amount line', () =>
     ['7d', 25],
   ])
   expect(summary.buckets).toEqual([])
+})
+
+test('the details name windows without a label and leave out what was not reported', () => {
+  const view = render(
+    <AccountUsageDisplay
+      provider='kimi'
+      snapshot={{
+        fetched_at: 1900000000,
+        quota_buckets: [
+          {
+            id: 'kimi-5h',
+            kind: 'rolling_percent',
+            label: '',
+            unit: 'percent',
+            state: 'known',
+            utilization: 60,
+          },
+          {
+            id: 'balance',
+            kind: 'credits',
+            label: 'Credit balance',
+            unit: 'credits',
+            state: 'known',
+            remaining: 3,
+          },
+          {
+            id: 'silent',
+            kind: 'credits',
+            label: 'CNB credits',
+            unit: 'credits',
+            state: 'known',
+          },
+        ],
+      }}
+    />
+  )
+  expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '60'
+  )
+  const balance = within(screen.getByRole('group', { name: 'Credit balance' }))
+  expect(balance.getByText('3 credits')).toBeVisible()
+  expect(balance.queryByText('Used')).not.toBeInTheDocument()
+  expect(
+    within(screen.getByRole('group', { name: 'CNB credits' })).getByText(
+      'Quota is unknown'
+    )
+  ).toBeVisible()
+  expect(screen.queryByText('-')).not.toBeInTheDocument()
+  expect(view.container).not.toHaveTextContent('Reset at')
+})
+
+test('a row keeps two limits in view, warns below a fifth left and opens the others', async () => {
+  const user = userEvent.setup()
+  render(
+    <AccountUsageMeter
+      snapshot={{
+        fetched_at: Math.floor(Date.now() / 1000),
+        five_hour: { utilization: 80 },
+        seven_day: { utilization: 81 },
+        seven_day_opus: { utilization: 100 },
+      }}
+      errorMessage='Too many requests'
+    />
+  )
+  expect(
+    screen.getAllByRole('progressbar').map((bar) => bar.ariaLabel)
+  ).toEqual(['5h', '7d'])
+  expect(screen.getByText('Updated just now')).toBeVisible()
+  // The last good numbers stay next to why they were not replaced.
+  expect(
+    screen.getByRole('button', { name: 'Too many requests' })
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '+1 more windows' }))
+  expect(
+    await screen.findByRole('progressbar', { name: '7d Opus' })
+  ).toHaveAttribute('aria-valuenow', '100')
+  const tone = (percent: number) =>
+    usageWindowTone({ id: '', label: '', percent, resetAt: null })
+  expect([80, 81, 99, 100].map(tone)).toEqual([
+    'primary',
+    'amber',
+    'amber',
+    'danger',
+  ])
 })

@@ -1,60 +1,28 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useRouterState } from '@tanstack/react-router'
-import type { RowSelectionState } from '@tanstack/react-table'
-import {
-  Download,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Layers,
-  ListChecks,
-  MoreHorizontal,
-  Pin,
-  PinOff,
-  Plus,
-  RefreshCw,
-  Server,
-  Tags,
-  Trash2,
-  Upload,
-} from 'lucide-react'
+import type { RowSelectionState, VisibilityState } from '@tanstack/react-table'
+import { Server } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
-  DataTableBulkActions,
-  DataTableFacetedFilter,
   DataTablePage,
   DataTableRow,
-  DataTableToolbar,
+  DataTableViewModeToggle,
   useDataTable,
   useDataTableViewMode,
 } from '@/components/data-table'
-import { DataTableViewModeToggle } from '@/components/data-table/toolbar/view-mode-toggle'
 import { Dialog } from '@/components/dialog'
+import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { FilterCard } from '@/components/stat-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useMediaQuery } from '@/hooks'
 import { useRowDetails } from '@/hooks/use-row-details'
@@ -62,7 +30,7 @@ import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { SHOWN_IN_PLACE } from '@/lib/query-client'
-import { cn } from '@/lib/utils'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   batchRefreshAccountUsage,
@@ -87,8 +55,18 @@ import type {
   CpaUsageSnapshot,
 } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
+import { AccountRowContext } from '../hooks/use-account-row-actions'
 import { useAccounts } from '../hooks/use-accounts'
-import { identityKey, metadataIdentity } from '../lib/account-metadata'
+import {
+  identityKey,
+  metadataIdentity,
+  rowIdentityKey,
+} from '../lib/account-metadata'
+import {
+  accountRowExpiry,
+  accountRowMarks,
+  awaitsFirstUsage,
+} from '../lib/account-row'
 import { isNativeRateLimited } from '../lib/account-status'
 import {
   cpaRefreshFailure,
@@ -105,6 +83,7 @@ import type {
   AccountCredentialIdentity,
   AccountCredentialListResponse,
   AccountMetadataPatch,
+  AccountSortKey,
   AccountStatCounts,
   AccountUsage,
   AccountUsageBatchItem,
@@ -123,14 +102,22 @@ import {
   type BatchEditSubmission,
   type BatchEditTarget,
 } from './accounts-batch-edit-dialog'
+import { AccountsBulkActions } from './accounts-bulk-actions'
 import { AccountsCard } from './accounts-card'
 import { useAccountsColumns } from './accounts-columns'
 import { AccountsDetailsDialog } from './accounts-details-dialog'
 import { AccountsExportDialog } from './accounts-export-dialog'
+import {
+  AccountsHeaderActions,
+  type UsageRefreshProgress,
+} from './accounts-header-actions'
 import { AccountsImportDialog } from './accounts-import-dialog'
 import { AccountsMetadataDialog } from './accounts-metadata-dialog'
 import { AccountsMutateDrawer } from './accounts-mutate-drawer'
 import { AccountsStatChips, type AccountStatKey } from './accounts-stat-chips'
+import { AccountsSelectPage, AccountsToolbar } from './accounts-toolbar'
+import { AddCredentialMenu } from './add-credential-menu'
+import { CpaCredentialDetailsDialog } from './cpa-credential-details-dialog'
 import { cpaErrorMessageKey } from './cpa-source-utils'
 import { CpaSourcesDialog } from './cpa-sources-dialog'
 
@@ -138,6 +125,8 @@ const route = getRouteApi('/_authenticated/accounts/')
 const emptyCpaSources: CpaSource[] = []
 const ACCOUNTS_VIEW_MODE_STORAGE_KEY = 'accounts:view-mode'
 const REFRESH_BATCH_SIZE = 100
+/** How often the list looks for a first usage the server is still fetching. */
+const FIRST_USAGE_POLL_MS = 15_000
 const EMPTY_STAT_COUNTS: AccountStatCounts = {
   all: 0,
   normal: 0,
@@ -168,16 +157,6 @@ function refreshItemKey(item: number | CpaUsageItem): string {
   return typeof item === 'number'
     ? `local:${item}`
     : `cpa:${item.source_id}:${item.auth_index}`
-}
-
-/** The refresh item key of a normalized row. */
-function refreshItemKeyForRow(row: UnifiedAccountRow): string {
-  return row.kind === 'native'
-    ? refreshItemKey(row.account.id)
-    : refreshItemKey({
-        source_id: row.sourceId,
-        auth_index: row.credential.auth_index,
-      })
 }
 
 /** Resolves the credential row key for one CPA refresh result. */
@@ -224,6 +203,7 @@ function AccountsTableContent() {
   const [cpaDialog, setCpaDialog] = useState<{
     open: boolean
     sourceId?: number
+    adding?: boolean
   }>({ open: false })
   const [deleteTargets, setDeleteTargets] = useState<Account[] | null>(null)
   const [exportTargets, setExportTargets] = useState<number[] | null>(null)
@@ -237,10 +217,6 @@ function AccountsTableContent() {
     account: Account
     snapshot: AccountUsage
   } | null>(null)
-  const [runtimeStops, setRuntimeStops] = useState<
-    Record<number, { revision: string; code: string }>
-  >({})
-
   const [metadataDialog, setMetadataDialog] = useState<{
     mode: 'group' | 'tags'
     targets: UnifiedAccountRow[]
@@ -260,15 +236,10 @@ function AccountsTableContent() {
   const [refreshingRowIds, setRefreshingRowIds] = useState<Set<string>>(
     () => new Set()
   )
-  const [refreshFeedback, setRefreshFeedback] = useState<{
-    running: boolean
-    done: number
-    total: number
-    failed: number
-  } | null>(null)
-  // Failed CPA credential refreshes by row key. Values are message keys and
-  // never include the credential name; the summary adds the credential name
-  // once and row cells read the same key without it.
+  const [refreshFeedback, setRefreshFeedback] =
+    useState<UsageRefreshProgress | null>(null)
+  // Failed CPA credential refreshes by row key. Values are message keys; the
+  // row that failed shows its own reason.
   const [cpaRowErrors, setCpaRowErrors] = useState<Map<string, string>>(
     () => new Map()
   )
@@ -311,10 +282,6 @@ function AccountsTableContent() {
       return next ?? previous
     })
   }, [])
-  // The credential keys currently in the list, kept fresh so a failure that
-  // arrives while the list is refetching is not pruned.
-  const liveRowKeysRef = useRef<Set<string> | null>(null)
-
   // The channel check-in panel asks for a site account or an import without
   // leaving its own page; these page-level hooks carry the request over.
   useEffect(() => {
@@ -397,6 +364,9 @@ function AccountsTableContent() {
   const sourceScopeFilter = sourceFilter || 'all'
   const selectionScope = JSON.stringify({ ...params, sourceScopeFilter })
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
+  // Only what the administrator chose; the rest follows what the rows hold.
+  const [chosenColumns, setChosenColumns] = useState<VisibilityState>({})
+  const [awaitingUsage, setAwaitingUsage] = useState(false)
 
   const cpaSourcesQuery = useQuery({
     queryKey: [...scope.queryKey, 'cpa-sources'],
@@ -407,10 +377,15 @@ function AccountsTableContent() {
     meta: SHOWN_IN_PLACE,
   })
   const cpaSources = cpaSourcesQuery.data ?? emptyCpaSources
-  const enabledCpaSources = useMemo(
+  const enabledSourceIds = useMemo(
     () =>
-      cpaSources.filter(
-        (source) => source.enabled && source.base_url && source.key_configured
+      new Set(
+        cpaSources
+          .filter(
+            (source) =>
+              source.enabled && source.base_url && source.key_configured
+          )
+          .map((source) => source.id)
       ),
     [cpaSources]
   )
@@ -440,6 +415,7 @@ function AccountsTableContent() {
       ),
     enabled: isRoot,
     retry: false,
+    refetchInterval: awaitingUsage ? FIRST_USAGE_POLL_MS : false,
     meta: SHOWN_IN_PLACE,
   })
   const credentials = credentialsQuery.data
@@ -478,20 +454,6 @@ function AccountsTableContent() {
     meta: SHOWN_IN_PLACE,
   })
 
-  // A change to one source must not unblock other sources.
-  const runtimeStoppedSources = useMemo(() => {
-    const current = new Map<number, string>()
-    for (const source of enabledCpaSources) {
-      const stop = runtimeStops[source.id]
-      if (stop?.revision === source.revision) current.set(source.id, stop.code)
-    }
-    return current
-  }, [enabledCpaSources, runtimeStops])
-
-  const sourceRevisionMap = useMemo(
-    () => new Map(cpaSources.map((source) => [source.id, source.revision])),
-    [cpaSources]
-  )
   const sourceNameMap = useMemo(
     () => new Map(cpaSources.map((source) => [source.id, source.name])),
     [cpaSources]
@@ -625,7 +587,6 @@ function AccountsTableContent() {
       if (row.kind !== 'cpa' || !row.sourceId) continue
       liveKeys.add(`cpa:${row.sourceId}:${row.credential.auth_index}`)
     }
-    liveRowKeysRef.current = liveKeys
     setCpaRowErrors((previous) => {
       let next: Map<string, string> | null = null
       for (const key of previous.keys()) {
@@ -648,7 +609,17 @@ function AccountsTableContent() {
   useEffect(() => {
     currentAccounts.current = accounts
   }, [accounts])
-  const details = useRowDetails(accounts, selectionScope)
+  const detailItems = useMemo(
+    () => unifiedRows.map((row) => ({ id: row.rowId, row })),
+    [unifiedRows]
+  )
+  const details = useRowDetails(detailItems, selectionScope)
+  const awaiting = unifiedRows.some((row) =>
+    awaitsFirstUsage(row, enabledSourceIds)
+  )
+  // React's documented render-time state adjustment: the list query above
+  // polls only while one of its rows still waits for its first usage.
+  if (awaiting !== awaitingUsage) setAwaitingUsage(awaiting)
 
   // The credentials response is re-created per fetch; memoize the error list so
   // the derived memos below keep stable identities between unrelated renders.
@@ -678,15 +649,6 @@ function AccountsTableContent() {
         code,
       })
     }
-    for (const [sourceId, code] of runtimeStoppedSources) {
-      if (!bySource.has(sourceId)) {
-        bySource.set(sourceId, {
-          sourceId,
-          sourceName: sourceNameMap.get(sourceId) || 'CPA',
-          code,
-        })
-      }
-    }
     for (const [sourceId, code] of cpaSourceStops) {
       if (!bySource.has(sourceId)) {
         bySource.set(sourceId, {
@@ -697,7 +659,7 @@ function AccountsTableContent() {
       }
     }
     return [...bySource.values()]
-  }, [cpaErrors, runtimeStoppedSources, cpaSourceStops, sourceNameMap])
+  }, [cpaErrors, cpaSourceStops, sourceNameMap])
 
   const totalCount = credentials?.total ?? 0
 
@@ -816,32 +778,6 @@ function AccountsTableContent() {
       .sort((a, b) => a.localeCompare(b))
       .map((name) => ({ value: name, label: name }))
   }, [credentials?.groups, groupsQuery.data?.items, unifiedRows])
-
-  const pinnedFilterOptions = useMemo(
-    () => [
-      { value: 'true', label: t('Pinned') },
-      { value: 'false', label: t('Unpinned') },
-    ],
-    [t]
-  )
-  const visibilityFilterOptions = useMemo(
-    () => [
-      { value: 'visible', label: t('Visible') },
-      { value: 'all', label: t('All') },
-      { value: 'hidden', label: t('Hidden') },
-    ],
-    [t]
-  )
-  const sortFilterOptions = useMemo(
-    () => [
-      { value: 'priority', label: t('Priority') },
-      { value: 'weight', label: t('Weight') },
-      { value: 'recent', label: t('Recently used') },
-      { value: 'quota_remaining', label: t('Remaining quota') },
-      { value: 'created', label: t('Created time') },
-    ],
-    [t]
-  )
 
   const markRefreshing = useCallback((keys: string[], active: boolean) => {
     setRefreshingRowIds((previous) => {
@@ -962,10 +898,9 @@ function AccountsTableContent() {
 
   // One failure handler for both branches of a row refresh: a source-level
   // failure stops the whole source, a credential-level failure keeps the source
-  // usable and shows that row's real reason in its meter, the summary alert and
-  // a toast.
+  // usable and shows that row's real reason next to its usage.
   const applyCpaRefreshFailure = useCallback(
-    (key: string, rowName: string, failure: CpaRefreshFailure) => {
+    (key: string, failure: CpaRefreshFailure) => {
       if (failure.sourceStopCode) {
         const sourceId = Number(key.split(':')[1])
         stopCpaSource(sourceId, failure.sourceStopCode)
@@ -977,9 +912,8 @@ function AccountsTableContent() {
         next.set(key, failure.messageKey)
         return next
       })
-      toast.error(`${rowName}: ${t(failure.messageKey)}`)
     },
-    [clearCpaRowError, stopCpaSource, t]
+    [clearCpaRowError, stopCpaSource]
   )
   // Mixed batch refresh: up to 100 items per request, local ids and CPA
   // credentials in the same call. Progress and the failure count stay visible
@@ -1067,7 +1001,7 @@ function AccountsTableContent() {
           ) ?? null
         if (failure) {
           if (row.kind === 'cpa') {
-            applyCpaRefreshFailure(key, row.name, cpaRefreshFailure(failure))
+            applyCpaRefreshFailure(key, cpaRefreshFailure(failure))
           } else {
             handleServerError(new Error(failure.message))
           }
@@ -1077,7 +1011,7 @@ function AccountsTableContent() {
         await client.invalidateQueries({ queryKey: scope.queryKey })
       } catch (error) {
         if (row.kind === 'cpa') {
-          applyCpaRefreshFailure(key, row.name, cpaRefreshFailure(error))
+          applyCpaRefreshFailure(key, cpaRefreshFailure(error))
         } else {
           handleServerError(error)
         }
@@ -1204,12 +1138,6 @@ function AccountsTableContent() {
       next.delete(source.id)
       return next
     })
-    setRuntimeStops((previous) => {
-      if (previous[source.id]?.revision !== source.revision) return previous
-      const next = { ...previous }
-      delete next[source.id]
-      return next
-    })
   }, [])
 
   const handleManageCpaSource = useCallback((sourceId: number) => {
@@ -1272,16 +1200,19 @@ function AccountsTableContent() {
     setMetadataDialog({ mode: 'tags', targets: [row] })
   }, [])
 
-  const columns = useAccountsColumns({
-    sourceRevisionMap,
-    refreshingRowIds,
+  const columns = useAccountsColumns()
+  const marks = useMemo(() => accountRowMarks(unifiedRows), [unifiedRows])
+  const rowActions = {
+    marks,
+    refreshing: refreshingRowIds,
+    usageErrors: cpaRowErrors,
+    enabledSourceIds,
     stoppedSourceIds: new Set(cpaSourceStops.keys()),
-    cpaRowErrors,
-    onRefreshUsage: refreshOne,
+    onRefreshUsage: (row: UnifiedAccountRow) => void refreshOne(row),
     onEdit: setEditor,
-    onDelete: (account) => setDeleteTargets([account]),
-    onTest: (account) => testing.mutate(account),
-    onManageCnb: (account) => {
+    onDelete: (account: Account) => setDeleteTargets([account]),
+    onTest: (account: Account) => testing.mutate(account),
+    onManageCnb: (account: Account) => {
       const owner = scope.begin()
       void getAccount(account.id, owner.signal)
         .then((fresh) => {
@@ -1297,7 +1228,7 @@ function AccountsTableContent() {
     onToggleHidden: toggleHidden,
     onEditGroup: openGroupEdit,
     onEditTags: openTagsEdit,
-  })
+  }
 
   const visibleRowKeys = useMemo(
     () => new Set(unifiedRows.map((row) => row.rowId)),
@@ -1340,7 +1271,17 @@ function AccountsTableContent() {
     enableRowSelection: true,
     getRowId: (row) => row.rowId,
     totalCount,
-    initialColumnVisibility: hiddenFilterColumns,
+    columnVisibility: {
+      scheduling: false,
+      // A column no row fills only takes room from the others.
+      group_tags: unifiedRows.some(
+        (row) => Boolean(row.group_name?.trim()) || Boolean(row.tags?.length)
+      ),
+      expires_at: unifiedRows.some((row) => accountRowExpiry(row) > 0),
+      ...chosenColumns,
+      ...hiddenFilterColumns,
+    },
+    onColumnVisibilityChange: setChosenColumns,
   })
 
   const selectedRows = table
@@ -1624,551 +1565,252 @@ function AccountsTableContent() {
     meta: { errorToast: false },
   })
 
-  const isLoading = credentialsQuery.isLoading
-  const isFetching = credentialsQuery.isFetching
-  // Mobile keeps the compact single-column list; the card-grid view and its
-  // 2/3-column breakpoints only apply to desktop widths.
+  // Phones always show the cards: a table that wide cannot be read there.
   const isMobileViewport = useMediaQuery('(max-width: 640px)')
+  const shownViewMode = isMobileViewport ? 'card' : viewMode
+  const shownDetails = details.detail?.row
+  const addActions = {
+    onCreateLocal: () => setEditor('create'),
+    onImport: () => setImportOpen(true),
+    onAddCpaSource: () => setCpaDialog({ open: true, adding: true }),
+  }
+  const nothingYet =
+    credentialsQuery.isSuccess &&
+    cpaSourcesQuery.isSuccess &&
+    cpaSources.length === 0 &&
+    totalCount === 0 &&
+    statCounts.all + statCounts.hidden === 0 &&
+    !state.globalFilter &&
+    state.columnFilters.length === 0
+  const setSort = (sort: AccountSortKey) =>
+    state.onColumnFiltersChange((previous) => {
+      const rest = previous.filter((filter) => filter.id !== 'sort')
+      return sort === 'priority'
+        ? rest
+        : [...rest, { id: 'sort', value: [sort] }]
+    })
+  const rowProps = (row: UnifiedAccountRow) =>
+    details.getRowProps(
+      { id: row.rowId, row },
+      row.kind === 'native'
+        ? `${t('Details')} #${row.account.id}: ${row.account.name}`
+        : row.name
+    )
+
+  let content = (
+    <div
+      className='flex h-full min-h-0 flex-col gap-3 max-sm:overflow-y-auto'
+      onClick={details.onClick}
+      onKeyDown={details.onKeyDown}
+    >
+      {cpaErrorAlerts.length > 0 && (
+        <Alert variant='destructive'>
+          <AlertTitle>{t('CPA source connection issue')}</AlertTitle>
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+            <ul className='list-inside list-disc text-sm'>
+              {cpaErrorAlerts.map((entry) => (
+                <li key={entry.sourceId}>
+                  {entry.sourceName}: {t(cpaErrorMessageKey(entry.code))}
+                </li>
+              ))}
+            </ul>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() =>
+                setCpaDialog({
+                  open: true,
+                  // With several broken sources the list shows them all.
+                  sourceId:
+                    cpaErrorAlerts.length === 1
+                      ? cpaErrorAlerts[0]?.sourceId
+                      : undefined,
+                })
+              }
+            >
+              <Server aria-hidden='true' />
+              {t('Manage source')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+      <AccountRowContext.Provider value={rowActions}>
+        <DataTablePage
+          table={table}
+          columns={columns}
+          className='max-sm:shrink-0 sm:flex-1'
+          fixedHeight={!isMobileViewport}
+          isLoading={credentialsQuery.isPending}
+          emptyTitle={t('No accounts found')}
+          emptyDescription={t(
+            'Create or import an account, or add a CPA source to view plan usage.'
+          )}
+          applyHeaderSize
+          enableCardView
+          viewMode={shownViewMode}
+          onViewModeChange={setViewMode}
+          renderCard={(row, { isSelected }) => (
+            <AccountsCard
+              row={row}
+              isSelected={isSelected}
+              rowProps={rowProps(row.original)}
+            />
+          )}
+          cardGridClassName='grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3'
+          toolbar={
+            <>
+              <FilterCard
+                role='region'
+                aria-label={t('Account filters')}
+                className='space-y-2'
+              >
+                <div className='flex flex-wrap items-center justify-between gap-2'>
+                  <AccountsStatChips
+                    active={activeStat}
+                    counts={statCounts}
+                    isLoading={credentialsQuery.isPending}
+                    onChange={applyStat}
+                  />
+                  {credentialsQuery.isRefetchError && (
+                    <p role='alert' className='text-destructive text-xs'>
+                      {t('Failed to load accounts')} ·{' '}
+                      {getServerErrorMessage(credentialsQuery.error)}
+                    </p>
+                  )}
+                  {refreshFeedback && !refreshFeedback.running && (
+                    <p
+                      role='status'
+                      className='text-muted-foreground text-xs tabular-nums'
+                    >
+                      {t('Usage refreshed: {{done}} done, {{failed}} failed', {
+                        done: refreshFeedback.total - refreshFeedback.failed,
+                        failed: refreshFeedback.failed,
+                      })}
+                    </p>
+                  )}
+                </div>
+                {selectedRows.length > 0 ? (
+                  <AccountsBulkActions
+                    table={table}
+                    refreshing={refresh.isPending}
+                    savingMetadata={metadataUpdate.isPending}
+                    clearingErrors={clearError.isPending}
+                    switching={enableDisable.isPending}
+                    onBatchEdit={() => openBatchEdit()}
+                    onRefresh={() =>
+                      refresh.mutate([
+                        ...selectedNativeIDs,
+                        ...selectedCpaItems,
+                      ])
+                    }
+                    onPatch={(patch) =>
+                      metadataUpdate.mutate({ targets: selectedRows, patch })
+                    }
+                    onEditMetadata={(mode) =>
+                      setMetadataDialog({ mode, targets: selectedRows })
+                    }
+                    onClearErrors={() => clearError.mutate(selectedNativeIDs)}
+                    onUpdateCredentials={() => {
+                      setCredentialError('')
+                      setCredentialJSON('')
+                      setClearFields('')
+                      setCredentialTargets(selectedNativeIDs)
+                    }}
+                    onSetDisabled={(disabled) => enableDisable.mutate(disabled)}
+                    onDelete={() => setDeleteTargets(selected)}
+                  />
+                ) : (
+                  <AccountsToolbar
+                    table={table}
+                    platforms={platformFilterOptions}
+                    sources={sourceFilterOptions}
+                    groups={groupFilterOptions}
+                    sourceCount={cpaSources.length}
+                    onManageSources={() => setCpaDialog({ open: true })}
+                    sort={sortFilter as AccountSortKey}
+                    onSortChange={setSort}
+                    moreFiltersActive={Boolean(
+                      filters.type ||
+                      pinnedFilter ||
+                      rateLimitedOnly ||
+                      visibilityFilter === 'all'
+                    )}
+                    viewToggle={
+                      isMobileViewport ? undefined : (
+                        <DataTableViewModeToggle
+                          value={viewMode}
+                          onChange={setViewMode}
+                        />
+                      )
+                    }
+                    hideColumns={shownViewMode === 'card'}
+                    onReset={() => setRowSelection({})}
+                  />
+                )}
+              </FilterCard>
+              {shownViewMode === 'card' && displayedRows.length > 0 && (
+                <AccountsSelectPage table={table} />
+              )}
+            </>
+          }
+          renderRow={(row, helpers) => (
+            <DataTableRow
+              key={row.id}
+              row={row}
+              {...rowProps(row.original)}
+              className='cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
+              getColumnClassName={(id) => helpers.getCellClassName(id)}
+              cellRenderColumns={table.options.columns}
+            />
+          )}
+        />
+      </AccountRowContext.Provider>
+    </div>
+  )
+  if (credentialsQuery.isLoadingError) {
+    content = (
+      <ErrorState
+        title={t('Failed to load accounts')}
+        description={getServerErrorMessage(credentialsQuery.error)}
+        onRetry={() => void credentialsQuery.refetch()}
+      />
+    )
+  } else if (nothingYet) {
+    content = (
+      <EmptyState
+        title={t('No accounts found')}
+        description={t(
+          'Create or import an account, or add a CPA source to view plan usage.'
+        )}
+        action={<AddCredentialMenu {...addActions} />}
+      />
+    )
+  }
 
   return (
     <>
       <SectionPageLayout fixedContent stackActionsOnMobile>
         <SectionPageLayout.Title>{t('Accounts')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <div className='flex flex-wrap items-center gap-2'>
-            <Button
-              size='sm'
-              variant='outline'
-              disabled={
-                refresh.isPending ||
-                (accounts.length === 0 && enabledCpaSources.length === 0)
-              }
-              onClick={handleRefreshAll}
-            >
-              <RefreshCw
-                className={cn('size-4', refresh.isPending && 'animate-spin')}
-                aria-hidden='true'
-              />
-              {t('Refresh usage')}
-            </Button>
-            <Button size='sm' onClick={() => setEditor('create')}>
-              <Plus className='size-4' aria-hidden='true' />
-              {t('Create account')}
-            </Button>
-            <DropdownMenu modal={false}>
-              <DropdownMenuTrigger
-                render={
-                  <Button size='sm' variant='outline' aria-label={t('More')}>
-                    <MoreHorizontal className='size-4' aria-hidden='true' />
-                  </Button>
-                }
-              />
-              <DropdownMenuContent align='end' className='w-52'>
-                <DropdownMenuItem onClick={() => setCpaDialog({ open: true })}>
-                  <Server className='size-4' aria-hidden='true' />
-                  {cpaSources.length > 0
-                    ? t('CPA sources ({{count}})', {
-                        count: cpaSources.length,
-                      })
-                    : t('CPA sources')}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setImportOpen(true)}>
-                  <Upload className='size-4' aria-hidden='true' />
-                  {t('Import accounts')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={exportIDs.length === 0}
-                  onClick={() => setExportTargets(exportIDs)}
-                >
-                  <Download className='size-4' aria-hidden='true' />
-                  {t('Export accounts')}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+          <AccountsHeaderActions
+            progress={refreshFeedback}
+            refreshDisabled={
+              refresh.isPending ||
+              (accounts.length === 0 && enabledSourceIds.size === 0)
+            }
+            onRefresh={handleRefreshAll}
+            add={addActions}
+            exportDisabled={exportIDs.length === 0}
+            onExport={() => setExportTargets(exportIDs)}
+          />
         </SectionPageLayout.Actions>
-        <SectionPageLayout.Content>
-          {credentialsQuery.isError ? (
-            <ErrorState
-              title={t('Failed to load accounts')}
-              onRetry={() => {
-                void credentialsQuery.refetch()
-              }}
-            />
-          ) : (
-            <div className='flex h-full min-h-0 flex-col gap-3'>
-              {refreshFeedback && (
-                <p
-                  role='status'
-                  className='text-muted-foreground text-xs tabular-nums'
-                >
-                  {refreshFeedback.running
-                    ? t('Refreshing usage {{done}}/{{total}}', {
-                        done: refreshFeedback.done,
-                        total: refreshFeedback.total,
-                      })
-                    : t('Usage refreshed: {{done}} done, {{failed}} failed', {
-                        done: refreshFeedback.total,
-                        failed: refreshFeedback.failed,
-                      })}
-                </p>
-              )}
-              {cpaRowErrors.size > 0 && (
-                <Alert variant='destructive'>
-                  <AlertTitle>{t('CPA credential refresh failed')}</AlertTitle>
-                  <AlertDescription>
-                    <ul className='list-inside list-disc text-sm'>
-                      {[...cpaRowErrors.entries()].map(([key, message]) => {
-                        const row = unifiedRows.find(
-                          (candidate) => refreshItemKeyForRow(candidate) === key
-                        )
-                        return (
-                          <li key={key}>
-                            {row
-                              ? `${row.name}: ${t(message)}`
-                              : `${key}: ${t(message)}`}
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  </AlertDescription>
-                </Alert>
-              )}
-              {cpaErrorAlerts.length > 0 && (
-                <Alert variant='destructive'>
-                  <AlertTitle>{t('CPA source connection issue')}</AlertTitle>
-                  <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
-                    <ul className='list-inside list-disc text-sm'>
-                      {cpaErrorAlerts.map((entry) => (
-                        <li key={entry.sourceId}>
-                          {entry.sourceName}:{' '}
-                          {t(cpaErrorMessageKey(entry.code))}
-                        </li>
-                      ))}
-                    </ul>
-                    <Button
-                      size='sm'
-                      variant='outline'
-                      onClick={() =>
-                        setCpaDialog({
-                          open: true,
-                          sourceId: cpaErrorAlerts[0]?.sourceId,
-                        })
-                      }
-                    >
-                      <Server className='size-4' aria-hidden='true' />
-                      {t('Manage source')}
-                    </Button>
-                  </AlertDescription>
-                </Alert>
-              )}
-              <div
-                className='flex min-h-0 flex-1 flex-col gap-2'
-                onClick={details.onClick}
-                onKeyDown={details.onKeyDown}
-              >
-                <DataTablePage
-                  table={table}
-                  columns={columns}
-                  isLoading={isLoading}
-                  isFetching={isFetching}
-                  emptyTitle={t('No accounts found')}
-                  emptyDescription={t(
-                    'Create or import an account, or add a CPA source to view plan usage.'
-                  )}
-                  applyHeaderSize
-                  showMobileBulkActions
-                  enableCardView={!isMobileViewport}
-                  viewMode={viewMode}
-                  onViewModeChange={setViewMode}
-                  renderCard={(row, { isSelected }) => {
-                    const original = row.original
-                    const rowProps =
-                      original.kind === 'native'
-                        ? {
-                            ...details.getRowProps(
-                              original.account,
-                              `${t('Details')} #${original.account.id}: ${original.account.name}`
-                            ),
-                          }
-                        : { 'aria-label': original.name }
-                    return (
-                      <AccountsCard
-                        row={row}
-                        isSelected={isSelected}
-                        interactive={original.kind === 'native'}
-                        rowProps={rowProps}
-                      />
-                    )
-                  }}
-                  cardGridClassName='grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 lg:grid-cols-3'
-                  mobileProps={{
-                    enableRowSelection: true,
-                    getRowProps: (row) =>
-                      row.original.kind === 'native'
-                        ? {
-                            ...details.getRowProps(
-                              row.original.account,
-                              `${t('Details')} #${row.original.account.id}: ${row.original.account.name}`
-                            ),
-                            role: 'group',
-                          }
-                        : {
-                            role: 'group',
-                            'aria-label': row.original.name,
-                          },
-                  }}
-                  toolbar={
-                    <FilterCard
-                      role='region'
-                      aria-label={t('Account filters')}
-                      className='space-y-2'
-                    >
-                      <AccountsStatChips
-                        active={activeStat}
-                        counts={statCounts}
-                        isLoading={isLoading}
-                        onChange={applyStat}
-                      />
-                      <DataTableToolbar
-                        table={table}
-                        searchPlaceholder={t('Filter by name...')}
-                        searchDebounceMs={400}
-                        onReset={() => setRowSelection({})}
-                        additionalSearch={
-                          <div className='flex min-w-0 flex-wrap items-center gap-2'>
-                            <DataTableFacetedFilter
-                              column={table.getColumn('source')}
-                              title={t('Source')}
-                              options={sourceFilterOptions}
-                              singleSelect
-                            />
-                            <DataTableFacetedFilter
-                              column={table.getColumn('platform')}
-                              title={t('Platform')}
-                              options={platformFilterOptions}
-                              singleSelect
-                            />
-                            <DataTableFacetedFilter
-                              column={table.getColumn('type')}
-                              title={t('Type')}
-                              options={[
-                                { value: 'oauth', label: 'OAuth' },
-                                {
-                                  value: 'setup-token',
-                                  label: t('Setup token'),
-                                },
-                                { value: 'apikey', label: t('API Key') },
-                                { value: 'upstream', label: t('Upstream') },
-                              ]}
-                              singleSelect
-                            />
-                            <DataTableFacetedFilter
-                              column={table.getColumn('status')}
-                              title={t('Status')}
-                              options={[
-                                { value: 'active', label: t('Active') },
-                                { value: 'disabled', label: t('Disabled') },
-                                { value: 'error', label: t('Error') },
-                                {
-                                  value: 'rate_limited',
-                                  label: t('Rate limited'),
-                                },
-                              ]}
-                              singleSelect
-                            />
-                            <DataTableFacetedFilter
-                              column={table.getColumn('group_name')}
-                              title={t('Group')}
-                              options={groupFilterOptions}
-                              singleSelect
-                            />
-                            <DataTableFacetedFilter
-                              column={table.getColumn('pinned')}
-                              title={t('Pinned')}
-                              options={pinnedFilterOptions}
-                              singleSelect
-                            />
-                            <DataTableFacetedFilter
-                              column={table.getColumn('visibility')}
-                              title={t('Visibility')}
-                              options={visibilityFilterOptions}
-                              singleSelect
-                            />
-                            <Select
-                              value={sortFilter}
-                              items={sortFilterOptions}
-                              onValueChange={(value) => {
-                                if (!value) return
-                                state.onColumnFiltersChange((previous) => {
-                                  const rest = previous.filter(
-                                    (filter) => filter.id !== 'sort'
-                                  )
-                                  return value === 'priority'
-                                    ? rest
-                                    : [...rest, { id: 'sort', value: [value] }]
-                                })
-                              }}
-                            >
-                              <SelectTrigger
-                                aria-label={t('Sort')}
-                                className='bg-background w-[140px]'
-                              >
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {sortFilterOptions.map((option) => (
-                                  <SelectItem
-                                    key={option.value}
-                                    value={option.value}
-                                  >
-                                    {option.label}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                            <DataTableViewModeToggle
-                              value={viewMode}
-                              onChange={setViewMode}
-                            />
-                          </div>
-                        }
-                      />
-                    </FilterCard>
-                  }
-                  renderRow={(row, helpers) => {
-                    if (row.original.kind === 'cpa') {
-                      return (
-                        <DataTableRow
-                          key={row.id}
-                          row={row}
-                          aria-label={row.original.name}
-                          getColumnClassName={(id) =>
-                            helpers.getCellClassName(id)
-                          }
-                          cellRenderColumns={table.options.columns}
-                        />
-                      )
-                    }
-                    return (
-                      <DataTableRow
-                        key={row.id}
-                        row={row}
-                        {...details.getRowProps(
-                          row.original.account,
-                          `${t('Details')} #${row.original.account.id}: ${row.original.account.name}`
-                        )}
-                        className='cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
-                        getColumnClassName={(id) =>
-                          helpers.getCellClassName(id)
-                        }
-                        cellRenderColumns={table.options.columns}
-                      />
-                    )
-                  }}
-                  bulkActions={
-                    <DataTableBulkActions
-                      table={table}
-                      entityName={t('Account')}
-                      placement='inline'
-                    >
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={selectedRows.length === 0}
-                        onClick={() => openBatchEdit()}
-                      >
-                        {t('Batch edit')}
-                      </Button>
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={
-                          refresh.isPending ||
-                          (selectedNativeIDs.length === 0 &&
-                            selectedCpaItems.length === 0)
-                        }
-                        onClick={() =>
-                          refresh.mutate(
-                            selectedRows.map((row) =>
-                              row.kind === 'native'
-                                ? row.account.id
-                                : {
-                                    source_id: row.sourceId,
-                                    auth_index: row.credential.auth_index,
-                                  }
-                            )
-                          )
-                        }
-                      >
-                        <RefreshCw className='size-4' aria-hidden='true' />
-                        {t('Refresh usage')}
-                      </Button>
-                      <DropdownMenu modal={false}>
-                        <DropdownMenuTrigger
-                          render={
-                            <Button
-                              size='sm'
-                              variant='outline'
-                              aria-label={t('More')}
-                            >
-                              <MoreHorizontal
-                                className='size-4'
-                                aria-hidden='true'
-                              />
-                            </Button>
-                          }
-                        />
-                        <DropdownMenuContent align='start' className='w-56'>
-                          <DropdownMenuItem
-                            disabled={
-                              metadataUpdate.isPending ||
-                              selectedRows.length === 0
-                            }
-                            onClick={() =>
-                              metadataUpdate.mutate({
-                                targets: selectedRows,
-                                patch: { pinned: true },
-                              })
-                            }
-                          >
-                            <Pin className='size-4' aria-hidden='true' />
-                            {t('Pin')}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={
-                              metadataUpdate.isPending ||
-                              selectedRows.length === 0
-                            }
-                            onClick={() =>
-                              metadataUpdate.mutate({
-                                targets: selectedRows,
-                                patch: { pinned: false },
-                              })
-                            }
-                          >
-                            <PinOff className='size-4' aria-hidden='true' />
-                            {t('Unpin')}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={
-                              metadataUpdate.isPending ||
-                              selectedRows.length === 0
-                            }
-                            onClick={() =>
-                              metadataUpdate.mutate({
-                                targets: selectedRows,
-                                patch: { hidden: true },
-                              })
-                            }
-                          >
-                            <EyeOff className='size-4' aria-hidden='true' />
-                            {t('Hide')}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={
-                              metadataUpdate.isPending ||
-                              selectedRows.length === 0
-                            }
-                            onClick={() =>
-                              metadataUpdate.mutate({
-                                targets: selectedRows,
-                                patch: { hidden: false },
-                              })
-                            }
-                          >
-                            <Eye className='size-4' aria-hidden='true' />
-                            {t('Restore')}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={
-                              metadataUpdate.isPending ||
-                              selectedRows.length === 0
-                            }
-                            onClick={() =>
-                              setMetadataDialog({
-                                mode: 'group',
-                                targets: selectedRows,
-                              })
-                            }
-                          >
-                            <Layers className='size-4' aria-hidden='true' />
-                            {t('Change group')}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={
-                              metadataUpdate.isPending ||
-                              selectedRows.length === 0
-                            }
-                            onClick={() =>
-                              setMetadataDialog({
-                                mode: 'tags',
-                                targets: selectedRows,
-                              })
-                            }
-                          >
-                            <Tags className='size-4' aria-hidden='true' />
-                            {t('Edit tags')}
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            disabled={
-                              clearError.isPending ||
-                              selectedNativeIDs.length === 0
-                            }
-                            onClick={() => clearError.mutate(selectedNativeIDs)}
-                          >
-                            <ListChecks className='size-4' aria-hidden='true' />
-                            {t('Clear errors')}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={selectedNativeIDs.length === 0}
-                            onClick={() => {
-                              setCredentialError('')
-                              setCredentialJSON('')
-                              setClearFields('')
-                              setCredentialTargets(selectedNativeIDs)
-                            }}
-                          >
-                            <KeyRound className='size-4' aria-hidden='true' />
-                            {t('Update credentials')}
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            disabled={enableDisable.isPending}
-                            onClick={() => enableDisable.mutate(false)}
-                          >
-                            {t('Enable')}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            disabled={enableDisable.isPending}
-                            onClick={() => enableDisable.mutate(true)}
-                          >
-                            {t('Disable')}
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            variant='destructive'
-                            disabled={selectedNativeIDs.length === 0}
-                            onClick={() => setDeleteTargets(selected)}
-                          >
-                            <Trash2 className='size-4' aria-hidden='true' />
-                            {t('Delete selected accounts')}
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </DataTableBulkActions>
-                  }
-                />
-              </div>
-            </div>
-          )}
-        </SectionPageLayout.Content>
+        <SectionPageLayout.Content>{content}</SectionPageLayout.Content>
       </SectionPageLayout>
       {cpaDialog.open && (
         <CpaSourcesDialog
           sources={cpaSources}
           initialSourceId={cpaDialog.sourceId}
+          initialAdding={cpaDialog.adding}
           onSourceRecovered={handleCpaSourceRecovered}
           onClose={() => setCpaDialog({ open: false })}
         />
@@ -2191,10 +1833,21 @@ function AccountsTableContent() {
           onClose={() => setSiteCreate(null)}
         />
       )}
-      {details.detail && (
+      {shownDetails?.kind === 'cpa' && (
+        <CpaCredentialDetailsDialog
+          row={shownDetails}
+          usageError={cpaRowErrors.get(rowIdentityKey(shownDetails))}
+          onManageSource={() => {
+            details.close()
+            setCpaDialog({ open: true, sourceId: shownDetails.sourceId })
+          }}
+          onClose={details.close}
+        />
+      )}
+      {shownDetails?.kind === 'native' && (
         <AccountsDetailsDialog
-          account={details.detail}
-          cnb={cnbByAccountId.get(details.detail.id)}
+          account={shownDetails.account}
+          cnb={shownDetails.cnb}
           onEditCnb={(organization) => {
             const owner = scope.begin()
             void getAccount(organization.id, owner.signal)

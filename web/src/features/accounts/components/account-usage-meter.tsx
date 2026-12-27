@@ -1,14 +1,13 @@
-import { AlertTriangle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber, formatTimestampRelative } from '@/lib/format'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import {
@@ -20,30 +19,26 @@ import {
   type UsageWindowRow,
 } from '../lib/usage-summary'
 import type { AccountUsage } from '../types'
+import { AccountReasonLine } from './account-reason-line'
 
-function formatResetCountdown(
-  resetAt: number | null,
-  now: number,
-  locale: string | undefined
-): string {
-  if (!resetAt) return ''
-  const seconds = resetAt - now
-  if (seconds <= 0) return ''
-  const formatter = new Intl.RelativeTimeFormat(locale, {
-    numeric: 'auto',
-    style: 'narrow',
-  })
-  if (seconds < 3600) {
+/** A row has room for two lines; what does not fit opens from the row. */
+const INLINE_LIMITS = 2
+
+/** `in 2h` or `3m ago`, in the reader's language. */
+function relativeTime(seconds: number, locale: string | undefined): string {
+  const distance = Math.abs(seconds)
+  const formatter = new Intl.RelativeTimeFormat(locale, { style: 'narrow' })
+  if (distance < 3600) {
     return formatter.format(Math.round(seconds / 60), 'minute')
   }
-  if (seconds < 86400) {
+  if (distance < 86400) {
     return formatter.format(Math.round(seconds / 3600), 'hour')
   }
   return formatter.format(Math.round(seconds / 86400), 'day')
 }
 
 /**
- * Counts down once a minute while the row is mounted. A single interval per
+ * Counts on once a minute while the row is mounted. A single interval per
  * mounted cell is cheaper than re-rendering the whole table on a timer, and it
  * stops as soon as the row unmounts.
  */
@@ -60,6 +55,8 @@ function useMinuteTick(): number {
 
 function UsageWindowLine(props: {
   window: UsageWindowRow
+  /** Model names need more room than `5h`; the reset time gives some of its own. */
+  wideLabel: boolean
   now: number
   locale: string | undefined
 }) {
@@ -67,7 +64,10 @@ function UsageWindowLine(props: {
   const { window: row, now, locale } = props
   const tone = usageWindowTone(row)
   const percent = row.percent
-  const countdown = formatResetCountdown(row.resetAt, now, locale)
+  const resets =
+    row.resetAt && row.resetAt > now
+      ? t('Resets {{time}}', { time: relativeTime(row.resetAt - now, locale) })
+      : ''
   return (
     <div
       data-usage-window={row.id}
@@ -77,7 +77,10 @@ function UsageWindowLine(props: {
     >
       <span
         title={t(row.label)}
-        className='text-muted-foreground w-14 shrink-0 truncate text-[11px] tabular-nums'
+        className={cn(
+          'text-muted-foreground shrink-0 truncate',
+          props.wideLabel ? 'w-20' : 'w-11'
+        )}
       >
         {t(row.label)}
       </span>
@@ -87,7 +90,7 @@ function UsageWindowLine(props: {
         aria-valuenow={percent ?? undefined}
         aria-valuemin={0}
         aria-valuemax={100}
-        className='bg-muted relative h-1 min-w-0 flex-1 overflow-hidden rounded-full'
+        className='bg-muted relative h-1.5 min-w-8 flex-1 overflow-hidden rounded-full'
       >
         <span
           className={cn(
@@ -97,29 +100,30 @@ function UsageWindowLine(props: {
           style={{ width: `${percent ?? 0}%` }}
         />
       </span>
+      <span className={cn('w-8 shrink-0 text-end', usageToneTextClass(tone))}>
+        {percent !== null && `${formatNumber(percent, locale)}%`}
+      </span>
       <span
+        title={row.resetAt ? formatTimestampToDate(row.resetAt) : undefined}
         className={cn(
-          'w-11 shrink-0 text-end text-[11px] tabular-nums',
-          usageToneTextClass(tone)
+          'text-muted-foreground truncate',
+          props.wideLabel ? 'min-w-0' : 'w-22 shrink-0'
         )}
       >
-        {percent === null ? '-' : `${formatNumber(percent, locale)}%`}
-      </span>
-      <span className='text-muted-foreground hidden w-14 shrink-0 truncate text-[11px] tabular-nums sm:inline'>
-        {countdown}
+        {resets}
       </span>
     </div>
   )
 }
 
-function UsageBucketLine(props: { bucket: AccountQuotaBucket }) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const bucket = props.bucket
-  let value = '-'
-  if (bucket.status === 'unfetched') {
-    value = t('Quota is unknown')
-  } else if (bucket.status === 'error') {
+function UsageBucketLine(props: {
+  bucket: AccountQuotaBucket
+  locale: string | undefined
+}) {
+  const { t } = useTranslation()
+  const { bucket, locale } = props
+  let value = t('Quota is unknown')
+  if (bucket.status === 'error') {
     value = t('Failed to fetch quota')
   } else if (bucket.wireState === 'unlimited') {
     value = t('Unlimited')
@@ -131,17 +135,17 @@ function UsageBucketLine(props: { bucket: AccountQuotaBucket }) {
   return (
     <div
       data-usage-bucket={bucket.id}
-      className='flex min-w-0 items-center gap-1.5 text-[11px]'
+      className='flex min-w-0 items-center gap-1.5'
     >
       <span
         title={t(bucket.label)}
-        className='text-muted-foreground w-14 shrink-0 truncate'
+        className='text-muted-foreground min-w-0 truncate'
       >
         {t(bucket.label)}
       </span>
       <span
         className={cn(
-          'min-w-0 flex-1 truncate text-end tabular-nums',
+          'shrink-0',
           bucket.status === 'error' && 'text-destructive'
         )}
       >
@@ -156,119 +160,125 @@ export interface AccountUsageMeterProps {
   supported?: boolean
   /** Extra failure reason that is not part of the stored snapshot. */
   errorMessage?: string
+  /** The server is about to fetch the first usage on its own. */
+  waiting?: boolean
+  /** Puts the update time under the limits instead of beside them. */
+  stacked?: boolean
   className?: string
 }
 
 /**
- * Compact usage cell: one row per window with a 4px bar, percentage and reset
- * countdown. Windows past the second one collapse behind a hover tooltip so a
- * row never grows taller than the rest of the table; native-unit balances
- * (credits, core hours) render as label/value lines instead of a fake bar.
+ * Compact usage: one line per limit with a bar, the used share and the reset
+ * time. Two limits stay in view, so every row keeps the same height; the others
+ * open from the row. Balances in a unit of their own (credits, core hours) are
+ * label and value instead of a made-up bar.
  */
 export function AccountUsageMeter(props: AccountUsageMeterProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const summary = summarizeAccountUsage(props.snapshot, props.supported ?? true)
   const now = useMinuteTick()
-  let errorText = ''
-  if (props.errorMessage) {
-    errorText = t(props.errorMessage)
-  } else if (summary.errorMessage) {
-    errorText = t(summary.errorMessage)
+  const error = t(props.errorMessage || summary.errorMessage)
+  const wideLabel = summary.windows.some((window) => t(window.label).length > 5)
+  const lines = [
+    ...summary.windows.map((window) => (
+      <UsageWindowLine
+        key={window.id}
+        window={window}
+        wideLabel={wideLabel}
+        now={now}
+        locale={locale}
+      />
+    )),
+    ...summary.buckets.map((bucket) => (
+      <UsageBucketLine key={bucket.id} bucket={bucket} locale={locale} />
+    )),
+  ]
+  const hidden = lines.slice(INLINE_LIMITS)
+  const moreLabel = t('+{{count}} more windows', { count: hidden.length })
+  const age = summary.fetchedAt ? Math.max(0, now - summary.fetchedAt) : 0
+  if (lines.length === 0) {
+    if (error) {
+      return (
+        <AccountReasonLine
+          title={t('The last usage refresh failed')}
+          text={error}
+        />
+      )
+    }
+    if (!props.waiting) return null
+    return (
+      <p
+        data-table-text='secondary'
+        className='text-muted-foreground truncate text-xs'
+      >
+        {t('Waiting for the first refresh')}
+      </p>
+    )
   }
-  const showUnsupported =
-    !summary.supported &&
-    summary.windows.length === 0 &&
-    summary.buckets.length === 0
-  const showEmpty =
-    summary.supported &&
-    !errorText &&
-    summary.windows.length === 0 &&
-    summary.buckets.length === 0
-
-  const primary = summary.windows.slice(0, 2)
-  const overflow = summary.windows.slice(2)
 
   return (
     <div
       data-slot='account-usage'
+      data-table-text='secondary'
       className={cn(
-        'max-w-full min-w-0 space-y-1 overflow-hidden text-xs',
+        'flex min-w-0 text-xs tabular-nums',
+        props.stacked ? 'flex-col gap-1' : 'items-center gap-3',
         props.className
       )}
     >
-      {primary.map((row) => (
-        <UsageWindowLine key={row.id} window={row} now={now} locale={locale} />
-      ))}
-      {overflow.length > 0 && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type='button'
-                className='text-muted-foreground hover:text-foreground text-[11px] underline decoration-dotted underline-offset-2'
-              >
-                {t('+{{count}} more windows', { count: overflow.length })}
-              </button>
-            }
-          />
-          <TooltipContent className='w-56'>
-            <div className='space-y-1'>
-              {overflow.map((row) => (
-                <UsageWindowLine
-                  key={row.id}
-                  window={row}
-                  now={now}
-                  locale={locale}
-                />
-              ))}
-            </div>
-          </TooltipContent>
-        </Tooltip>
-      )}
-      {summary.buckets.map((bucket) => (
-        <UsageBucketLine key={bucket.id} bucket={bucket} />
-      ))}
-      {errorText && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <p
-                role='alert'
-                className='text-destructive flex max-w-full min-w-0 items-start gap-1'
-              >
-                <AlertTriangle
-                  className='mt-0.5 size-3 shrink-0'
-                  aria-hidden='true'
-                />
-                <span className='line-clamp-1 min-w-0 flex-1 break-all'>
-                  {errorText}
-                </span>
-              </p>
-            }
-          />
-          <TooltipContent className='max-w-[320px] break-words whitespace-pre-wrap'>
-            {errorText}
-          </TooltipContent>
-        </Tooltip>
-      )}
-      {showUnsupported && (
-        <p className='text-muted-foreground line-clamp-1 text-[11px]'>
-          {t('This platform does not offer a usage query')}
-        </p>
-      )}
-      {showEmpty && (
-        <p className='text-muted-foreground line-clamp-1 text-[11px]'>
-          {t('Usage has not been fetched')}
-        </p>
-      )}
-      {summary.fetchedAt ? (
-        <p className='text-muted-foreground truncate text-[10px] tabular-nums'>
-          {t('Updated {{time}}', {
-            time: formatTimestampRelative(summary.fetchedAt, 'seconds', locale),
-          })}
-        </p>
-      ) : null}
+      <div className={cn('min-w-0 space-y-1', !props.stacked && 'flex-1')}>
+        {lines.slice(0, INLINE_LIMITS)}
+      </div>
+      <div
+        className={cn(
+          'flex min-w-0',
+          props.stacked ? 'items-center gap-3' : 'w-23 shrink-0 flex-col gap-1'
+        )}
+      >
+        {summary.fetchedAt ? (
+          <p
+            className='text-muted-foreground max-w-full shrink-0 truncate'
+            title={formatTimestampToDate(summary.fetchedAt)}
+          >
+            {age < 60
+              ? t('Updated just now')
+              : t('Updated {{ago}}', { ago: relativeTime(-age, locale) })}
+          </p>
+        ) : null}
+        {(error || hidden.length > 0) && (
+          <div className='flex max-w-full min-w-0 items-center gap-1.5'>
+            {error && (
+              <AccountReasonLine
+                title={t('The last usage refresh failed')}
+                text={error}
+                className='min-w-0'
+              />
+            )}
+            {hidden.length > 0 && (
+              <Popover>
+                <PopoverTrigger
+                  render={
+                    <button
+                      type='button'
+                      aria-label={moreLabel}
+                      title={moreLabel}
+                      className='text-muted-foreground hover:text-foreground focus-visible:ring-ring min-w-0 truncate rounded-sm underline decoration-dotted underline-offset-2 focus-visible:ring-2 focus-visible:outline-none'
+                    />
+                  }
+                >
+                  {error
+                    ? `+${formatNumber(hidden.length, locale)}`
+                    : moreLabel}
+                </PopoverTrigger>
+                <PopoverContent align='start' className='w-72 text-xs'>
+                  {hidden}
+                </PopoverContent>
+              </Popover>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

@@ -1,9 +1,16 @@
 import type { ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import type { ResolvedAccountStatus } from '../lib/account-status'
+import { accountRowStatus } from '../lib/account-row'
+import {
+  accountStatusAdvice,
+  type ResolvedAccountStatus,
+} from '../lib/account-status'
+import type { UnifiedAccountRow } from '../types'
+import { AccountReasonLine } from './account-reason-line'
 
 function statusBadgeTone(variant: string | null | undefined): string {
   switch (variant) {
@@ -46,5 +53,46 @@ export function AccountStatusPill(
         {label ?? t(status.label)}
       </span>
     </span>
+  )
+}
+
+/** Why a credential is not in use, in one line that opens to what to do. */
+export function AccountStatusReason(props: {
+  row: UnifiedAccountRow
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const status = accountRowStatus(props.row)
+  // A healthy credential has nothing to explain, whatever the source says.
+  if (status.code === 'active' || status.code === 'refreshing') return null
+  const until = status.until
+    ? t('Cooldown ends at {{time}}', {
+        time: formatTimestampToDate(status.until),
+      })
+    : ''
+  const reason = t(status.detail) || until
+  const advice = t(accountStatusAdvice(status.code, props.row.kind))
+  if (!reason && !advice) return null
+  return (
+    <AccountReasonLine
+      title={t(status.label)}
+      // Without a reported reason the line says what to do instead.
+      text={reason || advice}
+      until={reason === until ? undefined : until}
+      advice={reason ? advice : undefined}
+      className={cn(
+        status.variant !== 'danger' && 'text-muted-foreground',
+        props.className
+      )}
+    />
+  )
+}
+
+export function AccountStatusCell(props: { row: UnifiedAccountRow }) {
+  return (
+    <div className='min-w-0 space-y-0.5'>
+      <AccountStatusPill status={accountRowStatus(props.row)} />
+      <AccountStatusReason row={props.row} />
+    </div>
   )
 }

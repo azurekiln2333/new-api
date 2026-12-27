@@ -13,6 +13,9 @@ export interface UsageWindowRow {
   resetAt: number | null
 }
 
+// A presentation contract, not a claim that every provider's HTTP adapter is
+// shipped. Adapters supply native quantities; the views never convert credits
+// into gateway money or aggregate buckets with different units.
 export interface AccountQuotaBucket {
   id: string
   label: string
@@ -78,10 +81,11 @@ export function usageErrorMessage(rawMessage: string | undefined): string {
   return text.replaceAll(/\s+/g, ' ').trim()
 }
 
+/** Warns once less than a fifth of a window is left, and again when it is spent. */
 function percentTone(percent: number | null): UsageTone {
   if (percent === null) return 'muted'
-  if (percent >= 90) return 'danger'
-  if (percent >= 70) return 'amber'
+  if (percent >= 100) return 'danger'
+  if (percent > 80) return 'amber'
   return 'primary'
 }
 
@@ -130,11 +134,27 @@ function resetSeconds(
   return null
 }
 
-function adaptWireBucket(bucket: AccountQuotaWireBucket): AccountQuotaBucket {
+const WINDOW_LABELS: Record<string, string> = {
+  'five-hour': '5h',
+  'seven-day': '7d',
+  'seven-day-opus': '7d Opus',
+  primary: 'Primary',
+  secondary: 'Secondary',
+  'kimi-5h': '5h',
+  'kimi-weekly': '7d',
+  'xai-weekly': '7d',
+  'xai-monthly': '30d',
+}
+
+export function adaptWireBucket(
+  bucket: AccountQuotaWireBucket
+): AccountQuotaBucket {
+  // Unknown/unlimited are explicit states, not a guessed numeric balance.
+  // Partial retains each actually returned quantity without completing totals.
   const quantitative = bucket.state === 'known' || bucket.state === 'partial'
   return {
     id: bucket.id,
-    label: bucket.label,
+    label: bucket.label || WINDOW_LABELS[bucket.id] || bucket.id,
     unit: bucket.unit,
     kind: bucket.kind,
     wireState: bucket.state,
@@ -152,18 +172,6 @@ function adaptWireBucket(bucket: AccountQuotaWireBucket): AccountQuotaBucket {
 function finitePercent(value: number | null | undefined): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null
   return Math.min(100, Math.max(0, value))
-}
-
-const WINDOW_LABELS: Record<string, string> = {
-  'five-hour': '5h',
-  'seven-day': '7d',
-  'seven-day-opus': '7d Opus',
-  primary: 'Primary',
-  secondary: 'Secondary',
-  'kimi-5h': '5h',
-  'kimi-weekly': '7d',
-  'xai-weekly': '7d',
-  'xai-monthly': '30d',
 }
 
 /** Names a rolling window by its length, such as `5h` or `7d`. */
@@ -257,23 +265,19 @@ export function summarizeAccountUsage(
   }
   const buckets: AccountQuotaBucket[] = []
   for (const wire of snapshot.quota_buckets ?? []) {
+    const bucket = adaptWireBucket(wire)
     if (
       wire.kind === 'rolling_percent' &&
       wire.unit === 'percent' &&
       wire.state === 'known'
     ) {
       // A percentage window is one bar; its raw amounts have no unit to show.
-      if (!windows.some((row) => row.id === wire.id)) {
-        addWindow(
-          wire.id,
-          wire.label || WINDOW_LABELS[wire.id] || wire.id,
-          wire.utilization,
-          wire.reset_at ?? undefined
-        )
+      if (!windows.some((row) => row.id === bucket.id)) {
+        addWindow(bucket.id, bucket.label, bucket.utilization, bucket.reset_at)
       }
       continue
     }
-    if (buckets.length < MAX_BUCKETS) buckets.push(adaptWireBucket(wire))
+    if (buckets.length < MAX_BUCKETS) buckets.push(bucket)
   }
   return {
     supported,

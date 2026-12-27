@@ -25,6 +25,9 @@ export interface Account {
   platform: string
   type: string
   credentials_masked: Record<string, string>
+  /** Email and plan the provider reported at sign-in; older servers omit them. */
+  email?: string
+  plan_type?: string
   /** Non-secret check-in site fields for newapi/sub2api accounts. */
   site_account?: Record<string, string>
   extra: Record<string, unknown>
@@ -46,6 +49,8 @@ export interface Account {
   overload_until?: number
   temp_unschedulable_until?: number
   temp_unschedulable_reason?: string
+  /** Set aside by the scheduler until a quota window resets. */
+  quota_paused?: boolean
   auto_pause_on_expired: boolean
   usage_snapshot: AccountUsage | null
   usage_fetched_at: number
