@@ -23,7 +23,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { getProxies } from '@/features/proxies/api'
+import { getAllProxies } from '@/features/proxies/api'
 
 import {
   GROUP_NAME_MAX_LENGTH,
@@ -155,7 +155,7 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
 
   const proxiesQuery = useQuery({
     queryKey: ['batch-edit', 'proxies'],
-    queryFn: ({ signal }) => getProxies({ p: 1, page_size: 100 }, signal),
+    queryFn: ({ signal }) => getAllProxies(signal, true),
     enabled: checks.proxy && localCount > 0,
     retry: false,
     staleTime: 60_000,
@@ -287,7 +287,7 @@ export function AccountsBatchEditDialog(props: AccountsBatchEditDialogProps) {
   }
 
   const localFieldDisabled = localCount === 0
-  const proxyOptions = proxiesQuery.data?.items ?? []
+  const proxyOptions = proxiesQuery.data ?? []
   const proxyComboboxOptions = [
     { value: 'none', label: t('None') },
     ...proxyOptions.map((proxy) => ({

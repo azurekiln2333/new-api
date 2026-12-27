@@ -72,6 +72,31 @@ export async function getProxies(
   return resultData(response.data)
 }
 
+/** Reads a paged list until the server's own total is covered. */
+async function readAllPages<T>(
+  readPage: (page: number) => Promise<ProxyPage<T>>
+): Promise<T[]> {
+  const items: T[] = []
+  for (let page = 1; ; page++) {
+    const result = await readPage(page)
+    items.push(...result.items)
+    if (result.items.length === 0 || items.length >= result.total) return items
+  }
+}
+
+/** Every proxy of the Proxies tab, so its filters, sorting and "test all"
+ * cover the whole list. `includeNodes` adds the enabled subscription nodes,
+ * which an account can be bound to as well. */
+export function getAllProxies(
+  signal?: AbortSignal,
+  includeNodes = false
+): Promise<ProxyView[]> {
+  const scope = includeNodes ? {} : ({ exclude_nodes: true } as const)
+  return readAllPages((p) =>
+    getProxies({ p, page_size: 100, ...scope }, signal)
+  )
+}
+
 export async function getProxy(
   id: number,
   signal?: AbortSignal
@@ -212,26 +237,29 @@ export async function getProxySubscriptions(
   return resultData(response.data)
 }
 
+export function getAllProxySubscriptions(
+  signal?: AbortSignal
+): Promise<ProxySubscription[]> {
+  return readAllPages((page) => getProxySubscriptions(page, signal))
+}
+
 export async function getProxyNodes(
   id: number,
   page = 1,
-  signal?: AbortSignal,
-  sort?: { sort?: string; order?: string }
+  signal?: AbortSignal
 ): Promise<ProxyPage<ProxyNode>> {
   const response = await api.get<Envelope<ProxyPage<ProxyNode>>>(
     `/api/proxy/subscriptions/${id}/nodes`,
-    {
-      params: {
-        p: page,
-        page_size: 100,
-        ...(sort?.sort ? { sort: sort.sort } : {}),
-        ...(sort?.order ? { order: sort.order } : {}),
-      },
-      signal,
-      disableDuplicate: true,
-    }
+    { params: { p: page, page_size: 100 }, signal, disableDuplicate: true }
   )
   return resultData(response.data)
+}
+
+export function getAllProxyNodes(
+  id: number,
+  signal?: AbortSignal
+): Promise<ProxyNode[]> {
+  return readAllPages((page) => getProxyNodes(id, page, signal))
 }
 
 /** Group rows of a subscription. They share the node shape, so the same enable
@@ -247,74 +275,29 @@ export async function getProxyNodeGroups(
   return resultData(response.data).items
 }
 
-export const BATCH_ENABLE_LIMIT = 2000
+/** The server accepts far more, but smaller batches keep the progress moving. */
+const NODE_BATCH_SIZE = 50
 
-export interface ProxyNodePage {
-  items: ProxyNode[]
-  total: number
-}
-
-/** Reads every node of a subscription page by page until the backend's
- * reported total is covered, so subscriptions larger than one page are never
- * silently truncated to the first page. */
-export async function getAllProxyNodes(
-  id: number,
-  signal?: AbortSignal,
-  sort?: { sort?: string; order?: string }
-): Promise<ProxyNodePage> {
-  const items: ProxyNode[] = []
-  let total = 0
-  for (let page = 1; ; page++) {
-    const result = await getProxyNodes(id, page, signal, sort)
-    total = result.total
-    items.push(...result.items)
-    if (result.items.length === 0 || items.length >= total) break
-  }
-  return { items, total }
-}
-
-/** Applies one batch change to node IDs. The backend accepts at most
- * BATCH_ENABLE_LIMIT IDs per request, so larger selections are sent as
- * consecutive batches. */
-export async function setProxyNodesEnabledBatched(
+/** Enables or disables nodes batch by batch. Each node succeeds or fails on
+ * its own; the failed ones are returned with their reason. */
+export async function setProxyNodesEnabled(
   ids: number[],
   enabled: boolean,
-  authorize: (ids: number[]) => Promise<{
-    proof?: string
-    request: { signal: AbortSignal; finish: () => void }
-  } | null>,
-  onProgress?: (done: number, total: number) => void
-): Promise<{
-  succeeded: number
-  failures: { id: number; reason: string }[]
-  completed: boolean
-}> {
-  const total = Math.max(ids.length, 1)
-  let succeeded = 0
-  const failures: { id: number; reason: string }[] = []
-  let done = 0
-  for (let start = 0; start < ids.length; start += BATCH_ENABLE_LIMIT) {
-    const chunk = ids.slice(start, start + BATCH_ENABLE_LIMIT)
-    const authorized = await authorize(chunk)
-    if (!authorized) {
-      return { succeeded, failures, completed: false }
-    }
-    try {
-      const result = await batchSetProxyNodesEnabled(
-        chunk,
-        enabled,
-        authorized.proof,
-        authorized.request.signal
-      )
-      succeeded += result.succeeded
-      failures.push(...(result.failures ?? []))
-      done += chunk.length
-      onProgress?.(Math.min(done, total), total)
-    } finally {
-      authorized.request.finish()
-    }
+  signal: AbortSignal,
+  onProgress: (done: number) => void
+): Promise<ProxyNodeBatchResult['failures']> {
+  const failures: ProxyNodeBatchResult['failures'] = []
+  for (let start = 0; start < ids.length; start += NODE_BATCH_SIZE) {
+    const batch = ids.slice(start, start + NODE_BATCH_SIZE)
+    const response = await api.post<Envelope<ProxyNodeBatchResult>>(
+      '/api/proxy/nodes/batch-enable',
+      { ids: batch, enabled },
+      { signal }
+    )
+    failures.push(...resultData(response.data).failures)
+    onProgress(start + batch.length)
   }
-  return { succeeded, failures, completed: true }
+  return failures
 }
 
 export async function getMihomoSettings(
@@ -332,13 +315,26 @@ export async function getMihomoSettings(
 
 export async function importClash(
   input: ClashImportInput,
-  proof: string | undefined,
   signal: AbortSignal
 ): Promise<ClashImportResult> {
   const response = await api.post<Envelope<ClashImportResult>>(
     '/api/proxy/subscriptions/import',
     input,
-    proofOptions(proof, signal)
+    { signal }
+  )
+  return resultData(response.data)
+}
+
+/** Downloads a URL subscription again and applies what changed. Groups that
+ * were left out of the first import stay out. */
+export async function refreshClashSubscription(
+  id: number,
+  signal: AbortSignal
+): Promise<ClashImportResult> {
+  const response = await api.post<Envelope<ClashImportResult>>(
+    '/api/proxy/subscriptions/import',
+    { subscription_id: id, refresh: true },
+    { signal }
   )
   return resultData(response.data)
 }
@@ -355,30 +351,15 @@ export async function previewClash(
   return resultData(response.data)
 }
 
-export async function batchSetProxyNodesEnabled(
-  ids: number[],
-  enabled: boolean,
-  proof: string | undefined,
-  signal: AbortSignal
-): Promise<ProxyNodeBatchResult> {
-  const response = await api.post<Envelope<ProxyNodeBatchResult>>(
-    '/api/proxy/nodes/batch-enable',
-    { ids, enabled },
-    proofOptions(proof, signal)
-  )
-  return resultData(response.data)
-}
-
 export async function setProxyNodeEnabled(
   id: number,
   enabled: boolean,
-  proof: string | undefined,
   signal: AbortSignal
 ): Promise<ProxyNode> {
   const response = await api.post<Envelope<ProxyNode>>(
     `/api/proxy/nodes/${id}/enable`,
     { enabled },
-    proofOptions(proof, signal)
+    { signal }
   )
   return resultData(response.data)
 }
@@ -433,6 +414,8 @@ export async function deployMihomo(
 
 export interface ProxyTestResult {
   success: boolean
+  /** Why the test failed; absent when it passed. */
+  failure_class?: string
   latency_ms: number
   exit_ip: string
   country: string

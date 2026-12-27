@@ -1,355 +1,282 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { MoreHorizontal } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Tabs, TabsContent } from '@/components/ui/tabs'
+import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { deleteProxy, getMihomoSettings, getProxies, testProxy } from './api'
+import { deleteProxy, getAllProxyNodes } from './api'
 import { ClashImportDialog } from './components/clash-import-dialog'
 import { EgressManagement } from './components/egress-panels'
 import { MihomoSettingsDialog } from './components/mihomo-settings-dialog'
 import { ProxyBatchCreateDialog } from './components/proxy-batch-create-dialog'
-import { ProxyCheckDialog } from './components/proxy-check-dialog'
-import { ProxyClusterEngineRow } from './components/proxy-cluster-engine-row'
 import { ProxyDetailsDialog } from './components/proxy-details-dialog'
 import { ProxyImportDialog } from './components/proxy-import-dialog'
 import { ProxyMutateDrawer } from './components/proxy-mutate-drawer'
 import { ProxySubscriptions } from './components/proxy-subscriptions'
 import { ProxyTable } from './components/proxy-table'
+import { ProxyTabsList } from './components/proxy-tabs-list'
 import { ProxySessionProvider } from './hooks/proxy-session-provider'
-import { useProxySession } from './hooks/use-proxy-session'
-import type { ProxyView } from './types'
+import { useNodeSwitches } from './hooks/use-node-switches'
+import { useProxyList } from './hooks/use-proxy-data'
+import { useProxyQuality } from './hooks/use-proxy-quality'
+import { runInSession, useProxySession } from './hooks/use-proxy-session'
+import { useProxyTests } from './hooks/use-proxy-tests'
+import { useSubscriptionRefresh } from './hooks/use-subscription-refresh'
+import type { ClashImportResult, ProxySubscription, ProxyView } from './types'
+
+type OpenDialog =
+  | { kind: 'create' | 'batch-create' | 'import-proxies' | 'engine' }
+  | { kind: 'edit' | 'delete'; proxy: ProxyView }
+  | { kind: 'import-subscription'; subscription?: ProxySubscription }
 
 function ProxyManagementBody() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const session = useProxySession()
   const [tab, setTab] = useState('proxies')
-  const [selected, setSelected] = useState<ProxyView | null>(null)
-  const [editing, setEditing] = useState<ProxyView | null>(null)
-  const [createOpen, setCreateOpen] = useState(false)
-  const [batchCreateOpen, setBatchCreateOpen] = useState(false)
-  const [proxyImportOpen, setProxyImportOpen] = useState(false)
-  const [importOpen, setImportOpen] = useState(false)
-  const [checking, setChecking] = useState<{
-    proxy: ProxyView
-    kind: 'quality'
-  } | null>(null)
-  const [mihomoOpen, setMihomoOpen] = useState(false)
-  const [deleting, setDeleting] = useState<ProxyView | null>(null)
-  const [testingAll, setTestingAll] = useState(false)
-  const [testAllProgress, setTestAllProgress] = useState<{
-    done: number
-    total: number
-  } | null>(null)
-  const [testAllNotice, setTestAllNotice] = useState('')
-  const testAllController = useRef<AbortController | null>(null)
-  useEffect(
-    () => () => {
-      testAllController.current?.abort()
-    },
-    []
-  )
-  const mihomo = useQuery({
-    queryKey: [...session.queryKey, 'mihomo-settings'],
-    queryFn: async ({ signal }) => {
-      const request = session.beginRequest(signal)
-      try {
-        const settings = await getMihomoSettings(request.signal)
-        if (!session.isCurrent()) {
-          throw new DOMException('Aborted', 'AbortError')
-        }
-        return settings
-      } finally {
-        request.finish()
-      }
-    },
-  })
+  const [dialog, setDialog] = useState<OpenDialog | null>(null)
+  const [detailsId, setDetailsId] = useState<number | null>(null)
+  const proxies = useProxyList()
+  // The work belongs to the page: it goes on, and keeps its progress and
+  // results, while another tab is open.
+  const quality = useProxyQuality()
+  const proxyTests = useProxyTests()
+  const nodeTests = useProxyTests()
+  const switches = useNodeSwitches()
+  const refreshSubscriptions = useSubscriptionRefresh()
+
+  const close = () => setDialog(null)
+  const reload = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: session.queryKey }),
+      queryClient.invalidateQueries({ queryKey: ['egress-catalog'] }),
+    ])
+  const finish = (nextTab: string) => {
+    close()
+    setTab(nextTab)
+    void reload()
+  }
   const remove = useMutation({
-    mutationFn: async (proxy: ProxyView) => {
-      const authorized = await session.authorize('delete', [proxy.id])
-      if (!authorized) return false
-      try {
-        if (!session.isCurrent()) return false
-        await deleteProxy(proxy.id, authorized.proof, authorized.request.signal)
-        return session.isCurrent()
-      } finally {
-        authorized.request.finish()
-      }
-    },
-    onSuccess: (removed) => {
-      if (!removed || !session.isCurrent()) return
-      setDeleting(null)
+    mutationFn: (proxy: ProxyView) =>
+      runInSession(session, undefined, (signal) =>
+        deleteProxy(proxy.id, undefined, signal)
+      ),
+    onSuccess: () => {
+      close()
       void queryClient.invalidateQueries({
         queryKey: [...session.queryKey, 'list'],
       })
     },
   })
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: session.queryKey })
-  const testAllProxies = async () => {
-    if (testingAll || !mihomoEnabled || !session.isCurrent()) return
-    const controller = new AbortController()
-    testAllController.current = controller
-    setTestingAll(true)
-    setTestAllNotice('')
-    setTestAllProgress(null)
-    const request = session.beginRequest(controller.signal)
+
+  const showImported = async (
+    result: ClashImportResult,
+    enableNodes: boolean
+  ) => {
+    toast.success(t('Node subscription imported'))
+    finish('subscriptions')
+    if (!enableNodes) return
     try {
-      const first = await getProxies({ p: 1, page_size: 100 }, request.signal)
-      const proxies = [...first.items]
-      for (let next = 2; proxies.length < first.total; next++) {
-        const page = await getProxies(
-          { p: next, page_size: 100 },
-          request.signal
-        )
-        if (page.items.length === 0) break
-        proxies.push(...page.items)
-      }
-      if (!session.isCurrent() || controller.signal.aborted) return
-      const testable = proxies.filter(
-        (proxy) => proxy.selectable && !proxy.node_id
+      const nodes = await runInSession(session, undefined, (signal) =>
+        getAllProxyNodes(result.subscription_id, signal)
       )
-      setTestAllProgress({ done: 0, total: testable.length })
-      let passed = 0
-      let failed = 0
-      let next = 0
-      let done = 0
-      const worker = async () => {
-        for (;;) {
-          if (controller.signal.aborted || !session.isCurrent()) return
-          const index = next++
-          if (index >= testable.length) return
-          const proxy = testable[index]
-          try {
-            const result = await testProxy(proxy.id, controller.signal)
-            if (result.success) passed++
-            else failed++
-          } catch {
-            if (controller.signal.aborted) return
-            failed++
-          }
-          done++
-          if (session.isCurrent() && !controller.signal.aborted) {
-            setTestAllProgress({ done, total: testable.length })
-          }
-        }
-      }
-      await Promise.all(
-        Array.from({ length: Math.min(4, testable.length) }, () => worker())
-      )
-      if (!session.isCurrent() || controller.signal.aborted) return
-      await queryClient.invalidateQueries({
-        queryKey: [...session.queryKey, 'list'],
-      })
-      setTestAllNotice(
-        t('Test all finished: {{passed}} passed, {{failed}} failed', {
-          passed,
-          failed,
-        })
+      await switches.setMany(
+        nodes.filter((node) => node.supported && !node.enabled),
+        true
       )
     } catch (failure) {
-      if (session.isCurrent() && !controller.signal.aborted) {
-        setTestAllNotice(
-          getServerErrorMessage(failure, t('Failed to test proxies'))
-        )
-      }
-    } finally {
-      request.finish()
-      if (testAllController.current === controller) {
-        testAllController.current = null
-      }
       if (session.isCurrent()) {
-        setTestingAll(false)
-        setTestAllProgress(null)
+        handleServerError(failure, t('Failed to load nodes'))
       }
     }
   }
-  const mihomoEnabled = mihomo.data?.controller_url.trim() !== ''
+
+  const details = proxies.data?.find((proxy) => proxy.id === detailsId)
   return (
     <>
       <SectionPageLayout fixedContent stackActionsOnMobile>
-        <SectionPageLayout.Title>{t('Proxies')}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>
+          {t('Proxy management')}
+        </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <Button variant='outline' onClick={() => setMihomoOpen(true)}>
-            {t('Proxy engine settings')}
-          </Button>
-          {tab === 'subscriptions' && (
-            <Button onClick={() => setImportOpen(true)}>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => setDialog({ kind: 'import-subscription' })}
+            >
               {t('Import node subscription')}
             </Button>
-          )}
-          {tab === 'proxies' && (
-            <>
-              <Button
-                variant='outline'
-                disabled={testingAll || !mihomoEnabled}
-                onClick={() => void testAllProxies()}
+            <Button size='sm' onClick={() => setDialog({ kind: 'create' })}>
+              {t('Create proxy')}
+            </Button>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger
+                render={
+                  <Button size='sm' variant='outline' aria-label={t('More')} />
+                }
               >
-                {t(testingAll ? 'Testing...' : 'Test all')}
-              </Button>
-              <Button
-                variant='outline'
-                onClick={() => setProxyImportOpen(true)}
-              >
-                {t('Import proxies')}
-              </Button>
-              <Button
-                variant='outline'
-                onClick={() => setBatchCreateOpen(true)}
-              >
-                {t('Batch create')}
-              </Button>
-              <Button onClick={() => setCreateOpen(true)}>
-                {t('Create proxy')}
-              </Button>
-            </>
-          )}
+                <MoreHorizontal className='size-4' aria-hidden='true' />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align='end' className='w-52'>
+                <DropdownMenuItem
+                  onClick={() => setDialog({ kind: 'import-proxies' })}
+                >
+                  {t('Import proxies')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setDialog({ kind: 'batch-create' })}
+                >
+                  {t('Batch create')}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => setDialog({ kind: 'engine' })}>
+                  {t('Proxy engine settings')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='flex h-full min-h-0 flex-col gap-3'>
-            {mihomo.isError && (
-              <p role='alert' className='text-destructive text-sm'>
-                {t('Failed to load engine settings')}
-              </p>
-            )}
-            <Tabs value={tab} onValueChange={setTab} className='min-h-0 flex-1'>
-              <TabsList aria-label={t('Proxy management')}>
-                <TabsTrigger value='proxies'>{t('Proxies')}</TabsTrigger>
-                <TabsTrigger value='subscriptions'>
-                  {t('Subscriptions')}
-                </TabsTrigger>
-                <TabsTrigger value='egress'>{t('IP / Egress')}</TabsTrigger>
-              </TabsList>
-              <TabsContent value='proxies' className='min-h-0'>
-                {testingAll && testAllProgress && (
-                  <p
-                    role='status'
-                    aria-live='polite'
-                    className='text-muted-foreground text-sm'
-                    data-testid='test-all-progress'
-                  >
-                    {t('Testing {{done}} of {{total}}', {
-                      done: testAllProgress.done,
-                      total: testAllProgress.total,
-                    })}
-                  </p>
-                )}
-                {testAllNotice && (
-                  <p role='status' className='text-muted-foreground text-sm'>
-                    {testAllNotice}
-                  </p>
-                )}
-                <ProxyTable
-                  onDetails={setSelected}
-                  onEdit={setEditing}
-                  onDelete={(proxy) => {
+          <Tabs value={tab} onValueChange={setTab} className='h-full min-h-0'>
+            <ProxyTabsList />
+            <TabsContent
+              value='proxies'
+              className='min-h-0 overflow-y-auto sm:overflow-hidden'
+            >
+              <ProxyTable
+                actions={{
+                  tests: proxyTests,
+                  quality,
+                  onDetails: (proxy) => setDetailsId(proxy.id),
+                  onEdit: (proxy) => setDialog({ kind: 'edit', proxy }),
+                  onDelete: (proxy) => {
                     remove.reset()
-                    setDeleting(proxy)
-                  }}
-                  onCheckDialog={(proxy) =>
-                    setChecking({ proxy, kind: 'quality' })
-                  }
-                />
-              </TabsContent>
-              <TabsContent
-                value='subscriptions'
-                className='flex min-h-0 flex-col gap-3 overflow-y-auto'
-              >
-                <ProxyClusterEngineRow onOpen={() => setMihomoOpen(true)} />
-                <ProxySubscriptions />
-              </TabsContent>
-              <TabsContent
-                value='egress'
-                className='flex min-h-0 flex-col overflow-hidden'
-              >
-                <EgressManagement />
-              </TabsContent>
-            </Tabs>
-          </div>
+                    setDialog({ kind: 'delete', proxy })
+                  },
+                }}
+                onCreate={() => setDialog({ kind: 'create' })}
+              />
+            </TabsContent>
+            <TabsContent
+              value='subscriptions'
+              className='min-h-0 overflow-y-auto'
+            >
+              <ProxySubscriptions
+                work={{
+                  tests: nodeTests,
+                  quality,
+                  switches,
+                  refresh: refreshSubscriptions,
+                }}
+                onImport={(subscription) =>
+                  setDialog({ kind: 'import-subscription', subscription })
+                }
+                onOpenEngine={() => setDialog({ kind: 'engine' })}
+              />
+            </TabsContent>
+            <TabsContent
+              value='egress'
+              className='flex min-h-0 flex-col overflow-hidden'
+            >
+              <EgressManagement />
+            </TabsContent>
+          </Tabs>
         </SectionPageLayout.Content>
       </SectionPageLayout>
-      {selected && (
+      {details && (
         <ProxyDetailsDialog
-          proxy={selected}
-          onClose={() => setSelected(null)}
+          proxy={details}
+          quality={quality}
+          onClose={() => setDetailsId(null)}
         />
       )}
-      {(createOpen || editing !== null) && (
+      {(dialog?.kind === 'create' || dialog?.kind === 'edit') && (
         <ProxyMutateDrawer
           open
-          proxy={editing ?? undefined}
+          proxy={dialog.kind === 'edit' ? dialog.proxy : undefined}
           onOpenChange={(open) => {
-            if (!open) {
-              setCreateOpen(false)
-              setEditing(null)
-            }
+            if (!open) close()
           }}
-          onSaved={() => {
-            setCreateOpen(false)
-            setEditing(null)
-            void refresh()
-          }}
+          onSaved={() => finish('proxies')}
         />
       )}
-      {importOpen && (
+      {dialog?.kind === 'import-subscription' && (
         <ClashImportDialog
-          open
-          onOpenChange={setImportOpen}
-          onImported={() => {
-            setImportOpen(false)
-            void refresh()
-          }}
+          subscription={dialog.subscription}
+          onClose={close}
+          onImported={(result, enableNodes) =>
+            void showImported(result, enableNodes)
+          }
         />
       )}
-      {batchCreateOpen && (
+      {dialog?.kind === 'batch-create' && (
         <ProxyBatchCreateDialog
           open
-          onOpenChange={setBatchCreateOpen}
-          onCreated={() => {
-            setBatchCreateOpen(false)
-            void refresh()
-          }}
+          onOpenChange={close}
+          onCreated={() => finish('proxies')}
         />
       )}
-      {proxyImportOpen && (
+      {dialog?.kind === 'import-proxies' && (
         <ProxyImportDialog
           open
-          onOpenChange={setProxyImportOpen}
-          onImported={() => {
-            setProxyImportOpen(false)
-            void refresh()
-          }}
+          onOpenChange={close}
+          onImported={() => finish('proxies')}
         />
       )}
-      <ProxyCheckDialog
-        proxy={checking?.proxy ?? null}
-        kind={checking?.kind ?? null}
-        onClose={() => setChecking(null)}
-      />
-      {mihomoOpen && (
+      {dialog?.kind === 'engine' && (
         <MihomoSettingsDialog
           open
-          onOpenChange={setMihomoOpen}
+          onOpenChange={close}
           onSaved={() => {
-            setMihomoOpen(false)
-            void refresh()
+            close()
+            void reload()
           }}
-          onChanged={() => void refresh()}
+          onChanged={() => void reload()}
         />
       )}
       <ConfirmDialog
-        open={deleting !== null}
+        open={dialog?.kind === 'delete'}
         onOpenChange={(open) => {
-          if (!open && !remove.isPending) setDeleting(null)
+          if (!open && !remove.isPending) close()
         }}
-        title={t('Delete proxy {{name}}?', { name: deleting?.name ?? '' })}
+        title={t('Delete proxy {{name}}?', {
+          name: dialog?.kind === 'delete' ? dialog.proxy.name : '',
+        })}
         desc={t(
           'This proxy cannot be deleted while it is used by accounts or backups.'
         )}
@@ -357,7 +284,7 @@ function ProxyManagementBody() {
         confirmText={t('Delete')}
         isLoading={remove.isPending}
         handleConfirm={() => {
-          if (deleting) remove.mutate(deleting)
+          if (dialog?.kind === 'delete') remove.mutate(dialog.proxy)
         }}
       >
         {remove.isError && (

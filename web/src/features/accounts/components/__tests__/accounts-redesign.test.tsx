@@ -345,6 +345,62 @@ test('batch edit submits only the checked local fields for a mixed selection', a
   ).toBe(false)
 })
 
+test('batch edit offers a proxy that comes after the first hundred', async () => {
+  const user = userEvent.setup()
+  const proxies = Array.from({ length: 101 }, (_, index) => ({
+    id: index + 1,
+    name: `Proxy ${index + 1}`,
+  }))
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([localRow(localAccount)])
+    }
+    if (url === '/api/proxy/') {
+      const page = (options?.params as { p: number } | undefined)?.p ?? 1
+      const items = proxies.slice((page - 1) * 100, page * 100)
+      return { data: { success: true, data: { items, total: 101 } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/account/batch/update') {
+      return { data: { success: true, data: [{ id: 17, success: true }] } }
+    }
+    return { data: { success: true, data: [] } }
+  })
+
+  await mountAccounts()
+  const row = await screen.findByRole('row', { name: /Local Claude/ })
+  await user.click(within(row).getByRole('checkbox'))
+  const bulk = screen.getByRole('toolbar', { name: /Bulk actions/ })
+  await user.click(within(bulk).getByRole('button', { name: 'Batch edit' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Batch edit' })
+  await user.click(within(dialog).getByRole('checkbox', { name: 'Proxy' }))
+  const picker = within(dialog).getByRole('combobox', { name: 'Proxy' })
+  await user.clear(picker)
+  await user.type(picker, 'Proxy 101')
+  await user.click(
+    await screen.findByRole('option', { name: 'Proxy 101 (#101)' })
+  )
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/account/batch/update',
+      { ids: [17], patch: { proxy_id: 101 } },
+      expect.anything()
+    )
+  )
+  // Enabled subscription nodes can be bound too, so they are not left out.
+  for (const [url, options] of get.mock.calls) {
+    if (url === '/api/proxy/') {
+      expect(options?.params).not.toHaveProperty('exclude_nodes')
+    }
+  }
+})
+
 test('partial batch failure keeps failed rows selected and names each reason', async () => {
   const user = userEvent.setup()
   const secondAccount: Account = {

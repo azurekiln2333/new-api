@@ -18,13 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { expect, test } from 'vitest'
 
+import { proxyStatus } from '../../lib/proxy-availability'
 import { proxyDisplayTitle, proxyEndpointLabel } from '../../lib/proxy-display'
-import {
-  proxyRegionLabel,
-  sortProxies,
-  visibleProxies,
-  type ProxySortKey,
-} from '../../lib/proxy-list'
+import { exitLocation, probeText, proxyProbe } from '../../lib/proxy-probe'
+import { compareNames } from '../../lib/subscription-nodes'
 import type { ProxyView } from '../../types'
 
 function makeProxy(overrides: Partial<ProxyView>): ProxyView {
@@ -62,34 +59,59 @@ function makeProxy(overrides: Partial<ProxyView>): ProxyView {
   }
 }
 
-test('engine listeners are hidden from the proxies tab while user proxies stay', () => {
-  const items = [
-    makeProxy({ id: 1, name: 'Primary' }),
-    makeProxy({ id: 2, name: 'mihomo-node-11', node_id: 11 }),
-  ]
-  expect(visibleProxies(items).map((item) => item.name)).toEqual(['Primary'])
+test('only a test that connected tells the latency and the country', () => {
+  const tested = { last_latency_ms: 128, last_country: 'Hong Kong' }
+  const passed = proxyProbe({ ...tested, last_probe_status: 'pass' })
+  expect(probeText(passed, 'en')).toBe('128 ms · Hong Kong')
+
+  // A quality check that missed a target still went through the proxy.
+  const missed = proxyProbe({ ...tested, last_probe_status: 'fail' })
+  expect(missed.failure).toBe('')
+  expect(probeText(missed, 'en')).toBe('128 ms · Hong Kong')
+
+  // The server keeps the latency of the last connection when a test fails.
+  const failed = proxyProbe({ ...tested, last_probe_status: 'timeout' })
+  expect(failed.failure).toBe('Connection timed out')
+  expect(probeText(failed, 'en')).toBe('')
+
+  // Older checks stored 0 when they did not measure anything.
+  expect(
+    proxyProbe({ last_probe_status: 'pass', last_latency_ms: 0 }).latency
+  ).toBeNull()
+  expect(probeText(proxyProbe({}), 'en')).toBe('')
 })
 
-test('proxies sort by natural name, latency and bound accounts', () => {
-  const items = [
-    makeProxy({ id: 1, name: 'Proxy 10', last_latency_ms: 90 }),
-    makeProxy({ id: 2, name: 'proxy 2', last_latency_ms: null }),
-    makeProxy({
-      id: 3,
-      name: 'Proxy 3',
-      last_latency_ms: 40,
-      bound_account_count: 3,
-    }),
-    makeProxy({ id: 4, name: 'Proxy 4', last_latency_ms: 40 }),
-  ]
-  const order = (key: ProxySortKey) =>
-    sortProxies(items, key).map((item) => item.id)
-  expect(order('name')).toEqual([2, 3, 4, 1])
-  expect(order('latency')).toEqual([3, 4, 1, 2])
-  expect(order('bound_accounts')).toEqual([3, 2, 4, 1])
+test('a proxy is available until its state or its last test says otherwise', () => {
+  expect(proxyStatus(makeProxy({}))).toBe('available')
+  expect(proxyStatus(makeProxy({ last_probe_status: 'dns' }))).toBe(
+    'test_failed'
+  )
+  expect(proxyStatus(makeProxy({ last_probe_status: 'unavailable' }))).toBe(
+    'available'
+  )
+  expect(
+    proxyStatus(makeProxy({ selectable: false, availability: 'disabled' }))
+  ).toBe('disabled')
+  expect(
+    proxyStatus(
+      makeProxy({
+        selectable: false,
+        availability: 'expired',
+        last_probe_status: 'dns',
+      })
+    )
+  ).toBe('expired')
 })
 
-test('probe detail helpers show exit region and stored endpoint', () => {
+test('names compare naturally and without regard to case', () => {
+  expect(['Proxy 10', 'proxy 2', 'Proxy 3'].sort(compareNames)).toEqual([
+    'proxy 2',
+    'Proxy 3',
+    'Proxy 10',
+  ])
+})
+
+test('display helpers show the exit location and the stored endpoint', () => {
   const proxy = makeProxy({
     node_id: 11,
     host: '127.0.0.1',
@@ -97,7 +119,7 @@ test('probe detail helpers show exit region and stored endpoint', () => {
     last_country: 'Japan',
     last_city: 'Tokyo',
   })
-  expect(proxyRegionLabel(proxy)).toBe('Japan · Tokyo')
+  expect(exitLocation(proxy)).toBe('Japan, Tokyo')
   expect(proxyEndpointLabel(proxy)).toBe('127.0.0.1:17890')
   expect(proxyDisplayTitle(proxy)).toBe('Engine listener #11')
   expect(proxyDisplayTitle(proxy, 'Hong Kong 01')).toBe('Hong Kong 01')

@@ -16,9 +16,6 @@ export type ProxyAction =
   | 'batch_delete'
   | 'import'
   | 'export'
-  | 'subscription_import'
-  | 'node_enable'
-  | 'node_enable_batch'
   | 'mihomo_settings'
   | 'egress_group_delete'
 
@@ -116,6 +113,8 @@ export interface ProxyQuery {
   keyword?: string
   protocol?: string
   status?: string
+  /** Leaves out engine listeners; their nodes are managed as subscriptions. */
+  exclude_nodes?: true
 }
 export interface ProxyGroup {
   name: string
@@ -158,7 +157,17 @@ export interface ProxyNode {
   engine_applied?: number
   engine_total?: number
   engine_reason?: string
+  /** The engine listener of a node that was enabled at least once. Tests and
+   * bindings go through it, so the fields below are missing without it. */
+  proxy_id?: number
+  bound_account_count?: number
+  last_checked_at?: number
+  last_probe_status?: string
   last_latency_ms?: number | null
+  last_exit_ip?: string
+  last_country?: string
+  last_region?: string
+  last_city?: string
 }
 
 export interface ProxyNodeBatchResult {
@@ -301,10 +310,4 @@ export interface ClashImportInput {
   data?: string
   subscription_id?: number
   group_selection?: string[]
-}
-export interface ClashImportResult {
-  subscription_id: number
-  created: number
-  updated: number
-  unsupported: { name: string; type: string }[]
 }

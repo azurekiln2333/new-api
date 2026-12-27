@@ -62,16 +62,27 @@ const proxy = {
   selectable: true,
   availability: 'ready',
   sync_status: '',
-  last_latency_ms: 0,
+  last_latency_ms: 42,
   last_exit_ip: '203.0.113.7',
   last_country: 'Synthetic',
   last_country_code: '',
   last_region: '',
   last_city: '',
-  last_checked_at: 0,
-  last_probe_status: '',
+  last_checked_at: 1_700_000_000,
+  last_probe_status: 'pass',
   created_time: 1,
   updated_time: 1,
+}
+const syntheticNode = {
+  id: 11,
+  name: 'SS synthetic',
+  type: 'ss',
+  server: 'node.invalid',
+  port: 443,
+  supported: true,
+  enabled: false,
+  sync_status: 'disabled',
+  listener_port: null as number | null,
 }
 const mihomoSettings = {
   controller_url: '',
@@ -175,27 +186,12 @@ beforeEach(() => {
     if (path.includes('/api/proxy/cluster')) {
       return { data: { success: true, data: proxyCluster } }
     }
+    if (path.includes('/egress/')) {
+      return { data: { success: true, data: { items: [], total: 0 } } }
+    }
     if (path.includes('/nodes')) {
       return {
-        data: {
-          success: true,
-          data: {
-            items: [
-              {
-                id: 11,
-                name: 'SS synthetic',
-                type: 'ss',
-                server: 'node.invalid',
-                port: 443,
-                supported: true,
-                enabled: false,
-                sync_status: 'disabled',
-                listener_port: null,
-              },
-            ],
-            total: 1,
-          },
-        },
+        data: { success: true, data: { items: [syntheticNode], total: 1 } },
       }
     }
     if (path.includes('/subscriptions')) {
@@ -249,10 +245,10 @@ beforeEach(() => {
           success: true,
           data: {
             success: true,
-            latency_ms: 0,
+            latency_ms: 65,
             exit_ip: '203.0.113.7',
             country: 'Synthetic',
-            checked_at: 1,
+            checked_at: 1_700_000_100,
           },
         },
       }
@@ -261,24 +257,25 @@ beforeEach(() => {
       return { data: { success: true, data: qualityResult } }
     }
     if (path.endsWith('/enable')) {
-      return {
-        data: {
-          success: true,
-          data: {
-            id: 11,
-            name: 'SS synthetic',
-            type: 'ss',
-            server: 'node.invalid',
-            port: 443,
-            supported: true,
-            enabled: false,
-            sync_status: 'disabled',
-            listener_port: null,
-          },
-        },
-      }
+      return { data: { success: true, data: syntheticNode } }
+    }
+    if (path.endsWith('/nodes/batch-enable')) {
+      return { data: { success: true, data: { failures: [] } } }
     }
     if (path.endsWith('/subscriptions/import')) {
+      if ((data as { preview?: boolean }).preview) {
+        return {
+          data: {
+            success: true,
+            data: {
+              nodes: 1,
+              unsupported: [],
+              group_plan: [],
+              unsupported_groups: [],
+            },
+          },
+        }
+      }
       return {
         data: {
           success: true,
@@ -327,6 +324,41 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
   vi.restoreAllMocks()
 })
+
+/** Changes one answer of the stubbed server; other requests are unchanged. */
+function stubGet(matches: (path: string) => boolean, data: unknown): void {
+  const reply = vi.mocked(api.get).getMockImplementation()
+  if (!reply) throw new Error('Proxy API fixture is not initialized')
+  vi.mocked(api.get).mockImplementation(async (url, options) =>
+    matches(String(url))
+      ? { data: { success: true, data } }
+      : reply(url, options)
+  )
+}
+
+async function chooseMore(
+  user: ReturnType<typeof userEvent.setup>,
+  item: string
+): Promise<void> {
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: item }))
+}
+
+async function openEngineSettings(
+  user: ReturnType<typeof userEvent.setup>
+): Promise<HTMLElement> {
+  await screen.findByText('Synthetic proxy')
+  await chooseMore(user, 'Proxy engine settings')
+  return screen.findByRole('dialog', { name: 'Proxy engine settings' })
+}
+
+async function openSubscriptionNodes(
+  user: ReturnType<typeof userEvent.setup>
+): Promise<void> {
+  await screen.findByText('Synthetic proxy')
+  await user.click(screen.getByRole('tab', { name: /^Subscription nodes/ }))
+  await screen.findByText('SS synthetic')
+}
 
 function expectNoVerification(): void {
   expect(
@@ -460,25 +492,18 @@ test('proxy client preserves CRUD, actions, pagination, subscriptions and mihomo
       source: 'url',
       url: 'https://subscription.invalid/synthetic',
     },
-    proof,
     signal
   )
   expect(api.post).toHaveBeenCalledWith(
     '/api/proxy/subscriptions/import',
     expect.objectContaining({ name: 'Synthetic subscription' }),
-    expect.objectContaining({
-      singleUseAuthorization: true,
-      headers: { 'X-Security-Proof': proof },
-    })
+    { signal }
   )
-  await setProxyNodeEnabled(11, false, proof, signal)
+  await setProxyNodeEnabled(11, false, signal)
   expect(api.post).toHaveBeenCalledWith(
     '/api/proxy/nodes/11/enable',
     { enabled: false },
-    expect.objectContaining({
-      singleUseAuthorization: true,
-      headers: { 'X-Security-Proof': proof },
-    })
+    { signal }
   )
   await saveMihomoSettings(
     {
@@ -562,7 +587,22 @@ test('proxy-only DataPayload import and raw attachment export preserve wire valu
   expect(downloadBlob).toHaveBeenCalledWith('synthetic-proxies.json', rawBundle)
 })
 
-test('root sees masked proxy details and explicit zero latency', async () => {
+test('the tabs count proxies and nodes, and exits only once they are loaded', async () => {
+  setup()
+  await screen.findByText('Synthetic proxy')
+  expect(
+    screen.getByRole('heading', { name: 'Proxy management' })
+  ).toBeVisible()
+  expect(screen.getByRole('tab', { name: 'Proxies 1' })).toBeVisible()
+  expect(
+    await screen.findByRole('tab', { name: 'Subscription nodes 1' })
+  ).toBeVisible()
+  expect(
+    await screen.findByRole('tab', { name: 'IP / Egress 0' })
+  ).toBeVisible()
+})
+
+test('the details show masked credentials and the last test', async () => {
   const user = setup()
   await screen.findByText('Synthetic proxy')
   await user.click(
@@ -571,8 +611,13 @@ test('root sees masked proxy details and explicit zero latency', async () => {
   const details = await screen.findByRole('dialog', { name: 'Proxy details' })
   expect(within(details).getByText('proxy.invalid:8080')).toBeVisible()
   expect(within(details).getAllByText('Configured')).toHaveLength(2)
-  expect(details).not.toHaveTextContent('synthetic-single-use-proof')
-  expect(within(details).getByText('0 ms')).toBeVisible()
+  expect(within(details).getByText('42 ms')).toBeVisible()
+  expect(
+    within(details).getByRole('button', { name: 'Copy proxy address' })
+  ).toBeVisible()
+  // Values that are not known are left out instead of shown as a dash.
+  expect(within(details).queryByText('Failure reason')).not.toBeInTheDocument()
+  expect(details).not.toHaveTextContent('—')
 })
 
 test('edit retains write-only credentials and saves from the browser session', async () => {
@@ -600,7 +645,7 @@ test('non-root does not fetch inventory and demotion discards a credential draft
   signIn(10)
   const user = setup()
   expect(
-    screen.queryByRole('heading', { name: 'Proxies' })
+    screen.queryByRole('heading', { name: 'Proxy management' })
   ).not.toBeInTheDocument()
   expect(api.get).not.toHaveBeenCalled()
   act(() => signIn())
@@ -620,21 +665,13 @@ test('non-root does not fetch inventory and demotion discards a credential draft
 
 test('subscription inventory remains available without a proxy engine', async () => {
   const user = setup()
-  await screen.findByText('Synthetic proxy')
-  await user.click(screen.getByRole('tab', { name: 'Subscriptions' }))
-  await user.click(
-    await screen.findByRole('button', {
-      name: 'View nodes Synthetic subscription',
-    })
-  )
-  await screen.findByText('SS synthetic')
+  await openSubscriptionNodes(user)
   expect(screen.queryByText('mihomo is not enabled')).not.toBeInTheDocument()
   expect(
-    screen.getByRole('button', { name: 'Proxy engine settings' })
-  ).toBeVisible()
-  await user.click(
-    screen.getByRole('button', { name: 'Proxy engine settings' })
-  )
+    screen.getByRole('switch', { name: 'Enable SS synthetic' })
+  ).toHaveAttribute('aria-disabled', 'true')
+
+  await chooseMore(user, 'Proxy engine settings')
   const settings = await screen.findByRole('dialog', {
     name: 'Proxy engine settings',
   })
@@ -651,33 +688,14 @@ test('subscription inventory remains available without a proxy engine', async ()
       screen.queryByRole('dialog', { name: 'Proxy engine settings' })
     ).not.toBeInTheDocument()
   )
-  expect(
-    screen.getByRole('button', { name: 'Enable SS synthetic' })
-  ).toBeDisabled()
 })
 
 test('the engine dialog shows deployment notices only when the server reports a cluster state', async () => {
-  const user = setup()
-  const originalGet = vi.mocked(api.get).getMockImplementation()
-  if (!originalGet) throw new Error('Proxy API fixture is not initialized')
-  vi.mocked(api.get).mockImplementation(async (url, options) => {
-    if (String(url) === '/api/proxy/cluster') {
-      return {
-        data: {
-          success: true,
-          data: { local_enabled: true, nodes: [] },
-        },
-      }
-    }
-    return originalGet(url, options)
+  stubGet((path) => path === '/api/proxy/cluster', {
+    local_enabled: true,
+    nodes: [],
   })
-  await screen.findByText('Synthetic proxy')
-  await user.click(
-    screen.getByRole('button', { name: 'Proxy engine settings' })
-  )
-  const settings = await screen.findByRole('dialog', {
-    name: 'Proxy engine settings',
-  })
+  const settings = await openEngineSettings(setup())
   expect(within(settings).getByText('No instances reported yet.')).toBeVisible()
   expect(
     within(settings).getByRole('button', { name: 'Disable cluster engine' })
@@ -740,185 +758,299 @@ test('actor change aborts an in-flight write and ignores its late response', asy
   )
 })
 
-test('test and quality run from the browser session without a step-up proof', async () => {
+test('a test shows its result in the row and needs no step-up proof', async () => {
   const user = setup()
   await screen.findByText('Synthetic proxy')
-  expect(
-    screen.queryByText('Test passed: 0 ms · Synthetic')
-  ).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: 'Test Synthetic proxy' }))
-  await waitFor(() =>
-    expect(api.post).toHaveBeenCalledWith(
-      '/api/proxy/7/test',
-      {},
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
-    )
+  const row = within(screen.getByRole('row', { name: /Synthetic proxy/ }))
+  const result = () => row.getByTitle(/^Last checked/)
+  expect(row.getByText('Available')).toBeVisible()
+  expect(result()).toHaveTextContent('42 ms · Synthetic')
+  await user.click(row.getByRole('button', { name: 'Test Synthetic proxy' }))
+  await waitFor(() => expect(result()).toHaveTextContent('65 ms · Synthetic'))
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/proxy/7/test',
+    {},
+    { signal: expect.any(AbortSignal) }
   )
-  const result = await screen.findByText('Test passed: 0 ms · Synthetic')
-  expect(result).toBeVisible()
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  expect(api.post).not.toHaveBeenCalledWith(
-    '/api/verify',
-    expect.anything(),
-    expect.anything()
-  )
-  await user.click(
-    screen.getByRole('button', { name: 'Check quality Synthetic proxy' })
-  )
-  const dialog = await screen.findByRole('dialog', { name: 'Proxy quality' })
-  await user.click(within(dialog).getByRole('button', { name: 'Run check' }))
-  await waitFor(() =>
-    expect(api.post).toHaveBeenCalledWith(
-      '/api/proxy/7/quality',
-      {},
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
-    )
-  )
-  await within(dialog).findByText('B', { exact: true })
-  expect(
-    screen.queryByRole('dialog', { name: 'Security verification' })
-  ).not.toBeInTheDocument()
-  await user.click(within(dialog).getByText('Close', { selector: 'button' }))
+  expectNoVerification()
 })
 
-test('inline test keeps a failure reason with a retry that runs again', async () => {
-  let attempts = 0
-  const originalPost = vi.mocked(api.post).getMockImplementation()
-  vi.spyOn(api, 'post').mockImplementation(async (url, data, options) => {
-    if (String(url) === '/api/proxy/7/test') {
-      attempts += 1
-      throw {
-        isAxiosError: true,
-        response: {
-          status: 502,
-          data: { success: false, message: 'Bad gateway' },
-        },
-      }
-    }
-    if (originalPost) return originalPost(url, data, options)
-    throw new Error(`Unexpected POST ${String(url)}`)
+test('a quality check starts from the row, reports in the details and survives closing them', async () => {
+  const reply = vi.mocked(api.post).getMockImplementation()
+  if (!reply) throw new Error('Proxy API fixture is not initialized')
+  let finish!: () => void
+  const checked = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  vi.mocked(api.post).mockImplementation(async (url, data, options) => {
+    if (String(url).endsWith('/quality')) await checked
+    return reply(url, data, options)
   })
   const user = setup()
   await screen.findByText('Synthetic proxy')
-  await user.click(screen.getByRole('button', { name: 'Test Synthetic proxy' }))
-  const alert = await screen.findByText(/Test failed:/)
-  expect(alert).toHaveTextContent('Bad gateway')
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: 'Retry' }))
-  await waitFor(() => expect(attempts).toBe(2))
+  const start = () =>
+    screen.getByRole('button', { name: 'Check quality Synthetic proxy' })
+  await user.click(start())
+  const details = await screen.findByRole('dialog', { name: 'Proxy details' })
+  expect(
+    within(details).getByRole('button', { name: 'Checking...' })
+  ).toBeDisabled()
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/proxy/7/quality',
+    {},
+    { signal: expect.any(AbortSignal) }
+  )
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(start()).toHaveAttribute('aria-disabled', 'true')
+
+  act(() => finish())
+  await waitFor(() => expect(start()).not.toHaveAttribute('aria-disabled'))
+  await user.click(
+    screen.getByRole('button', { name: 'Details Synthetic proxy' })
+  )
+  const quality = within(
+    within(
+      await screen.findByRole('dialog', { name: 'Proxy details' })
+    ).getByRole('region', { name: 'Proxy quality' })
+  )
+  expect(quality.getByText('B', { exact: true })).toBeVisible()
+  expect(quality.getByText('openai')).toBeVisible()
+  expectNoVerification()
 })
 
-test('proxies tab hides engine listeners and sorts by name or latency', async () => {
-  const originalGet = vi.mocked(api.get).getMockImplementation()
-  if (!originalGet) {
-    throw new Error('Proxy API fixture is not initialized')
-  }
-  const managed = {
-    ...proxy,
-    id: 8,
-    name: 'mihomo-node-11',
-    host: 'mihomo',
-    port: 17890,
-    node_id: 11,
-  }
-  const slow = {
-    ...proxy,
-    id: 9,
-    name: 'Proxy 10',
-    last_latency_ms: 120,
-    last_exit_ip: '198.51.100.9',
-  }
-  const fast = {
-    ...proxy,
-    id: 10,
-    name: 'Proxy 2',
-    last_latency_ms: 20,
-    last_exit_ip: '198.51.100.2',
-  }
-  vi.mocked(api.get).mockImplementation(async (url, options) => {
-    const path = String(url)
-    if (path === '/api/proxy/' || path.startsWith('/api/proxy/?')) {
+test('a failed test keeps its reason in the row with a retry that runs again', async () => {
+  const reply = vi.mocked(api.post).getMockImplementation()
+  if (!reply) throw new Error('Proxy API fixture is not initialized')
+  let attempts = 0
+  vi.mocked(api.post).mockImplementation(async (url, data, options) => {
+    if (String(url) !== '/api/proxy/7/test') return reply(url, data, options)
+    attempts += 1
+    if (attempts === 1) {
       return {
         data: {
           success: true,
           data: {
-            items: [slow, managed, fast],
-            total: 3,
-            page: 1,
-            page_size: 20,
+            success: false,
+            failure_class: 'timeout',
+            checked_at: 1_700_000_100,
           },
         },
       }
     }
-    return originalGet(url, options)
+    throw {
+      isAxiosError: true,
+      response: {
+        status: 502,
+        data: { success: false, message: 'Bad gateway' },
+      },
+    }
   })
   const user = setup()
+  await screen.findByText('Synthetic proxy')
+  const row = within(screen.getByRole('row', { name: /Synthetic proxy/ }))
+  await user.click(row.getByRole('button', { name: 'Test Synthetic proxy' }))
+  expect(await row.findByText('Test failed')).toBeVisible()
+  expect(row.getByText('Connection timed out')).toBeVisible()
+  expect(row.queryByText('42 ms · Synthetic')).not.toBeInTheDocument()
+
+  await user.click(row.getByRole('button', { name: 'Retry Synthetic proxy' }))
+  expect(await row.findByText('Bad gateway')).toBeVisible()
+  expect(attempts).toBe(2)
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+})
+
+test('the list leaves engine listeners to the server and sorts, filters and tests every proxy', async () => {
+  const rows = [
+    { ...proxy, id: 9, name: 'Proxy 10', last_latency_ms: 20 },
+    { ...proxy, id: 10, name: 'Proxy 2', last_latency_ms: 120 },
+    {
+      ...proxy,
+      id: 11,
+      name: 'Proxy 3',
+      protocol: 'socks5',
+      last_probe_status: 'dns',
+      bound_account_count: 4,
+    },
+    {
+      ...proxy,
+      id: 12,
+      name: 'Proxy 4',
+      selectable: false,
+      availability: 'expired',
+    },
+  ]
+  stubGet((path) => path === '/api/proxy/', { items: rows, total: 4 })
+  const user = setup()
   await screen.findByText('Proxy 10')
-  expect(document.body).not.toHaveTextContent('Engine listener #11')
-  expect(document.body).not.toHaveTextContent('mihomo-node-11')
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/proxy/',
+    expect.objectContaining({
+      params: { p: 1, page_size: 100, exclude_nodes: true },
+    })
+  )
   const names = () =>
     screen
       .getAllByRole('button', { name: /^Details / })
-      .map((node) => node.getAttribute('aria-label'))
-  expect(names()).toEqual(['Details Proxy 2', 'Details Proxy 10'])
-  expect(screen.getByText('20 ms · Synthetic')).toBeVisible()
-  expect(screen.getByText('120 ms · Synthetic')).toBeVisible()
-  await user.click(screen.getByRole('combobox', { name: 'Sort by' }))
-  await user.click(await screen.findByRole('option', { name: 'Sort: Latency' }))
+      .map((button) => button.textContent)
+  const sortBy = async (option: string) => {
+    await user.click(screen.getByRole('combobox', { name: 'Sort' }))
+    await user.click(await screen.findByRole('option', { name: option }))
+  }
+  expect(names()).toEqual(['Proxy 2', 'Proxy 3', 'Proxy 4', 'Proxy 10'])
+  await sortBy('Sort: Latency')
   await waitFor(() =>
-    expect(names()).toEqual(['Details Proxy 2', 'Details Proxy 10'])
+    expect(names().slice(0, 2)).toEqual(['Proxy 10', 'Proxy 4'])
   )
-  await user.click(screen.getByRole('combobox', { name: 'Sort by' }))
-  await user.click(await screen.findByRole('option', { name: 'Sort: Name' }))
+  await sortBy('Sort: Bound accounts')
+  await waitFor(() => expect(names()[0]).toBe('Proxy 3'))
+  expect(screen.getByText('DNS failed')).toBeVisible()
+  // An expired proxy, or one that accounts still use, says why not.
+  expect(
+    screen.getByRole('button', { name: 'Test Proxy 4' })
+  ).toHaveAccessibleDescription('Expired')
+  await user.click(screen.getByRole('button', { name: 'Actions for Proxy 3' }))
+  expect(
+    await screen.findByRole('menuitem', { name: /^Delete Proxy 3/ })
+  ).toHaveAttribute('aria-disabled', 'true')
+  expect(
+    screen.getByText(
+      'This proxy cannot be deleted while it is used by accounts or backups.'
+    )
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+
+  await user.type(
+    screen.getByPlaceholderText('Search name or address'),
+    'proxy 1'
+  )
+  await waitFor(() => expect(names()).toEqual(['Proxy 10']))
+  await user.click(screen.getByRole('button', { name: 'Test all' }))
+  expect(
+    await screen.findByText('Test all finished: 3 passed, 0 failed')
+  ).toBeVisible()
+  const tested = vi
+    .mocked(api.post)
+    .mock.calls.map(([url]) => String(url))
+    .filter((url) => url.endsWith('/test'))
+  expect(tested.sort()).toEqual([
+    '/api/proxy/10/test',
+    '/api/proxy/11/test',
+    '/api/proxy/9/test',
+  ])
+})
+
+test('selected proxies are exported and deleted from the filter bar', async () => {
+  const user = setup()
+  await screen.findByText('Synthetic proxy')
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Select proxy Synthetic proxy' })
+  )
+  const bar = within(screen.getByRole('region', { name: 'Proxy filters' }))
+  expect(
+    bar.queryByPlaceholderText('Search name or address')
+  ).not.toBeInTheDocument()
+  expect(
+    bar.getByRole('button', { name: 'Copy selected proxies' })
+  ).toHaveTextContent('Copy')
+  expect(
+    bar.getByRole('button', { name: 'Export selected proxies' })
+  ).toHaveTextContent('Export')
+  await user.click(bar.getByRole('button', { name: 'Delete selected proxies' }))
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Delete 1 proxies?',
+  })
+  await user.click(within(confirm).getByRole('button', { name: 'Delete' }))
   await waitFor(() =>
-    expect(names()).toEqual(['Details Proxy 2', 'Details Proxy 10'])
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/proxy/batch/delete',
+      { ids: [7] },
+      { signal: expect.any(AbortSignal) }
+    )
   )
+  expect(
+    await bar.findByPlaceholderText('Search name or address')
+  ).toBeVisible()
+  expectNoVerification()
+})
+
+test('a proxy is deleted after a confirmation that keeps a refusal in view', async () => {
+  vi.mocked(api.delete).mockRejectedValueOnce({
+    response: {
+      status: 409,
+      data: {
+        success: false,
+        message: 'Proxy is in use by accounts or other proxies',
+      },
+    },
+  })
+  const user = setup()
+  await screen.findByText('Synthetic proxy')
+  await user.click(
+    screen.getByRole('button', { name: 'Actions for Synthetic proxy' })
+  )
+  await user.click(
+    await screen.findByRole('menuitem', { name: 'Delete Synthetic proxy' })
+  )
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Delete proxy Synthetic proxy?',
+  })
+  await user.click(within(confirm).getByRole('button', { name: 'Delete' }))
+  expect(await within(confirm).findByRole('alert')).toHaveTextContent(
+    'Proxy is in use by accounts or other proxies'
+  )
+  await user.click(within(confirm).getByRole('button', { name: 'Delete' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  )
+  expect(api.delete).toHaveBeenLastCalledWith('/api/proxy/7', {
+    signal: expect.any(AbortSignal),
+  })
+  expectNoVerification()
+})
+
+test('an empty or unreadable list says so and offers the next step', async () => {
+  stubGet((path) => path === '/api/proxy/', { items: [], total: 0 })
+  const user = setup()
+  expect(await screen.findByText('No proxies found')).toBeVisible()
+  await user.click(screen.getAllByRole('button', { name: 'Create proxy' })[1])
+  expect(
+    await screen.findByRole('dialog', { name: 'Create proxy' })
+  ).toBeVisible()
+
+  cleanup()
+  const reply = vi.mocked(api.get).getMockImplementation()
+  let failing = true
+  vi.mocked(api.get).mockImplementation(async (url, options) => {
+    if (failing && String(url) === '/api/proxy/') throw new Error('offline')
+    return reply?.(url, options)
+  })
+  const again = setup()
+  expect(await screen.findByText('Failed to load proxies')).toBeVisible()
+  failing = false
+  await again.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('No proxies found')).toBeVisible()
 })
 
 test('enabled mihomo node can be disabled after controller settings are empty', async () => {
+  stubGet((path) => path.endsWith('/nodes'), {
+    items: [
+      {
+        ...syntheticNode,
+        supported: false,
+        enabled: true,
+        sync_status: 'pending',
+        listener_port: 17890,
+      },
+    ],
+    total: 1,
+  })
   const user = setup()
-  const originalGet = vi.mocked(api.get).getMockImplementation()
-  if (!originalGet) {
-    throw new Error('Proxy API fixture is not initialized')
-  }
-  vi.mocked(api.get).mockImplementation(async (url, options) => {
-    if (String(url).endsWith('/nodes')) {
-      return {
-        data: {
-          success: true,
-          data: {
-            items: [
-              {
-                id: 11,
-                name: 'SS synthetic',
-                type: 'ss',
-                server: 'node.invalid',
-                port: 443,
-                supported: false,
-                enabled: true,
-                sync_status: 'pending',
-                listener_port: 17890,
-              },
-            ],
-            total: 1,
-          },
-        },
-      }
-    }
-    return originalGet(url, options)
-  })
-  await screen.findByText('Synthetic proxy')
-  await user.click(screen.getByRole('tab', { name: 'Subscriptions' }))
-  await user.click(
-    await screen.findByRole('button', {
-      name: 'View nodes Synthetic subscription',
-    })
-  )
-  const disable = await screen.findByRole('button', {
-    name: 'Disable SS synthetic',
-  })
-  expect(disable).toBeEnabled()
-  await user.click(disable)
+  await openSubscriptionNodes(user)
+  await user.click(screen.getByRole('switch', { name: 'Disable SS synthetic' }))
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       '/api/proxy/nodes/11/enable',
@@ -929,88 +1061,99 @@ test('enabled mihomo node can be disabled after controller settings are empty', 
   expectNoVerification()
 })
 
-test('node enable failure uses the neutral engine-disabled message instead of a global toast', async () => {
+test('node enable failure uses the neutral engine-disabled message in its row', async () => {
+  stubGet((path) => path === '/api/proxy/mihomo', {
+    ...mihomoSettings,
+    controller_url: 'http://127.0.0.1:9090',
+  })
+  const reply = vi.mocked(api.post).getMockImplementation()
+  if (!reply) throw new Error('Proxy API fixture is not initialized')
+  vi.mocked(api.post).mockImplementation(async (url, data, options) => {
+    if (String(url) !== '/api/proxy/nodes/11/enable') {
+      return reply(url, data, options)
+    }
+    throw {
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          success: false,
+          message: 'mihomo is not enabled',
+          message_key: 'mihomo is not enabled',
+        },
+      },
+    }
+  })
   const user = setup()
-  const originalGet = vi.mocked(api.get).getMockImplementation()
-  if (!originalGet) {
-    throw new Error('Proxy API fixture is not initialized')
-  }
-  vi.mocked(api.get).mockImplementation(async (url, options) => {
-    if (String(url).endsWith('/nodes')) {
-      return {
-        data: {
-          success: true,
-          data: {
-            items: [
-              {
-                id: 11,
-                name: 'SS synthetic',
-                type: 'ss',
-                server: 'node.invalid',
-                port: 443,
-                supported: true,
-                enabled: false,
-                sync_status: 'disabled',
-                listener_port: null,
-              },
-            ],
-            total: 1,
-          },
-        },
-      }
-    }
-    if (String(url).includes('/api/proxy/mihomo')) {
-      return {
-        data: {
-          success: true,
-          data: { ...mihomoSettings, controller_url: 'http://127.0.0.1:9090' },
-        },
-      }
-    }
-    return originalGet(url, options)
+  await openSubscriptionNodes(user)
+  await user.click(screen.getByRole('switch', { name: 'Enable SS synthetic' }))
+  const row = screen.getByRole('row', { name: /SS synthetic/ })
+  expect(
+    await within(row).findByText('Proxy engine is not enabled')
+  ).toBeVisible()
+  expect(row).not.toHaveTextContent(/mihomo/i)
+})
+
+test('an imported subscription opens, and its nodes are enabled in the background', async () => {
+  stubGet((path) => path === '/api/proxy/mihomo', {
+    ...mihomoSettings,
+    controller_url: 'http://127.0.0.1:9090',
   })
-  const originalPost = vi.mocked(api.post).getMockImplementation()
-  vi.spyOn(api, 'post').mockImplementation(async (url, data, options) => {
-    if (String(url) === '/api/proxy/nodes/11/enable') {
-      throw {
-        isAxiosError: true,
-        response: {
-          status: 409,
-          data: {
-            success: false,
-            message: 'mihomo is not enabled',
-            message_key: 'mihomo is not enabled',
-          },
-        },
-      }
-    }
-    if (originalPost) return originalPost(url, data, options)
-    throw new Error(`Unexpected POST ${String(url)}`)
+  stubGet((path) => path.endsWith('/nodes'), {
+    items: [
+      syntheticNode,
+      { ...syntheticNode, id: 12, name: 'Running', enabled: true },
+      { ...syntheticNode, id: 13, name: 'Unknown', supported: false },
+    ],
+    total: 3,
   })
+  const reply = vi.mocked(api.post).getMockImplementation()
+  if (!reply) throw new Error('Proxy API fixture is not initialized')
+  let finish!: () => void
+  const enabled = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  vi.mocked(api.post).mockImplementation(async (url, data, options) => {
+    if (String(url).endsWith('/batch-enable')) await enabled
+    return reply(url, data, options)
+  })
+  const user = setup()
   await screen.findByText('Synthetic proxy')
-  await user.click(screen.getByRole('tab', { name: 'Subscriptions' }))
   await user.click(
-    await screen.findByRole('button', {
-      name: 'View nodes Synthetic subscription',
-    })
+    screen.getByRole('button', { name: 'Import node subscription' })
   )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Import node subscription',
+  })
+  await user.type(within(dialog).getByLabelText('Name'), 'Synthetic')
+  await user.click(within(dialog).getByLabelText('Paste subscription YAML'))
+  await user.paste('proxies: []')
+  await user.click(within(dialog).getByRole('button', { name: 'Next' }))
   await user.click(
-    await screen.findByRole('button', { name: 'Enable SS synthetic' })
+    await within(dialog).findByRole('button', { name: 'Import' })
   )
-  const error = await screen.findByRole('alert')
-  expect(error).toHaveTextContent('Proxy engine is not enabled')
-  expect(error).not.toHaveTextContent(/mihomo/i)
+
+  expect(await screen.findByText('Updating 0 of 1')).toBeVisible()
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('tab', { name: /^Subscription nodes/ })
+  ).toHaveAttribute('aria-selected', 'true')
+  expect(api.post).toHaveBeenLastCalledWith(
+    '/api/proxy/nodes/batch-enable',
+    { ids: [11], enabled: true },
+    { signal: expect.any(AbortSignal) }
+  )
+  // The work goes on while another tab is open.
+  await user.click(screen.getByRole('tab', { name: /^Proxies/ }))
+  act(() => finish())
+  await user.click(screen.getByRole('tab', { name: /^Subscription nodes/ }))
+  expect(await screen.findByText('Completed 1 of 1')).toBeVisible()
+  expectNoVerification()
 })
 
 test('the engine dialog deploys the managed engine to the cluster from the browser session without a proof', async () => {
   const user = setup()
-  await screen.findByText('Synthetic proxy')
-  await user.click(
-    screen.getByRole('button', { name: 'Proxy engine settings' })
-  )
-  const settings = await screen.findByRole('dialog', {
-    name: 'Proxy engine settings',
-  })
+  const settings = await openEngineSettings(user)
   expect(within(settings).getByText('hk-1')).toBeVisible()
   // The fixture's cluster switch is off, so the panel reports the disabled
   // state; once enabled the offline toggle and per-instance states appear.
@@ -1052,13 +1195,7 @@ test('a failed cluster engine deployment reports its reason in the dialog', asyn
     return { data: { success: true, data: proxy } }
   })
   const user = setup()
-  await screen.findByText('Synthetic proxy')
-  await user.click(
-    screen.getByRole('button', { name: 'Proxy engine settings' })
-  )
-  const settings = await screen.findByRole('dialog', {
-    name: 'Proxy engine settings',
-  })
+  const settings = await openEngineSettings(user)
   await user.click(
     await within(settings).findByRole('button', {
       name: 'Enable cluster engine',
@@ -1072,53 +1209,4 @@ test('a failed cluster engine deployment reports its reason in the dialog', asyn
   expect(
     screen.getByRole('dialog', { name: 'Proxy engine settings' })
   ).toBeVisible()
-})
-
-test('a managed engine listener is a subscription entry, not a proxies tab row', async () => {
-  const originalGet = vi.mocked(api.get).getMockImplementation()
-  if (!originalGet) {
-    throw new Error('Proxy API fixture is not initialized')
-  }
-  const managed = {
-    ...proxy,
-    id: 8,
-    name: 'mihomo-node-11',
-    host: 'mihomo',
-    port: 17890,
-    node_id: 11,
-    username_configured: false,
-    password_configured: false,
-    credentials_masked: { username: '', password: '' },
-  }
-  vi.mocked(api.get).mockImplementation(async (url, options) => {
-    const path = String(url)
-    if (path.includes('/subscriptions')) {
-      return originalGet(url, options)
-    }
-    if (path.includes('/api/proxy/mihomo') || path.includes('/nodes')) {
-      return originalGet(url, options)
-    }
-    if (path === '/api/proxy/' || path.startsWith('/api/proxy/?')) {
-      return {
-        data: {
-          success: true,
-          data: { items: [proxy, managed], total: 2, page: 1, page_size: 100 },
-        },
-      }
-    }
-    return originalGet(url, options)
-  })
-  const user = setup()
-  await screen.findByText('Synthetic proxy')
-  expect(document.body).not.toHaveTextContent('Engine listener #11')
-  expect(document.body).not.toHaveTextContent('mihomo-node-11')
-  expect(document.body).not.toHaveTextContent('mihomo:17890')
-  await user.click(
-    screen.getByRole('button', { name: 'Details Synthetic proxy' })
-  )
-  const details = await screen.findByRole('dialog', { name: 'Proxy details' })
-  expect(details).toHaveTextContent('proxy.invalid:8080')
-  await user.click(
-    within(details).getByRole('button', { name: 'Copy proxy address' })
-  )
 })

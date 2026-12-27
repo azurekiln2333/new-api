@@ -39,7 +39,7 @@ async function findNodeName(
     const subscriptions = await getProxySubscriptions(page, signal)
     for (const subscription of subscriptions.items) {
       const nodes = await getAllProxyNodes(subscription.id, signal)
-      const found = nodes.items.find((node) => node.id === nodeId)
+      const found = nodes.find((node) => node.id === nodeId)
       if (found) return found.name
     }
     seen += subscriptions.items.length

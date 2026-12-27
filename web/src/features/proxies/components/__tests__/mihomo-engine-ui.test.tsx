@@ -369,7 +369,7 @@ test('an unresponsive instance surfaces a reason and a retry button in the subsc
     return { data: { success: true, data: settings } }
   })
   const onOpen = vi.fn()
-  renderQuery(<ProxyClusterEngineRow onOpen={onOpen} />)
+  renderQuery(<ProxyClusterEngineRow externalEngine={false} onOpen={onOpen} />)
   expect(
     await screen.findByText(/Instance stopped reporting progress/)
   ).toBeVisible()
@@ -391,15 +391,23 @@ test('the subscription nodes engine status row offers enable when disabled and o
   })
   const user = userEvent.setup()
   const onOpen = vi.fn()
-  const onDeploy = vi.fn()
-  renderQuery(<ProxyClusterEngineRow onOpen={onOpen} onDeploy={onDeploy} />)
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: clusterFixture() } })
+  renderQuery(<ProxyClusterEngineRow externalEngine={false} onOpen={onOpen} />)
   expect(
     await screen.findByText(
       'Nodes need the cluster engine before they can be used.'
     )
   ).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Enable' }))
-  await waitFor(() => expect(onDeploy).toHaveBeenCalledTimes(1))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/proxy/cluster/mihomo',
+      { enabled: true },
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+  )
   await user.click(screen.getByRole('button', { name: 'Engine settings' }))
   expect(onOpen).toHaveBeenCalledTimes(1)
 })
