@@ -2896,7 +2896,7 @@ func TestManagedProxyNodesBatchEnableReportsPartialFailures(t *testing.T) {
 	succeeded, failed := model.SetProxyNodeEnabledBatch(t.Context(), ids, true)
 	assert.Len(t, succeeded, 2)
 	assert.Contains(t, failed, badID, "the unsupported node reports its own failure")
-	assert.Contains(t, failed, 999999, "a missing node reports its own failure")
+	assert.Equal(t, "Proxy node was not found", failed[999999], "a missing node reports its own failure")
 	assert.NotEmpty(t, failed[badID], "the failure carries a reason")
 	var enabled int64
 	require.NoError(t, model.DB.Model(&model.ProxyNode{}).Where("id IN ? AND enabled = ?", []int{succeeded[0].Id, succeeded[1].Id}, true).Count(&enabled).Error)

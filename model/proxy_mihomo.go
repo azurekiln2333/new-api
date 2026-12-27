@@ -325,6 +325,9 @@ func SetProxyNodeEnabledBatch(ctx context.Context, ids []int, enabled bool) (cre
 		}
 		seen[id] = true
 		node, err := SetProxyNodeEnabled(ctx, id, enabled)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = ErrProxyNodeNotFound
+		}
 		if err != nil {
 			failed[id] = err.Error()
 			continue
