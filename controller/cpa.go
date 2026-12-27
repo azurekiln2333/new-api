@@ -205,6 +205,7 @@ func ImportCPACredentials(c *gin.Context) {
 		writeCPAError(c, err)
 		return
 	}
+	service.RequestAccountUsageRefresh(ctx)
 	markAuditLogged(c)
 	common.ApiSuccess(c, result)
 }

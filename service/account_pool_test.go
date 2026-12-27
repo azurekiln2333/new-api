@@ -1641,6 +1641,83 @@ func TestPausedAccountQuotaRefreshTaskAutoResumesAfterWindowReset(t *testing.T) 
 	assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
 }
 
+// The schedule reads the usage of every account that is due, once per run, and an
+// account that was just added does not wait for the schedule.
+func TestAccountPoolUsageRefreshReadsDueAccounts(t *testing.T) {
+	db := accountPoolFixture(t)
+	withSystemTaskRegistry(t, accountUsageRefreshHandler{})
+	create := func(name, platform, kind string, stored map[string]any) *model.Account {
+		account, err := model.CreateAccount(t.Context(), model.AccountInput{
+			Name: &name, Platform: &platform, Type: &kind,
+			Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(strconv.Quote("synthetic-" + name)), "account_id": common.RawMessage(`"synthetic-account"`)},
+		})
+		require.NoError(t, err)
+		if len(stored) > 0 {
+			require.NoError(t, db.Model(&model.Account{}).Where("id = ?", account.Id).Updates(stored).Error)
+		}
+		return account
+	}
+	stale := time.Now().Add(-accountUsageRefreshCutoff - time.Minute).Unix()
+	read := create("new", "anthropic", "oauth", nil)
+	create("codex", "openai", "oauth", map[string]any{"usage_fetched_at": stale - 60})
+	limited := create("limited", "anthropic", "setup-token", map[string]any{
+		"usage_fetched_at": stale, "usage_snapshot": fmt.Sprintf(`{"five_hour":{"utilization":42},"fetched_at":%d}`, stale),
+	})
+	create("recent", "anthropic", "oauth", map[string]any{"usage_fetched_at": time.Now().Unix()})
+	create("disabled", "anthropic", "oauth", map[string]any{"status": "disabled"})
+	create("proxied", "anthropic", "oauth", map[string]any{"proxy_id": 7})
+	create("no-usage", "anthropic", "apikey", nil)
+
+	requested := []string{}
+	handler := accountUsageRefreshHandler{fetcher: AccountUsageFetcher{Client: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+		name := strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer synthetic-")
+		requested = append(requested, name)
+		status, body := http.StatusOK, `{"five_hour":{"utilization":10}}`
+		switch name {
+		case "new":
+			create("added-meanwhile", "anthropic", "oauth", nil)
+		case "codex":
+			body = `{"rate_limit":{"primary_window":{"used_percent":12}}}`
+		case "limited":
+			status, body = http.StatusTooManyRequests, `{}`
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	})}}}
+	runSystemTaskScheduler()
+	task, err := model.GetLatestSystemTask(accountUsageRefreshTaskType)
+	require.NoError(t, err)
+	require.NotNil(t, task, "the schedule queues the run by itself")
+	claimed, ok, err := model.ClaimSystemTask(task.ID, accountUsageRefreshTaskType, "usage-refresh-test", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	require.True(t, ok)
+	handler.Run(t.Context(), claimed, "usage-refresh-test")
+
+	assert.Equal(t, []string{"new", "codex", "limited", "added-meanwhile"}, requested)
+	finished, err := model.GetSystemTaskByTaskID(task.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+	assert.JSONEq(t, `{"refreshed":3,"failed":1}`, finished.Result)
+	stored, err := model.GetAccount(t.Context(), read.Id)
+	require.NoError(t, err)
+	assert.Greater(t, stored.UsageFetchedAt, stale)
+	stored, err = model.GetAccount(t.Context(), limited.Id)
+	require.NoError(t, err)
+	assert.Equal(t, stale, stored.UsageFetchedAt, "a refused read keeps the last numbers and their time")
+	assert.Contains(t, stored.UsageSnapshot, `"utilization":42`)
+	assert.Contains(t, stored.UsageSnapshot, `"error_class":"rate_limit"`)
+
+	queued := func() (count int64) {
+		require.NoError(t, db.Model(&model.SystemTask{}).Where("type = ?", accountUsageRefreshTaskType).Count(&count).Error)
+		return count
+	}
+	RequestAccountUsageRefresh(t.Context())
+	assert.EqualValues(t, 1, queued(), "nothing is waiting for its first read")
+	create("added-later", "openai", "oauth", nil)
+	RequestAccountUsageRefresh(t.Context())
+	RequestAccountUsageRefresh(t.Context())
+	assert.EqualValues(t, 2, queued(), "a second request joins the queued run")
+}
+
 func TestAccountPoolUsageQuotaSampleAdapters(t *testing.T) {
 	policyAccount := &model.Account{Extra: `{"quota_protection":[{"bucket_id":"five-hour","unit":"percent","pause_below":20},{"bucket_id":"seven-day","unit":"percent","pause_below":20}]}`}
 	claudeUsage := 55.0

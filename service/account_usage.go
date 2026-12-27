@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -170,8 +171,82 @@ func finishAccountQuotaRefreshTask(task *model.SystemTask, runnerID string, stat
 	}
 }
 
+// Local accounts are read on the same schedule as CPA credentials
+// (service/cpa_usage_refresh.go). The cutoff is shorter than the interval so an
+// account read during one run is due again in the next.
+const (
+	accountUsageRefreshTaskType = "account_usage_refresh"
+	accountUsageRefreshInterval = 30 * time.Minute
+	accountUsageRefreshCutoff   = 25 * time.Minute
+)
+
+type accountUsageRefreshResult struct {
+	Refreshed int `json:"refreshed"`
+	Failed    int `json:"failed"`
+}
+
+type accountUsageRefreshHandler struct {
+	fetcher AccountUsageFetcher
+}
+
+func (accountUsageRefreshHandler) Type() string            { return accountUsageRefreshTaskType }
+func (accountUsageRefreshHandler) Enabled() bool           { return true }
+func (accountUsageRefreshHandler) Interval() time.Duration { return accountUsageRefreshInterval }
+func (accountUsageRefreshHandler) NewPayload() any         { return nil }
+
+// Run reads each due account once, one at a time, and lists them again until
+// none is left, so an account added meanwhile does not wait for the next run.
+// It stops before the next run is due; accounts it did not reach lead that one.
+func (handler accountUsageRefreshHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	runCtx, cancel := context.WithTimeout(ctx, accountUsageRefreshCutoff)
+	defer cancel()
+	cutoff := time.Now().Add(-accountUsageRefreshCutoff).Unix()
+	result := accountUsageRefreshResult{}
+	tried := map[int]bool{}
+	for {
+		ids, err := model.ListStaleUsageAccountIDs(runCtx, cutoff)
+		if err != nil && runCtx.Err() == nil {
+			failSystemTask(task, runnerID, err)
+			return
+		}
+		ids = slices.DeleteFunc(ids, func(id int) bool { return tried[id] })
+		if len(ids) == 0 {
+			break
+		}
+		for _, id := range ids {
+			tried[id] = true
+			snapshot, err := handler.fetcher.Refresh(runCtx, id)
+			if runCtx.Err() != nil {
+				break
+			}
+			if err != nil || snapshot.ErrorClass != "" {
+				result.Failed++
+				continue
+			}
+			result.Refreshed++
+		}
+	}
+	if err := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, result, ""); err != nil {
+		logSystemTaskLockError(ctx, task, err)
+	}
+}
+
+// RequestAccountUsageRefresh asks for a run now when an account has never been
+// read, so a new account or new credentials show usage without waiting for the
+// schedule. A run already under way finds the account itself.
+func RequestAccountUsageRefresh(ctx context.Context) {
+	ids, err := model.ListStaleUsageAccountIDs(ctx, 1)
+	if err == nil && len(ids) > 0 {
+		_, _, err = EnqueueSystemTask(accountUsageRefreshTaskType, nil)
+	}
+	if err != nil {
+		logger.LogWarn(ctx, common.LogText("account usage refresh could not be queued: %v", err))
+	}
+}
+
 func init() {
 	RegisterSystemTaskHandler(accountQuotaRefreshHandler{})
+	RegisterSystemTaskHandler(accountUsageRefreshHandler{})
 }
 
 // ParseClaudeAccountUsage projects untrusted quota JSON without reading the
@@ -350,12 +425,16 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 			fetcher.fetch(ctx, account, accessToken, accountID, snapshot)
 		}
 	}
+	return storeAccountUsage(ctx, account, snapshot)
+}
+
+// storeAccountUsage saves what one read produced. A failed read must not erase
+// the last successful numbers: they stay with their own time and the failure is
+// attached to them, so the UI shows both.
+func storeAccountUsage(ctx context.Context, account *model.Account, snapshot *AccountUsageSnapshot) (*AccountUsageSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// A transient failure (rate limit, timeout, network, upstream 5xx, bad
-	// body) must not erase the last successful windows: keep them and attach
-	// the short warning so the UI still shows the previous quota alongside it.
 	if keepPreviousUsageWindows(snapshot.ErrorClass) {
 		if previous := previousAccountUsage(account); previous != nil {
 			previous.ErrorClass, previous.Message = snapshot.ErrorClass, snapshot.Message
@@ -388,7 +467,7 @@ func accountQuotaBucketsFromSnapshot(account *model.Account, encoded string) []m
 
 func keepPreviousUsageWindows(class string) bool {
 	switch class {
-	case "rate_limit", "timeout", "network", "upstream", "response":
+	case "auth", "rate_limit", "timeout", "network", "upstream", "response":
 		return true
 	}
 	return false
@@ -404,9 +483,12 @@ func previousAccountUsage(account *model.Account) *AccountUsageSnapshot {
 	defer clear(body)
 	fetchedAt := max(int64(0), account.UsageFetchedAt)
 	var previous *AccountUsageSnapshot
-	if account.Platform == "openai" {
+	switch account.Platform {
+	case "openai":
 		previous, _ = ParseCodexAccountUsage(body, fetchedAt)
-	} else {
+	case "cnb":
+		previous, _ = ParseCNBQuotaSnapshot(body, fetchedAt)
+	default:
 		previous, _ = ParseClaudeAccountUsage(body, fetchedAt)
 	}
 	return previous

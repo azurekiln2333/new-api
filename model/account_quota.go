@@ -247,6 +247,21 @@ func ListQuotaPausedAccountIDs(ctx context.Context, afterID, limit int) ([]int, 
 	return ids, nil
 }
 
+// ListStaleUsageAccountIDs returns every active account whose usage was last
+// read before the given time, the longest unread first, so a new account leads.
+// Accounts behind a proxy stay out: their usage is never read around the proxy.
+func ListStaleUsageAccountIDs(ctx context.Context, before int64) ([]int, error) {
+	ids := []int{}
+	err := DB.WithContext(ctx).Model(&Account{}).
+		Where("status = ? AND proxy_id IS NULL AND usage_fetched_at < ? AND ((platform = ? AND type IN ?) OR (platform = ? AND type = ?) OR platform = ?)",
+			"active", before, "anthropic", []string{"oauth", "setup-token"}, "openai", "oauth", "cnb").
+		Order("usage_fetched_at asc, id asc").Pluck("id", &ids).Error
+	if err != nil {
+		return nil, ErrAccountStorage
+	}
+	return ids, nil
+}
+
 // accountQuotaExpiredEvidence lists buckets whose stored observation reported an
 // expiry that the current observation has already passed. Such a bucket cannot
 // prove that the remaining balance belongs to the window being resumed.

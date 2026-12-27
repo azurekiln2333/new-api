@@ -32,9 +32,10 @@ type AccountCredentialRow struct {
 	Status      string         `json:"status"`
 	Account     *AccountView   `json:"account,omitempty"`
 	Credential  *CPACredential `json:"credential,omitempty"`
-	local       *model.Account `json:"-"`
-	weight      *float64
-	quota       *float64
+	// local is the stored account of a local row. Account, its console view, is
+	// built for the rows of one page only, so filters and sorts read local.
+	local *model.Account
+	quota *float64
 }
 
 type AccountCredentialQuery struct {
@@ -63,8 +64,8 @@ type AccountCredentialList struct {
 	Errors   []AccountCredentialError `json:"errors"`
 }
 
-// AccountCredentialStats counts every credential matching the filters before
-// paging, across local accounts and all CPA sources.
+// AccountCredentialStats counts every credential matching the filters other than
+// status and visibility, across local accounts and all CPA sources, before paging.
 type AccountCredentialStats struct {
 	All      int `json:"all"`
 	Normal   int `json:"normal"`
@@ -220,27 +221,11 @@ func LoadAccountCredentialRows(ctx context.Context, query AccountCredentialQuery
 			if err != nil {
 				return nil, nil, err
 			}
-			row := AccountCredentialRow{
+			rows = append(rows, AccountCredentialRow{
 				AccountMetadataValues: model.AccountMetadataValues{Pinned: accounts[index].Pinned, Hidden: accounts[index].Hidden, GroupName: accounts[index].GroupName, Tags: tags},
 				Kind:                  "local", RowID: "local:" + strconv.Itoa(accounts[index].Id), SourceKey: "local", SourceLabel: "Local",
 				Name: accounts[index].Name, Platform: canonicalAccountPlatform(accounts[index].Platform), Type: strings.ToLower(accounts[index].Type), Status: strings.ToLower(accounts[index].Status), local: &accounts[index],
-			}
-			// Read p3Q's public scheduler projection without declaring or owning
-			// its additive Weight field on this independently integrated branch.
-			encoded, err := common.Marshal(accounts[index])
-			if err != nil {
-				return nil, nil, model.ErrAccountStorage
-			}
-			var scheduler struct {
-				Weight *uint `json:"weight"`
-			}
-			if common.Unmarshal(encoded, &scheduler) != nil {
-				return nil, nil, model.ErrAccountStorage
-			}
-			if scheduler.Weight != nil {
-				row.weight = common.GetPointer(float64(*scheduler.Weight))
-			}
-			rows = append(rows, row)
+			})
 		}
 	}
 	if query.Source != "local" {
@@ -325,14 +310,14 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 		if row.GroupName != "" {
 			groups[row.GroupName] = struct{}{}
 		}
-		// Visibility picks which half of the same filtered set is displayed. The
-		// chip counts are independent of it: a visible query must still report
-		// the hidden rows (so the Hidden chip shows its count), and a hidden
-		// query must still report the visible ones. Every other filter applies
-		// to both halves, so each chip's count matches the list it opens.
+		// An account paused for its quota needs attention like a failed one.
+		status := row.Status
+		if status == "active" && row.local != nil && row.local.QuotaPaused {
+			status = "error"
+		}
 		if query.Pinned != nil && row.Pinned != *query.Pinned ||
 			query.GroupName != nil && row.GroupName != *query.GroupName || query.Tag != "" && !slices.Contains(row.Tags, query.Tag) ||
-			query.Platform != "" && row.Platform != query.Platform || query.Type != "" && row.Type != query.Type || query.Status != "" && row.Status != query.Status {
+			query.Platform != "" && row.Platform != query.Platform || query.Type != "" && row.Type != query.Type {
 			continue
 		}
 		if keyword != "" {
@@ -340,6 +325,11 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 			search = append(search, row.Tags...)
 			if row.local != nil {
 				search = append(search, row.local.Notes)
+				// The list titles an account with its sign-in e-mail address.
+				if credentials, err := row.local.OpenCredentials(); err == nil {
+					search = append(search, accountCredentialText(credentials, "email", "email_address"))
+					clearAccountCredentialValues(credentials)
+				}
 				var extra map[string]common.RawMessage
 				if common.UnmarshalJsonStr(row.local.Extra, &extra) == nil && common.GetJsonType(extra["email"]) == "string" {
 					var email string
@@ -355,23 +345,22 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 			}
 		}
 		// Stats count every row that survived the filters, not just the page.
-		// Counted before the visibility split so the Hidden chip always shows
-		// how many hidden rows the other filters would list.
+		// Status and visibility come after them: a chip replaces both, so its
+		// number stays the size of the list it opens whichever one is chosen.
 		if row.Hidden {
 			stats.Hidden++
 		} else {
 			stats.All++
-			status := strings.ToLower(row.Status)
-			switch {
-			case row.Account != nil && row.Account.QuotaPaused || status == "error":
+			switch status {
+			case "error":
 				stats.Abnormal++
-			case status == "disabled":
+			case "disabled":
 				stats.Disabled++
-			case status == "active":
+			case "active":
 				stats.Normal++
 			}
 		}
-		if query.Visibility == "visible" && row.Hidden || query.Visibility == "hidden" && !row.Hidden {
+		if query.Status != "" && status != query.Status || query.Visibility == "visible" && row.Hidden || query.Visibility == "hidden" && !row.Hidden {
 			continue
 		}
 		if query.Sort == "quota_remaining" {
@@ -410,6 +399,9 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 			}
 			return 1
 		}
+		if left.local != nil && right.local != nil {
+			return cmp.Compare(left.local.Id, right.local.Id)
+		}
 		return strings.Compare(left.RowID, right.RowID)
 	})
 	groupNames := make([]string, 0, len(groups))
@@ -439,48 +431,60 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 }
 
 func accountCredentialSortValue(row AccountCredentialRow, field string) *float64 {
-	switch field {
-	case "weight":
-		return row.weight
-	case "quota_remaining":
+	if field == "quota_remaining" {
 		return row.quota
 	}
-	if row.Account == nil {
+	if row.local == nil {
 		return nil
 	}
 	switch field {
 	case "priority":
-		return common.GetPointer(float64(row.Account.Priority))
+		return common.GetPointer(float64(row.local.Priority))
+	case "weight":
+		return common.GetPointer(float64(row.local.Weight))
 	case "created":
-		if row.Account.CreatedTime > 0 {
-			return common.GetPointer(float64(row.Account.CreatedTime))
+		if row.local.CreatedTime > 0 {
+			return common.GetPointer(float64(row.local.CreatedTime))
 		}
 	case "recent":
-		if row.Account.LastUsedAt > 0 {
-			return common.GetPointer(float64(row.Account.LastUsedAt))
+		if row.local.LastUsedAt > 0 {
+			return common.GetPointer(float64(row.local.LastUsedAt))
 		}
 	}
 	return nil
 }
 
+// accountCredentialQuotaRemaining is the percentage left in the window that runs
+// out first, taken from the same stored usage the row shows.
 func accountCredentialQuotaRemaining(row AccountCredentialRow) *float64 {
-	var snapshot *AccountUsageSnapshot
-	if row.Account != nil {
-		snapshot = row.Account.UsageSnapshot
+	var stored []byte
+	if row.local != nil {
+		stored = []byte(row.local.UsageSnapshot)
+	} else if row.Credential != nil && row.Credential.UsageSnapshot != nil {
+		stored = row.Credential.UsageSnapshot.Usage
 	}
-	if snapshot != nil && snapshot.ErrorClass == "" && snapshot.FetchedAt > 0 {
-		if row.Account.Platform == "anthropic" {
-			for _, window := range []*AccountUsageWindow{snapshot.FiveHour, snapshot.SevenDay, snapshot.SevenDayOpus} {
-				if window != nil && window.Utilization != nil && !math.IsNaN(*window.Utilization) && !math.IsInf(*window.Utilization, 0) && *window.Utilization >= 0 {
-					return common.GetPointer(max(0, 100-*window.Utilization))
-				}
+	var usage AccountUsageSnapshot
+	if len(stored) > 0 && common.Unmarshal(stored, &usage) == nil {
+		// A row whose last refresh failed still shows, and ranks by, its last
+		// known numbers.
+		usage.ErrorClass = ""
+		var lowest *float64
+		for _, bucket := range usage.QuotaSample(nil).Buckets {
+			var left float64
+			switch {
+			case bucket.Utilization != nil:
+				left = max(0, 100-*bucket.Utilization)
+			case bucket.Remaining != nil && bucket.Total != nil && *bucket.Total > 0:
+				left = *bucket.Remaining / *bucket.Total * 100
+			default:
+				continue
 			}
-		} else if row.Account.Platform == "openai" && snapshot.RateLimit != nil {
-			for _, window := range []*AccountCodexWindow{snapshot.RateLimit.PrimaryWindow, snapshot.RateLimit.SecondaryWindow} {
-				if window != nil && window.UsedPercent != nil && !math.IsNaN(*window.UsedPercent) && !math.IsInf(*window.UsedPercent, 0) && *window.UsedPercent >= 0 {
-					return common.GetPointer(max(0, 100-*window.UsedPercent))
-				}
+			if lowest == nil || left < *lowest {
+				lowest = &left
 			}
+		}
+		if lowest != nil {
+			return lowest
 		}
 	}
 	if row.Credential != nil {

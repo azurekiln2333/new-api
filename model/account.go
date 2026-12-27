@@ -598,18 +598,12 @@ func updateAccountTx(tx *gorm.DB, id int, input AccountInput) (*Account, error) 
 // the management projection starts masking only the replacement credential.
 // Redact while the old document is still available under the same row lock.
 func (account *Account) redactCredentialEchoes(previous, current map[string]common.RawMessage) error {
-	// The non-secret fields of a check-in site account (site URL, username,
-	// email, user ID, mode) are identity metadata, not secrets: they must not
-	// redact the account's own name or notes when they change.
 	secretValues := func(values map[string]common.RawMessage) []string {
 		out := []string{}
 		for key, value := range values {
-			if account.Platform == "newapi" || account.Platform == "sub2api" {
-				if accountCheckinMetadataKey(key) {
-					continue
-				}
+			if !AccountIdentityCredential(account.Platform, key) {
+				out = append(out, accountCredentialEchoValues(value)...)
 			}
-			out = append(out, accountCredentialEchoValues(value)...)
 		}
 		return out
 	}
@@ -642,12 +636,15 @@ func (account *Account) redactCredentialEchoes(previous, current map[string]comm
 	return nil
 }
 
-// accountCheckinMetadataKey reports whether a credential key of a check-in
-// site account is non-secret identity metadata rather than a secret.
-func accountCheckinMetadataKey(key string) bool {
+// AccountIdentityCredential reports whether a credential member says whose
+// account it is rather than how to sign in. The console shows these values, and
+// they never blank out the same words in the account's name, notes or extra.
+func AccountIdentityCredential(platform, key string) bool {
 	switch key {
-	case "site_url", "username", "email", "user_id", "auth_mode":
+	case "email", "email_address", "plan_type", "project_id", "type":
 		return true
+	case "site_url", "username", "user_id", "auth_mode":
+		return platform == "newapi" || platform == "sub2api"
 	}
 	return false
 }

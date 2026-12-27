@@ -208,6 +208,7 @@ func CreateAccount(c *gin.Context) {
 		accountError(c, err)
 		return
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	accountResponse(c, account)
 }
 
@@ -228,6 +229,7 @@ func UpdateAccount(c *gin.Context) {
 		accountError(c, err)
 		return
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	accountResponse(c, account)
 }
 
@@ -373,6 +375,7 @@ func BatchUpdateAccounts(c *gin.Context) {
 		accountError(c, err)
 		return
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	common.ApiSuccess(c, results)
 }
 
@@ -397,6 +400,7 @@ func BatchUpdateAccountCredentials(c *gin.Context) {
 		}
 		results = append(results, gin.H{"id": id, "success": err == nil, "message": message})
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	common.ApiSuccess(c, results)
 }
 
@@ -633,6 +637,7 @@ func ImportAccounts(c *gin.Context) {
 		// rows; the root middleware must not add a duplicate fallback event.
 		markAuditLogged(c)
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	if !accountAudit(c, "import", result.AccountCreated) {
 		return
 	}
