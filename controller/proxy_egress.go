@@ -58,6 +58,7 @@ type egressGroupResponse struct {
 	BoundChannelCount int64    `json:"bound_channel_count"`
 	// Kind, Selected and Direct describe the Clash behavior of a synced
 	// group so the node view can show the selection and the direct choice.
+	// Selected is the member in use: the picked one, or the default.
 	Kind                 string `json:"kind,omitempty"`
 	Selected             string `json:"selected,omitempty"`
 	Direct               bool   `json:"direct,omitempty"`
@@ -324,7 +325,9 @@ func GetEgressEndpoints(c *gin.Context) {
 	common.ApiSuccess(c, egressPage{Items: items, Total: total, Page: page, PageSize: size})
 }
 
-func buildEgressGroupResponse(c *gin.Context, group model.EgressGroup, runtimeByNode map[string]egressRuntime, bindingCounts model.EgressBindingCountSnapshot) (*egressGroupResponse, error) {
+// buildEgressGroupResponse keeps the default members it reads in defaults, by
+// subscription, so a list of groups reads each subscription once.
+func buildEgressGroupResponse(c *gin.Context, group model.EgressGroup, runtimeByNode map[string]egressRuntime, bindingCounts model.EgressBindingCountSnapshot, defaults map[int]map[string]string) (*egressGroupResponse, error) {
 	endpointIDs, err := model.EgressGroupEndpointIDs(c.Request.Context(), group.Id)
 	if err != nil {
 		return nil, err
@@ -334,6 +337,16 @@ func buildEgressGroupResponse(c *gin.Context, group model.EgressGroup, runtimeBy
 		Kind: group.Kind, Selected: group.Selected, Direct: group.Direct, SourceName: group.SourceName}
 	if group.SourceSubscriptionId > 0 {
 		view.SourceSubscriptionID = strconv.Itoa(group.SourceSubscriptionId)
+		if group.Kind == "select" && group.Selected == "" && !group.Direct {
+			members, loaded := defaults[group.SourceSubscriptionId]
+			if !loaded {
+				if members, err = service.DefaultGroupMembers(c.Request.Context(), group.SourceSubscriptionId); err != nil {
+					return nil, err
+				}
+				defaults[group.SourceSubscriptionId] = members
+			}
+			view.Selected = members[group.SourceNameKey]
+		}
 	}
 	type egressGroupMemberEntry struct {
 		id   int
@@ -388,8 +401,9 @@ func GetEgressGroups(c *gin.Context) {
 	}
 	runtimeByNode := egressRuntimeByNode(instances, common.GetTimestamp())
 	items := make([]egressGroupResponse, 0, len(groups))
+	defaults := map[int]map[string]string{}
 	for i := range groups {
-		view, err := buildEgressGroupResponse(c, groups[i], runtimeByNode, bindingCounts)
+		view, err := buildEgressGroupResponse(c, groups[i], runtimeByNode, bindingCounts, defaults)
 		if err != nil {
 			proxyWriteError(c, err)
 			return
@@ -572,7 +586,7 @@ func writeEgressGroupResponse(c *gin.Context, group model.EgressGroup) bool {
 		proxyWriteError(c, err)
 		return false
 	}
-	response, err := buildEgressGroupResponse(c, group, egressRuntimeByNode(instances, common.GetTimestamp()), bindingCounts)
+	response, err := buildEgressGroupResponse(c, group, egressRuntimeByNode(instances, common.GetTimestamp()), bindingCounts, map[int]map[string]string{})
 	if err != nil {
 		proxyWriteError(c, err)
 		return false

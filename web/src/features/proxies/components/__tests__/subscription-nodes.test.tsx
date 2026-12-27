@@ -159,7 +159,7 @@ beforeEach(() => {
           group_names: ['Streaming', 'Auto', 'Asia'],
           chain_next: 'Front node',
         }),
-        node(12, 'HK 10', { type: 'vmess' }),
+        node(12, 'HK 10', { type: 'vmess', chain_next: 'Streaming' }),
         node(13, 'US 2', {
           type: 'trojan',
           supported: false,
@@ -309,6 +309,10 @@ test('a row shows its status, latency, groups and the node or group it goes thro
   expect(ready.getByText('Available')).toBeVisible()
   expect(ready.getByText('62 ms · Hong Kong')).toBeVisible()
   expect(ready.getByText('Via group Streaming (current HK 10)')).toBeVisible()
+  // The selected member of the group it dials through is this node itself.
+  expect(
+    within(await findRow('HK 10')).getByText('Via group Streaming')
+  ).toBeVisible()
   expect(
     within(await findRow('JP 1')).getByText('Available on 4/4 instances')
   ).toBeVisible()

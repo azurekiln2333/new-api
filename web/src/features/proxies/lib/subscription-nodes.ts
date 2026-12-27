@@ -143,7 +143,11 @@ export function chainLabel(
   const group = groups.get(node.chain_next)
   if (!group) return t('Via {{name}}', { name: node.chain_next })
   const member = selectedMember(group)
-  if (!member) return t('Via group {{group}}', { group: group.name })
+  // A node inside its own front group never dials through itself: the engine
+  // uses the next member, so there is no current member to name here.
+  if (!member || member === node.name) {
+    return t('Via group {{group}}', { group: group.name })
+  }
   if (member === 'DIRECT') {
     return t('Via group {{group}} (current Direct)', { group: group.name })
   }

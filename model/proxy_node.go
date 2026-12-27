@@ -365,6 +365,24 @@ func ListProxyNodeGroups(ctx context.Context, subscriptionId int) ([]ProxyNode, 
 	return rows, nil
 }
 
+// SupportedProxyNodeNames returns the nodes and groups of a subscription the
+// engine can run, by name and without their sealed configuration.
+func SupportedProxyNodeNames(ctx context.Context, subscriptionId int) (map[string]bool, error) {
+	if subscriptionId <= 0 || DB == nil {
+		return nil, ErrProxyInvalid
+	}
+	var names []string
+	if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Model(&ProxyNode{}).
+		Where("subscription_id = ? AND supported = ?", subscriptionId, true).Pluck("name", &names).Error != nil {
+		return nil, ErrProxyStorage
+	}
+	supported := make(map[string]bool, len(names))
+	for _, name := range names {
+		supported[name] = true
+	}
+	return supported, nil
+}
+
 // GetProxySubscriptionPlan loads every node and group of a subscription plus the
 // member picked for each select group, keyed by the group name in the source.
 func GetProxySubscriptionPlan(ctx context.Context, subscriptionId int) ([]ProxyNode, map[string]string, error) {

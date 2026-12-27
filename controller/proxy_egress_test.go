@@ -395,8 +395,10 @@ func TestManagedProxyNodesListsGroupRowsWithTheirMembers(t *testing.T) {
 proxies:
   - {name: Front, type: ss, server: front.example.com, port: 443, cipher: aes-256-gcm, password: synthetic-group-password}
   - {name: Exit, type: ss, server: exit.example.com, port: 443, cipher: aes-256-gcm, password: synthetic-group-password}
+  - {name: Broken, type: future-transport, password: synthetic-group-password}
 proxy-groups:
-  - {name: Pick, type: select, proxies: [Front, Exit]}
+  - {name: Pick, type: select, proxies: [Broken, Front, Exit]}
+  - {name: Auto, type: url-test, proxies: [Front, Exit]}
 `),
 	})
 	require.NoError(t, err)
@@ -422,12 +424,37 @@ proxy-groups:
 		return result
 	}
 
-	assert.ElementsMatch(t, []string{"Front", "Exit"}, names(list("")), "groups stay out of the node list")
+	assert.ElementsMatch(t, []string{"Front", "Exit", "Broken"}, names(list("")), "groups stay out of the node list")
 	groups := list("?kind=group")
-	assert.Equal(t, []string{"Pick"}, names(groups))
-	assert.Contains(t, groups.Body.String(), `"members":["Front","Exit"]`)
+	assert.Equal(t, []string{"Pick", "Auto"}, names(groups))
+	assert.Contains(t, groups.Body.String(), `"members":["Broken","Front","Exit"]`)
 	assert.Contains(t, groups.Body.String(), `"engine_status"`)
 	assert.Equal(t, http.StatusBadRequest, list("?kind=other").Code)
+
+	// The exit list names the member each manual group runs, picked or not.
+	exitGroups := func() map[string]egressGroupResponse {
+		response := adminUserRequest(http.MethodGet, "/api/proxy/egress/groups", "", "", identity, common.RoleRootUser, nil, GetEgressGroups)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var page struct {
+			Items []egressGroupResponse `json:"items"`
+		}
+		require.NoError(t, common.Unmarshal(decodeProxyEgressResponse(t, response).Data, &page))
+		byName := make(map[string]egressGroupResponse, len(page.Items))
+		for _, item := range page.Items {
+			byName[item.Name] = item
+		}
+		return byName
+	}
+	pick := exitGroups()["Pick"]
+	assert.Equal(t, "Front", pick.Selected, "the first member the engine can run is in use until one is picked")
+	assert.Empty(t, exitGroups()["Auto"].Selected, "an automatic group has no manual member")
+	_, err = model.SelectEgressGroupMember(t.Context(), mustProxyEgressID(t, pick.ID), "Exit", false)
+	require.NoError(t, err)
+	assert.Equal(t, "Exit", exitGroups()["Pick"].Selected)
+	_, err = model.SelectEgressGroupMember(t.Context(), mustProxyEgressID(t, pick.ID), "DIRECT", true)
+	require.NoError(t, err)
+	assert.True(t, exitGroups()["Pick"].Direct)
+	assert.Equal(t, "DIRECT", exitGroups()["Pick"].Selected)
 }
 
 // A node's listener is tested from its node row, so the proxy list can leave the

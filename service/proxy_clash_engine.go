@@ -32,6 +32,35 @@ func ProxyGroupMembers(node *model.ProxyNode) ([]string, error) {
 	return config.Members, nil
 }
 
+// DefaultGroupMembers returns the member each manual group of a subscription
+// runs until an administrator picks one, keyed like EgressGroup.SourceNameKey.
+// It is the first usable member, as in clashGraph.members.
+func DefaultGroupMembers(ctx context.Context, subscriptionID int) (map[string]string, error) {
+	groups, err := model.ListProxyNodeGroups(ctx, subscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	supported, err := model.SupportedProxyNodeNames(ctx, subscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	defaults := make(map[string]string, len(groups))
+	for i := range groups {
+		if groups[i].Type != "select" {
+			continue
+		}
+		// The engine leaves a group it cannot open empty, so it has no default.
+		members, _ := ProxyGroupMembers(&groups[i])
+		for _, member := range members {
+			if supported[member] && !clashGroupTargetBuiltin(member) {
+				defaults[model.EgressGroupNameKey(groups[i].Name)] = member
+				break
+			}
+		}
+	}
+	return defaults, nil
+}
+
 func openClashGroupConfig(node *model.ProxyNode) (*clashGroupConfig, error) {
 	plain, err := node.OpenConfig()
 	if err != nil {
