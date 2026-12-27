@@ -1,13 +1,7 @@
 import { expect, test, type Page, type Request } from '@playwright/test'
 
+import { accountFilters } from './helpers/accounts'
 import { loginAsRoot } from './helpers/auth'
-
-// Refresh usage and Create account stay in the header; CPA sources, Import and
-// Export live behind the header More menu. Once rows are selected the bulk
-// toolbar also renders a More button, and the header comes first in the DOM.
-async function openHeaderMore(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'More', exact: true }).first().click()
-}
 
 /** Saving a management key is authorized by the signed-in session alone. */
 async function saveCpaSource(page: Page): Promise<void> {
@@ -234,9 +228,10 @@ for (const width of [1440, 390]) {
       const rowRole = width === 390 ? 'group' : 'row'
       const row = page.getByRole(rowRole, { name: /Synthetic CPA Claude/ })
       await expect(row).toBeVisible()
-      await expect(row.getByText('CPA · Primary CPA', { exact: true })).toBeVisible()
-      await expect(row.getByText('Usage has not been fetched', { exact: true })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Create account', exact: true })).toBeVisible()
+      await expect(row.getByText('Primary CPA', { exact: true })).toBeVisible()
+      // The server reads the usage of a new credential on its own.
+      await expect(row.getByText('Waiting for the first refresh', { exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Add credential', exact: true }).first()).toBeVisible()
       // Design 12-24 rule 4: CPA rows are icon-only buttons named by their
       // aria-label; rule 9: at 390 each row is a single-column card.
       const claudeRefresh = row.getByRole('button', { name: 'Refresh usage for Synthetic CPA Claude', exact: true })
@@ -270,8 +265,8 @@ for (const width of [1440, 390]) {
 
       // Open CPA sources dialog, add a SECOND CPA source, and test BEFORE saving
       // and then save it; neither step asks for a verification.
-      await openHeaderMore(page)
-      await page.getByRole('menuitem', { name: 'CPA sources (1)', exact: true }).click()
+      // The sources open next to the source filter.
+      await accountFilters(page).getByRole('button', { name: 'Manage sources (1)', exact: true }).click()
       let dialog = page.getByRole('dialog', { name: 'CPA sources', exact: true })
       await dialog.getByRole('button', { name: 'Add CPA source', exact: true }).click()
       dialog = page.getByRole('dialog', { name: 'Add CPA source', exact: true })
@@ -294,7 +289,7 @@ for (const width of [1440, 390]) {
       // Both CPA sources now appear together in the unified table.
       const secondRow = page.getByRole(rowRole, { name: /Synthetic CPA Codex/ })
       await expect(secondRow).toBeVisible()
-      await expect(secondRow.getByText('CPA · cpa.azurekiln.cn', { exact: true })).toBeVisible()
+      await expect(secondRow.getByText('cpa.azurekiln.cn', { exact: true })).toBeVisible()
       await expect(secondRow.getByRole('button', { name: 'Refresh usage for Synthetic CPA Codex', exact: true })).toHaveAttribute('aria-label', 'Refresh usage for Synthetic CPA Codex')
       await expect(secondRow.getByRole('button', { name: 'Manage source', exact: true })).toHaveAttribute('aria-label', 'Manage source')
 
@@ -434,7 +429,7 @@ test('mixed account pages fill the last local page before continuing with CPA ro
   const next = page.getByRole('button', { name: 'Go to next page', exact: true })
   const rows = page.getByRole('row', { name: /^(Details #\d+: Local|CPA) row / })
   await expect(page.getByRole('group', { name: 'Account statistics', exact: true }).getByRole('button', { name: 'All 41', exact: true })).toBeVisible()
-  await expect(page.getByText('Statistics cover all matching credentials', { exact: true })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toHaveAttribute('title', 'Statistics cover all matching credentials')
   await expect(rows).toHaveCount(20)
   await expect(rows.last()).toHaveAccessibleName('Details #20: Local row 20')
   await next.click()

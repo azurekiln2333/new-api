@@ -3,6 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import type { Page, TestInfo } from '@playwright/test'
 
+import {
+  addCredential,
+  openAccountExport,
+  reasonLines,
+  showMoreFilters,
+} from './helpers/accounts'
 import { apiRequest } from './helpers/api'
 import { loginAs, loginAsRoot, sessionHeaders } from './helpers/auth'
 
@@ -15,12 +21,6 @@ async function attachPage(
     body: await page.screenshot({ animations: 'disabled' }),
     contentType: 'image/png',
   })
-}
-
-async function openHeaderMore(page: Page): Promise<void> {
-  // The header renders before the table, so its More trigger is first; a
-  // selected row adds a second More button to the bulk toolbar.
-  await page.getByRole('button', { name: 'More', exact: true }).first().click()
 }
 
 async function openRowMore(
@@ -87,13 +87,15 @@ for (const width of [1440, 390]) {
       const codexIDs = new Set<number>()
       // Only usage is mocked. Account persistence, authentication, step-up,
       // import/export and cleanup all use the real embedded application APIs.
+      // The server also reads a new account's usage on its own, and with these
+      // synthetic tokens that read fails; a later time keeps the mocked numbers.
       await page.route(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/, async (route) => {
         const body = route.request().postDataJSON() as { ids?: number[] }
         const ids = body.ids ?? []
         const items = ids.map((id) => {
           let windows: Record<string, unknown> = { five_hour: { utilization: 14, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 65 }, seven_day_opus: { utilization: 0 } }
           if (codexIDs.has(id)) windows = { rate_limit: { primary_window: { used_percent: 21, limit_window_seconds: 18000, reset_at: 1900000000 }, secondary_window: { used_percent: 48, limit_window_seconds: 604800, reset_at: 1900000001 } } }
-          return { id, kind: 'local', success: true, usage_snapshot: { fetched_at: Math.floor(Date.now() / 1000), ...windows } }
+          return { id, kind: 'local', success: true, usage_snapshot: { fetched_at: Math.floor(Date.now() / 1000) + 600, ...windows } }
         })
         await route.fulfill({ json: { success: true, data: items } })
       })
@@ -101,7 +103,7 @@ for (const width of [1440, 390]) {
       try {
         await page.goto('/accounts')
         await expect(page.getByRole('heading', { name: 'Accounts', exact: true })).toBeVisible()
-        await page.getByRole('button', { name: 'Create account', exact: true }).click()
+        await addCredential(page, 'Local account')
         const drawer = page.getByRole('dialog', { name: 'Create account', exact: true })
         await drawer.getByRole('button', { name: 'Next step', exact: true }).click()
         await drawer.getByLabel('Access token', { exact: true }).fill('synthetic-e2e-account-access')
@@ -152,8 +154,9 @@ for (const width of [1440, 390]) {
           // The identity sits on the card's first row, ahead of the action row.
           const titleBox = (await row.getByText(name, { exact: true }).boundingBox())!
           expect(titleBox.y + titleBox.height).toBeLessThanOrEqual(boxes[0].y)
-          // A new account has no usage yet, and the card says so.
-          await expect(row.getByText('Usage has not been fetched', { exact: true })).toBeVisible()
+          // A new account waits for the usage the server reads on its own; with
+          // this synthetic token that read fails and the card says why.
+          await expect(row.getByText('Waiting for the first refresh', { exact: true }).or(reasonLines(row)).first()).toBeVisible()
           expect(await row.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
         }
         await editButton.click()
@@ -189,13 +192,12 @@ for (const width of [1440, 390]) {
         // Design 12-24 header: [刷新用量] [添加凭证 ▾] [⋯]; the add-credential
         // menu holds the local account, import and CPA node entries.
         await expect(page.getByRole('button', { name: 'Refresh usage', exact: true })).toBeVisible()
-        await expect(page.getByRole('button', { name: 'Create account', exact: true })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Add credential', exact: true }).first()).toBeVisible()
         await expect(page.getByRole('button', { name: 'More', exact: true }).first()).toBeVisible()
         // Server statistics cover all matching credentials, not just the page.
         await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toBeVisible()
-        await expect(page.getByText('Statistics cover all matching credentials', { exact: true })).toBeVisible()
-        await openHeaderMore(page)
-        await page.getByRole('menuitem', { name: 'Import accounts', exact: true }).click()
+        await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toHaveAttribute('title', 'Statistics cover all matching credentials')
+        await addCredential(page, 'Import accounts')
         const importDialog = page.getByRole('dialog', { name: 'Import accounts', exact: true })
         const payload = { type: 'sub2api-data', version: 1, exported_at: '2026-01-02T03:04:05Z', proxies: [{ proxy_key: 'http|synthetic.invalid|8080||synthetic-proxy-password', name: 'synthetic-proxy', protocol: 'http', host: 'synthetic.invalid', port: 8080, password: 'synthetic-proxy-password', status: 'active', expires_at: 1900000000, fallback_mode: 'direct', expiry_warn_days: 7 }], accounts: [{ name: importedName, platform: 'anthropic', type: 'oauth', credentials: { access_token: 'synthetic-e2e-import-access', nested: { enabled: false } }, proxy_key: 'http|synthetic.invalid|8080||synthetic-proxy-password', notes: 'preserved import note', concurrency: 0, priority: 0, rate_multiplier: 0, auto_pause_on_expired: false }, { name: codexName, platform: 'openai', type: 'oauth', credentials: { access_token: 'synthetic-e2e-codex-access', account_id: 'synthetic-e2e-codex-id' }, concurrency: 3, priority: 50 }] }
         await importDialog.getByLabel('sub2api JSON file').setInputFiles({ name: 'synthetic-sub2api.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(payload)) })
@@ -212,8 +214,7 @@ for (const width of [1440, 390]) {
         await codexRow.getByRole('button', { name: `Refresh usage for ${codexName}`, exact: true }).click()
         await expect(codexRow.getByRole('progressbar', { name: '5h', exact: true })).toHaveAttribute('aria-valuenow', '21')
         await attachPage(page, testInfo, `accounts-list-${width}-${theme}`)
-        await openHeaderMore(page)
-        await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
+        await openAccountExport(page)
         const exportDialog = page.getByRole('dialog', { name: 'Export credential files', exact: true })
         await exportDialog.getByRole('button', { name: 'Export credentials', exact: true }).click()
         const confirmExport = page.getByRole('alertdialog', { name: 'Export account credentials?' })
@@ -268,11 +269,12 @@ for (const width of [1440, 390]) {
         await page.unroute(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/)
         await page.route(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/, (route) => {
           const body = route.request().postDataJSON() as { ids?: number[] }
-          const items = (body.ids ?? []).map((id) => ({ id, kind: 'local', success: true, usage_snapshot: { fetched_at: Math.floor(Date.now() / 1000), error_class: 'auth', message: 'Access token expired' } }))
+          const items = (body.ids ?? []).map((id) => ({ id, kind: 'local', success: true, usage_snapshot: { fetched_at: Math.floor(Date.now() / 1000) + 1200, error_class: 'auth', message: 'Access token expired' } }))
           return route.fulfill({ json: { success: true, data: items } })
         })
         await row.getByRole('button', { name: `Refresh usage for ${name}`, exact: true }).click()
-        await expect(row.getByRole('alert')).toHaveText('Access token expired')
+        // The reason is one line that opens to the whole text.
+        await expect(row.getByRole('button', { name: 'Access token expired', exact: true })).toBeVisible()
         await expect(row).not.toContainText('CPA credential refresh failed')
         await expect(row).not.toContainText(`#${created!.id}`)
         await openRowMore(page, row, name)
@@ -434,7 +436,7 @@ for (const width of [1440, 390]) {
         await expect(lastRow).toBeVisible()
         await lastRow.getByText(last.name, { exact: true }).click()
         const details = page.getByRole('dialog', { name: 'Account details', exact: true })
-        await expect(details.getByText('Expires', { exact: true }).locator('..')).toContainText('2030-03-17')
+        await expect(details.getByText('Expires at', { exact: true }).locator('..')).toContainText('2030-03-17')
         await expect(details.getByText('Pause on account expiry', { exact: true }).locator('..')).toContainText('Disabled')
         await page.keyboard.press('Escape')
         const sessions = await apiRequest<{ sid: string; current: boolean }[]>(page, '/api/user/sessions')
@@ -530,11 +532,12 @@ for (const width of [1440, 390]) {
           expect(cardBox.x).toBeGreaterThanOrEqual(0)
           expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width)
           expect(await pinnedRow.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
-          const bar = pinnedRow.getByText('Usage has not been fetched', { exact: true })
-          await expect(bar).toBeVisible()
-          const barBox = (await bar.boundingBox())!
-          expect(barBox.width).toBeGreaterThan(0)
-          expect(barBox.x + barBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
+          // An API key has no usage to show; its status stays inside the card.
+          const status = pinnedRow.getByText('Healthy', { exact: true })
+          await expect(status).toBeVisible()
+          const statusBox = (await status.boundingBox())!
+          expect(statusBox.width).toBeGreaterThan(0)
+          expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
           const checkboxBox = (await pinnedRow.getByRole('checkbox').first().boundingBox())!
           const moreBox = (await pinButton.boundingBox())!
           expect(checkboxBox.x).toBeGreaterThanOrEqual(cardBox.x)
@@ -591,6 +594,7 @@ for (const width of [1440, 390]) {
         await openRowMore(page, reloadedRow, pinnedItem.name)
         await page.getByRole('menuitem', { name: 'Hide', exact: true }).click()
         await expect(reloadedRow).toHaveCount(0)
+        await showMoreFilters(page)
         await visibilityControl().click()
         await page.getByRole('option', { name: 'All', exact: true }).click()
         await page.keyboard.press('Escape')
@@ -598,9 +602,9 @@ for (const width of [1440, 390]) {
         await expect(page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })).toBeVisible()
         await expect(visibilityTrigger()).toContainText('All')
         await visibilityControl().click()
-        await page.getByRole('option', { name: 'Hidden', exact: true }).click()
+        await page.getByRole('option', { name: 'Hidden from list', exact: true }).click()
         await page.keyboard.press('Escape')
-        await expect(visibilityTrigger()).toContainText('Hidden')
+        await expect(visibilityTrigger()).toContainText('Hidden from list')
         const hiddenOnlyRow = page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })
         await expect(hiddenOnlyRow).toBeVisible()
         await expect(rowOf(plainItem)).toHaveCount(0)
@@ -643,7 +647,14 @@ for (const width of [1440, 390]) {
         await expect(tagsDialog).toHaveCount(0)
         const taggedPinnedRow = page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })
         const taggedGroupedRow = page.getByRole(rowRole, { name: `Details #${groupedItem.id}: ${groupedItem.name}`, exact: true })
-        await expect(taggedPinnedRow.getByText(batchTagValue, { exact: true })).toBeVisible()
+        if (width === 390) {
+          await expect(taggedPinnedRow.getByText(batchTagValue, { exact: true })).toBeVisible()
+        } else {
+          // A list row keeps one badge, here the group; the rest open from it.
+          await taggedPinnedRow.getByRole('button', { name: 'Show all tags', exact: true }).click()
+          await expect(page.locator('[data-slot=popover-content]').getByText(batchTagValue, { exact: true })).toBeVisible()
+          await page.keyboard.press('Escape')
+        }
         await expect(taggedGroupedRow.getByText(batchTagValue, { exact: true })).toBeVisible()
         await expect(rowOf(plainItem).getByText(batchTagValue, { exact: true })).toHaveCount(0)
 
@@ -672,6 +683,7 @@ for (const width of [1440, 390]) {
         await expect(rowOf(plainItem)).toHaveCount(0)
         await page.getByRole('button', { name: 'Reset', exact: true }).click()
         await expect(rowOf(plainItem)).toBeVisible()
+        await showMoreFilters(page)
         await page.getByRole('button', { name: 'Pinned', exact: true }).click()
         const pinnedOption = page.getByRole('option', { name: 'Pinned', exact: true })
         const pinnedFilter = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/account/credentials' && new URL(request.url()).searchParams.get('pinned') === 'true')

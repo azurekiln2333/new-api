@@ -10,9 +10,9 @@ import {
 
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
+import { expectNoSidewaysScroll } from './helpers/page-states'
 import {
   chooseSubscription,
-  expectNoSidewaysScroll,
   openSubscriptionImport,
   proxyTab,
 } from './helpers/proxies'

@@ -3,16 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import type { Download, Page } from '@playwright/test'
 
+import { addCredential, openAccountExport } from './helpers/accounts'
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
-
-// The header keeps Refresh usage and Create account inline; CPA sources, Import
-// and Export live behind the header More menu. The bulk toolbar also exposes a
-// More button when rows are selected, and the page header renders before the
-// table, so the header trigger is always the first one.
-async function openHeaderMore(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'More', exact: true }).first().click()
-}
 
 async function accountProof(page: Page, action: string, ids: number[]): Promise<string> {
   const result = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
@@ -63,8 +56,7 @@ for (const width of [1440, 390]) {
       const ids: number[] = []
       try {
         await page.goto('/accounts')
-        await openHeaderMore(page)
-        await page.getByRole('menuitem', { name: 'Import accounts', exact: true }).click()
+        await addCredential(page, 'Import accounts')
         let dialog = page.getByRole('dialog', { name: 'Import accounts', exact: true })
         await dialog.getByRole('combobox', { name: 'Import source', exact: true }).selectOption('cliproxy-auth-files')
         await dialog.getByLabel('Credential files', { exact: true }).setInputFiles([
@@ -87,8 +79,7 @@ for (const width of [1440, 390]) {
           const row = page.getByRole(width === 390 ? 'group' : 'row', { name: `Details #${account.id}: ${account.name}`, exact: true })
           await row.getByRole('checkbox').check()
         }
-        await openHeaderMore(page)
-        await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
+        await openAccountExport(page)
         const exportDialog = page.getByRole('dialog', { name: 'Export credential files', exact: true })
         await exportDialog.getByRole('combobox', { name: 'Credential export format', exact: true }).selectOption('cliproxy-auth-files')
         await exportDialog.getByRole('button', { name: 'Export credentials', exact: true }).click()
@@ -113,8 +104,7 @@ for (const width of [1440, 390]) {
         await expect(exportDialog).toHaveCount(0)
         expect(downloads).toHaveLength(1)
 
-        await openHeaderMore(page)
-        await page.getByRole('menuitem', { name: 'Import accounts', exact: true }).click()
+        await addCredential(page, 'Import accounts')
         dialog = page.getByRole('dialog', { name: 'Import accounts', exact: true })
         await dialog.getByRole('combobox', { name: 'Import source', exact: true }).selectOption('native-account-json')
         await expect(dialog.getByLabel('Credential files', { exact: true })).toHaveAttribute('accept', '.json,application/json')
@@ -128,8 +118,7 @@ for (const width of [1440, 390]) {
         expect(native).toBeDefined()
         ids.push(native!.id)
         await page.goto(`/accounts?filter=${encodeURIComponent(`${prefix}-native`)}`)
-        await openHeaderMore(page)
-        await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
+        await openAccountExport(page)
         await page.getByRole('combobox', { name: 'Credential export format', exact: true }).selectOption('native-account-json')
         await page.getByRole('button', { name: 'Export credentials', exact: true }).click()
         const nativeDownload = page.waitForEvent('download')
@@ -245,8 +234,7 @@ test('credential source ZIP rejection, verification cancellation and failed down
     await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'content-disposition': 'attachment; filename="codearts-4101.json"' }, body: '{"cloud_dragon_token":"synthetic-export"}' })
   })
   await page.goto('/accounts')
-  await openHeaderMore(page)
-  await page.getByRole('menuitem', { name: 'Import accounts', exact: true }).click()
+  await addCredential(page, 'Import accounts')
   const importDialog = page.getByRole('dialog', { name: 'Import accounts', exact: true })
   for (const source of ['native-account-json', 'cnb2api-panel', 'zcode2api']) {
     await importDialog.getByRole('combobox').selectOption(source)
@@ -257,8 +245,7 @@ test('credential source ZIP rejection, verification cancellation and failed down
   await importDialog.getByRole('combobox').selectOption('cliproxy-auth-files')
   await expect(importDialog.getByLabel('Credential files', { exact: true })).toHaveValue('')
   await importDialog.locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
-  await openHeaderMore(page)
-  await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
+  await openAccountExport(page)
   let dialog = page.getByRole('dialog', { name: 'Export credential files', exact: true })
   await dialog.getByRole('combobox').selectOption('codearts2api')
   await dialog.getByRole('button', { name: 'Export credentials', exact: true }).click()
@@ -287,8 +274,7 @@ test('credential source ZIP rejection, verification cancellation and failed down
   expect(proofs[1]).not.toBe('')
   expect(proofs[1] !== proofs[0]).toBe(true)
   expect(downloads).toHaveLength(1)
-  await openHeaderMore(page)
-  await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
+  await openAccountExport(page)
   await page.getByRole('combobox', { name: 'Credential export format', exact: true }).selectOption('codearts2api')
   await page.getByRole('button', { name: 'Export credentials', exact: true }).click()
   const lateRequest = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/account/export/credentials')
@@ -300,8 +286,7 @@ test('credential source ZIP rejection, verification cancellation and failed down
   expect(proofs[2]).not.toBe('')
   expect(new Set(proofs).size).toBe(3)
   await page.getByRole('dialog', { name: 'Export credential files', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click()
-  await openHeaderMore(page)
-  await page.getByRole('menuitem', { name: 'Export accounts', exact: true }).click()
+  await openAccountExport(page)
   await expect(page.getByRole('combobox', { name: 'Credential export format', exact: true })).toHaveValue('sub2api-data')
   releaseLate()
   await lateFinished

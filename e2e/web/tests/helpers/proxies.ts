@@ -59,14 +59,3 @@ export async function chooseSubscription(
     await expect(picker).toContainText(name)
   }
 }
-
-/** The page itself never scrolls sideways, whatever a list holds. */
-export async function expectNoSidewaysScroll(page: Page): Promise<void> {
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => document.documentElement.scrollWidth <= window.innerWidth
-      )
-    )
-    .toBe(true)
-}

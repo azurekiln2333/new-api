@@ -82,7 +82,8 @@ for (const width of [1440, 375]) {
           expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width)
           await expect(row.evaluate((element) => element.scrollWidth <= element.clientWidth)).resolves.toBe(true)
         }
-        await expect(row).toContainText('CNB')
+        // The platform is a logo; its name is the label.
+        await expect(row.locator('[data-slot=account-platform-icon]')).toHaveAttribute('aria-label', 'CNB')
         await expect(row).toContainText('Unknown')
         await expect(row).not.toContainText('synthetic-workspace-api-key')
 

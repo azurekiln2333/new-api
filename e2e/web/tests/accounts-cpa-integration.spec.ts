@@ -175,7 +175,7 @@ integration('CPA usage survives a page reload and non-codex platforms show numbe
   // Design 12-24: statistics come from the server over all matching
   // credentials, across local accounts and CPA sources.
   await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toBeVisible()
-  await expect(page.getByText('Statistics cover all matching credentials', { exact: true })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toHaveAttribute('title', 'Statistics cover all matching credentials')
 
   // The usage values come from the fixed samples on the fake CPA upstream.
   // Every platform except claude/codex uses quota buckets instead of windows.
@@ -233,7 +233,7 @@ integration('mixed local and CPA selection toggles both and names the failure', 
   // Design 12-24: statistics are the server's counts over all matching
   // credentials, not the counts of the current page.
   await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toBeVisible()
-  await expect(page.getByText('Statistics cover all matching credentials', { exact: true })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toHaveAttribute('title', 'Statistics cover all matching credentials')
   const kimiRow = page.getByRole('row', { name: /kimi\.json/ })
   const xaiRow = page.getByRole('row', { name: /xai\.json/ })
   // Design 12-24 rule 4: the local row keeps its icon-only Edit action, and
@@ -278,7 +278,7 @@ integration('mixed local and CPA selection toggles both and names the failure', 
   await page.reload()
   await expect(localRow.getByText('Disabled', { exact: true })).toBeVisible()
   await expect(page.getByRole('row', { name: /kimi\.json/ }).getByText('Disabled', { exact: true })).toBeVisible()
-  await expect(page.getByRole('row', { name: /xai\.json/ }).getByText('Active', { exact: true })).toBeVisible()
+  await expect(page.getByRole('row', { name: /xai\.json/ }).getByText('Healthy', { exact: true })).toBeVisible()
 })
 
 integration('batch edit persists after a reload', async ({ backend }) => {
@@ -298,6 +298,12 @@ integration('batch edit persists after a reload', async ({ backend }) => {
   const more = row.getByRole('button', { name: 'More actions for Batch edit target', exact: true })
   await expect(more).toHaveAttribute('aria-label', 'More actions for Batch edit target')
   await expect(more).toHaveText('')
+  // Scheduling numbers are a column the administrator turns on; the choice
+  // stays after a reload.
+  await page.getByRole('button', { name: 'View', exact: true }).click()
+  await page.getByRole('menuitemcheckbox', { name: 'Scheduling', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(row.getByText('P', { exact: true })).toBeVisible()
   await row.getByRole('checkbox').first().check()
   await page.getByRole('button', { name: 'Batch edit', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Batch edit', exact: true })
