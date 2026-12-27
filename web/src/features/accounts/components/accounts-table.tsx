@@ -1,6 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, useRouterState } from '@tanstack/react-router'
-import type { RowSelectionState, VisibilityState } from '@tanstack/react-table'
+import { getRouteApi } from '@tanstack/react-router'
+import {
+  functionalUpdate,
+  type OnChangeFn,
+  type RowSelectionState,
+  type VisibilityState,
+} from '@tanstack/react-table'
 import { Server } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -11,6 +16,7 @@ import {
   DataTablePage,
   DataTableRow,
   DataTableViewModeToggle,
+  readColumnVisibility,
   useDataTable,
   useDataTableViewMode,
 } from '@/components/data-table'
@@ -31,6 +37,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { SHOWN_IN_PLACE } from '@/lib/query-client'
 import { getServerErrorMessage } from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
 
 import {
   batchRefreshAccountUsage,
@@ -124,6 +131,7 @@ import { CpaSourcesDialog } from './cpa-sources-dialog'
 const route = getRouteApi('/_authenticated/accounts/')
 const emptyCpaSources: CpaSource[] = []
 const ACCOUNTS_VIEW_MODE_STORAGE_KEY = 'accounts:view-mode'
+const ACCOUNTS_COLUMNS_STORAGE_KEY = 'accounts:column-visibility'
 const REFRESH_BATCH_SIZE = 100
 /** How often the list looks for a first usage the server is still fetching. */
 const FIRST_USAGE_POLL_MS = 15_000
@@ -179,15 +187,6 @@ function refreshEntryKey(
 }
 
 export function AccountsTable() {
-  const search = route.useSearch()
-  const locationKey = useRouterState({
-    select: (state) => state.location.state.__TSR_key,
-  })
-  const pageKey = JSON.stringify([locationKey, search])
-  return <AccountsTableContent key={pageKey} />
-}
-
-function AccountsTableContent() {
   const { t } = useTranslation()
   const client = useQueryClient()
   const scope = useAccountRequestScope()
@@ -232,7 +231,6 @@ function AccountsTableContent() {
     storageKey: ACCOUNTS_VIEW_MODE_STORAGE_KEY,
     defaultMode: 'table',
   })
-  const refreshRequest = useRef<ReturnType<typeof scope.begin> | null>(null)
   const [refreshingRowIds, setRefreshingRowIds] = useState<Set<string>>(
     () => new Set()
   )
@@ -302,8 +300,11 @@ function AccountsTableContent() {
     }
   }, [])
 
+  const search = route.useSearch()
+  // The browser's back button changes only the address, so the address decides.
+  const keyword = typeof search.filter === 'string' ? search.filter : ''
   const state = useTableUrlState({
-    search: route.useSearch(),
+    search,
     navigate: route.useNavigate(),
     pagination: { defaultPageSize: 20 },
     globalFilter: { enabled: true, key: 'filter' },
@@ -347,7 +348,7 @@ function AccountsTableContent() {
   const params = {
     p: pageIndex + 1,
     page_size: pageSize,
-    keyword: state.globalFilter,
+    keyword,
     platform: filters.platform,
     type: filters.type,
     status: serverStatusFilter || undefined,
@@ -364,8 +365,37 @@ function AccountsTableContent() {
   const sourceScopeFilter = sourceFilter || 'all'
   const selectionScope = JSON.stringify({ ...params, sourceScopeFilter })
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
+  // A selection belongs to the list it was made in; coming back to that list
+  // starts without one.
+  const [shownScope, setShownScope] = useState(selectionScope)
+  if (shownScope !== selectionScope) {
+    setShownScope(selectionScope)
+    setRowSelection({})
+  }
+  // Another page or filter starts at its first row. Phones scroll the whole
+  // column, wider screens only the rows.
+  const listRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    list.scrollTop = 0
+    list
+      .querySelector('[data-details-row-id]')
+      ?.scrollIntoView?.({ block: 'center' })
+  }, [selectionScope])
   // Only what the administrator chose; the rest follows what the rows hold.
-  const [chosenColumns, setChosenColumns] = useState<VisibilityState>({})
+  const [chosenColumns, setChosenColumns] = useState<VisibilityState>(() =>
+    readColumnVisibility(ACCOUNTS_COLUMNS_STORAGE_KEY)
+  )
+  const chooseColumns: OnChangeFn<VisibilityState> = (updater) => {
+    const next = functionalUpdate(updater, chosenColumns)
+    setChosenColumns(next)
+    try {
+      localStorage.setItem(ACCOUNTS_COLUMNS_STORAGE_KEY, JSON.stringify(next))
+    } catch {
+      // Without storage the choice lasts as long as the page.
+    }
+  }
   const [awaitingUsage, setAwaitingUsage] = useState(false)
 
   const cpaSourcesQuery = useQuery({
@@ -416,6 +446,12 @@ function AccountsTableContent() {
     enabled: isRoot,
     retry: false,
     refetchInterval: awaitingUsage ? FIRST_USAGE_POLL_MS : false,
+    // The rows on screen stay until the next ones are here, but never those of
+    // another viewer.
+    placeholderData: (previous, query) =>
+      scope.queryKey.every((part, index) => query?.queryKey[index] === part)
+        ? previous
+        : undefined,
     meta: SHOWN_IN_PLACE,
   })
   const credentials = credentialsQuery.data
@@ -922,8 +958,6 @@ function AccountsTableContent() {
   const refresh = useMutation({
     mutationFn: async (items: (number | CpaUsageItem)[]) => {
       const owner = scope.begin()
-      refreshRequest.current?.abort()
-      refreshRequest.current = owner
       let done = 0
       let failed = 0
       try {
@@ -971,17 +1005,15 @@ function AccountsTableContent() {
         }
         if (owner.isCurrent()) {
           await client.invalidateQueries({ queryKey: scope.queryKey })
-          setRefreshFeedback((previous) =>
-            previous ? { ...previous, running: false } : previous
-          )
         }
       } finally {
+        // An aborted refresh has no result to report.
+        if (!owner.isCurrent()) setRefreshFeedback(null)
         owner.finish()
       }
     },
     meta: { errorToast: false },
   })
-  useEffect(() => () => refreshRequest.current?.abort(), [selectionScope])
 
   const refreshOne = useCallback(
     async (row: UnifiedAccountRow) => {
@@ -1260,6 +1292,7 @@ function AccountsTableContent() {
     data: displayedRows,
     columns,
     ...state,
+    globalFilter: keyword,
     pagination: { pageIndex, pageSize },
     ensurePageInRange:
       credentialsQuery.isSuccess && !credentialsQuery.isFetching
@@ -1282,7 +1315,7 @@ function AccountsTableContent() {
       ...chosenColumns,
       ...hiddenFilterColumns,
     },
-    onColumnVisibilityChange: setChosenColumns,
+    onColumnVisibilityChange: chooseColumns,
   })
 
   const selectedRows = table
@@ -1577,11 +1610,12 @@ function AccountsTableContent() {
   }
   const nothingYet =
     credentialsQuery.isSuccess &&
+    !credentialsQuery.isPlaceholderData &&
     cpaSourcesQuery.isSuccess &&
     cpaSources.length === 0 &&
     totalCount === 0 &&
     statCounts.all + statCounts.hidden === 0 &&
-    !state.globalFilter &&
+    !keyword &&
     state.columnFilters.length === 0
   const setSort = (sort: AccountSortKey) =>
     state.onColumnFiltersChange((previous) => {
@@ -1600,6 +1634,7 @@ function AccountsTableContent() {
 
   let content = (
     <div
+      ref={listRef}
       className='flex h-full min-h-0 flex-col gap-3 max-sm:overflow-y-auto'
       onClick={details.onClick}
       onKeyDown={details.onKeyDown}
@@ -1642,6 +1677,7 @@ function AccountsTableContent() {
           className='max-sm:shrink-0 sm:flex-1'
           fixedHeight={!isMobileViewport}
           isLoading={credentialsQuery.isPending}
+          isFetching={credentialsQuery.isPlaceholderData}
           emptyTitle={t('No accounts found')}
           emptyDescription={t(
             'Create or import an account, or add a CPA source to view plan usage.'
@@ -1657,7 +1693,12 @@ function AccountsTableContent() {
               rowProps={rowProps(row.original)}
             />
           )}
-          cardGridClassName='grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3'
+          cardGridClassName={cn(
+            'grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3',
+            isMobileViewport &&
+              credentialsQuery.isPlaceholderData &&
+              'pointer-events-none opacity-60'
+          )}
           toolbar={
             <>
               <FilterCard

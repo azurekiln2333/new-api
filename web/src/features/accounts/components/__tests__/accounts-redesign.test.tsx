@@ -674,6 +674,109 @@ test('a first usage the server is still fetching appears without a click', async
   }
 })
 
+test('searching and filtering keep the page as it is while new rows load', async () => {
+  const user = userEvent.setup()
+  const answers: (() => void)[] = []
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/credentials') {
+      const params = (options?.params ?? {}) as Record<string, unknown>
+      if (!params.keyword) return credentialsResponse([localRow(localAccount)])
+      await new Promise<void>((resolve) => answers.push(resolve))
+      return credentialsResponse([
+        localRow({ ...localAccount, id: 18, name: 'Found Claude' }),
+      ])
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts()
+  await screen.findByRole('row', { name: /Local Claude/ })
+
+  const search = screen.getByPlaceholderText('Filter by name...')
+  await user.type(search, 'found')
+  await waitFor(() => expect(answers).toHaveLength(1))
+  expect(screen.getByRole('row', { name: /Local Claude/ })).toBeVisible()
+  expect(screen.getByRole('button', { name: /^All/ })).toHaveTextContent('1')
+  answers[0]()
+  expect(await screen.findByRole('row', { name: /Found Claude/ })).toBeVisible()
+  expect(search).toHaveFocus()
+  expect(search).toHaveValue('found')
+
+  await user.click(screen.getByRole('button', { name: 'Expand' }))
+  await user.click(screen.getByRole('button', { name: 'Type' }))
+  await user.click(await screen.findByRole('option', { name: 'OAuth' }))
+  await waitFor(() => expect(answers).toHaveLength(2))
+  expect(
+    get.mock.calls
+      .filter(([url]) => url === '/api/account/credentials')
+      .at(-1)?.[1]?.params
+  ).toMatchObject({ keyword: 'found', type: 'oauth' })
+  // The filters that were opened stay open for the next choice.
+  expect(screen.getByRole('button', { name: 'Status' })).toBeVisible()
+  answers[1]()
+})
+
+test('a chosen column stays on the next page and after a reload', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
+    if (url === '/api/account/credentials') {
+      const params = (options?.params ?? {}) as Record<string, unknown>
+      const response = credentialsResponse([
+        localRow(
+          params.p === 2
+            ? { ...localAccount, id: 18, name: 'Second Claude' }
+            : localAccount
+        ),
+      ])
+      response.data.data.total = 2
+      return response
+    }
+    if (url === '/api/cpa/sources') return { data: { success: true, data: [] } }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts({ pageSize: '1' })
+  await screen.findByRole('row', { name: /Local Claude/ })
+  await user.click(screen.getByRole('button', { name: 'View' }))
+  await user.click(
+    await screen.findByRole('menuitemcheckbox', { name: 'Scheduling' })
+  )
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+  await screen.findByRole('row', { name: /Second Claude/ })
+  expect(screen.getByRole('columnheader', { name: 'Scheduling' })).toBeVisible()
+
+  cleanup()
+  await mountAccounts({ pageSize: '1' })
+  await screen.findByRole('row', { name: /Local Claude/ })
+  expect(screen.getByRole('columnheader', { name: 'Scheduling' })).toBeVisible()
+})
+
+test('a usage refresh goes on while another page is opened', async () => {
+  const user = userEvent.setup()
+  mockList([localRow(localAccount)])
+  let finish: () => void = () => undefined
+  vi.spyOn(api, 'post').mockImplementation(async () => {
+    await new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    return { data: { success: true, data: [{ id: 17, success: true }] } }
+  })
+  await mountAccounts()
+  await screen.findByRole('row', { name: /Local Claude/ })
+  await user.click(screen.getByRole('button', { name: 'Refresh usage' }))
+  const progress = { name: 'Refreshing usage 0/1' }
+  expect(await screen.findByRole('button', progress)).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: /^Disabled/ }))
+  expect(screen.getByRole('button', progress)).toBeDisabled()
+  finish()
+  expect(
+    await screen.findByText('Usage refreshed: 1 done, 0 failed')
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Refresh usage' })).toBeEnabled()
+})
+
 test('a reload that fails keeps the list and says so', async () => {
   const get = mockList([localRow(localAccount)])
   const client = await mountAccounts()

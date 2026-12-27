@@ -1485,6 +1485,29 @@ test('browser back and forward navigation cannot resurrect selections from anoth
   ).not.toBeInTheDocument()
 })
 
+test('going back restores the search the address had', async () => {
+  const user = userEvent.setup()
+  let history: { back: () => void } | undefined
+  await renderAccounts(false, {
+    onHistory: (value) => {
+      history = value
+    },
+  })
+  const lastRead = () =>
+    vi
+      .mocked(api.get)
+      .mock.calls.filter(([url]) => url === '/api/account/credentials')
+      .at(-1)?.[1]?.params
+  const search = () => screen.getByPlaceholderText('Filter by name...')
+  await user.type(search(), 'claude')
+  await waitFor(() => expect(lastRead()).toMatchObject({ keyword: 'claude' }))
+  await act(async () => {
+    history?.back()
+  })
+  await waitFor(() => expect(search()).toHaveValue(''))
+  expect(lastRead()).toMatchObject({ keyword: '' })
+})
+
 test('mounting never POSTs usage; a manual batch refresh aborts on viewer replacement and leaves another session cache untouched', async () => {
   const items = [17, 18, 19, 20, 21].map((id) => ({
     ...account,
@@ -1559,6 +1582,9 @@ test('mounting never POSTs usage; a manual batch refresh aborts on viewer replac
     ids: [17, 18, 19, 20, 21],
   })
   expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false)
+  // The aborted refresh neither reports a result nor stays in progress.
+  expect(screen.queryByText(/^Usage refreshed/)).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Refresh usage' })).toBeVisible()
 })
 
 test('an account usage conflict remains a reload instruction instead of a generic upstream error', async () => {
