@@ -522,9 +522,6 @@ export function EgressGroupsPanel(props: {
                     <span className='truncate text-sm font-semibold'>
                       {group.name}
                     </span>
-                    <Badge variant='outline' className='h-5 px-1.5 text-[11px]'>
-                      #{group.id}
-                    </Badge>
                     {!group.enabled && (
                       <Badge
                         variant='secondary'
@@ -563,20 +560,6 @@ export function EgressGroupsPanel(props: {
                   />
                 </div>
               </div>
-              <dl className='grid grid-cols-2 gap-2 text-xs'>
-                <div>
-                  <dt className='text-muted-foreground'>{t('Members')}</dt>
-                  <dd className='font-mono tabular-nums'>
-                    {formatNumber(group.endpoint_ids.length, locale)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className='text-muted-foreground'>{t('Online')}</dt>
-                  <dd className='font-mono tabular-nums'>
-                    {formatNumber(onlineCount, locale)}
-                  </dd>
-                </div>
-              </dl>
               <p className='text-muted-foreground flex flex-wrap gap-x-1 text-xs'>
                 <span>
                   {t('{{eligible}} / {{total}} nodes available', {
@@ -591,11 +574,9 @@ export function EgressGroupsPanel(props: {
                   })}
                 </span>
               </p>
-              <div className='flex flex-wrap items-center gap-1'>
-                {group.endpoint_ids.length === 0 ? (
-                  <span className='text-muted-foreground text-xs'>-</span>
-                ) : (
-                  group.endpoint_ids.map((id) => {
+              {group.endpoint_ids.length > 0 && (
+                <div className='flex flex-wrap items-center gap-1'>
+                  {group.endpoint_ids.map((id) => {
                     const endpoint = endpointsById.get(id)
                     const failed =
                       endpoint !== undefined && egressNodeOffline(endpoint)
@@ -616,9 +597,9 @@ export function EgressGroupsPanel(props: {
                         {endpoint?.name || endpoint?.source_key || `#${id}`}
                       </Badge>
                     )
-                  })
-                )}
-              </div>
+                  })}
+                </div>
+              )}
             </article>
           )
         })}

@@ -22,6 +22,7 @@
     "Classic": "Классический",
     "Connection test failed": "Не удалось выполнить проверку подключения",
     "Connection timed out": "Истекло время ожидания соединения",
+    "Copy group ID": "Скопировать ID группы",
     "Credential file": "Файл учётных данных",
     "Domain unreachable: {{reason}}": "Домен недоступен: {{reason}}",
     "Edit domain": "Изменить домен",

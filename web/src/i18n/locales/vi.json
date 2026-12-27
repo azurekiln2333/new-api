@@ -22,6 +22,7 @@
     "Classic": "Cổ điển",
     "Connection test failed": "Kiểm tra kết nối thất bại",
     "Connection timed out": "Kết nối quá thời gian chờ",
+    "Copy group ID": "Sao chép ID nhóm",
     "Credential file": "Tệp thông tin xác thực",
     "Domain unreachable: {{reason}}": "Không truy cập được tên miền: {{reason}}",
     "Edit domain": "Sửa tên miền",

@@ -22,6 +22,7 @@
     "Classic": "經典",
     "Connection test failed": "連線測試失敗",
     "Connection timed out": "連線逾時",
+    "Copy group ID": "複製分組 ID",
     "Credential file": "憑證檔案",
     "Domain unreachable: {{reason}}": "網域無法連線：{{reason}}",
     "Edit domain": "編輯網域",

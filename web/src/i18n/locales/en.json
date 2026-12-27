@@ -22,6 +22,7 @@
     "Classic": "Classic",
     "Connection test failed": "Connection test failed",
     "Connection timed out": "Connection timed out",
+    "Copy group ID": "Copy group ID",
     "Credential file": "Credential file",
     "Domain unreachable: {{reason}}": "Domain unreachable: {{reason}}",
     "Edit domain": "Edit domain",

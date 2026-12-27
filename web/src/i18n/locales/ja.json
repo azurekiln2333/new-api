@@ -22,6 +22,7 @@
     "Classic": "クラシック",
     "Connection test failed": "接続テストに失敗しました",
     "Connection timed out": "接続がタイムアウトしました",
+    "Copy group ID": "グループ ID をコピー",
     "Credential file": "認証情報ファイル",
     "Domain unreachable: {{reason}}": "ドメインに接続できません：{{reason}}",
     "Edit domain": "ドメインを編集",

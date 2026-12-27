@@ -786,6 +786,37 @@ test('region group cards keep the available node count and bound channel count',
   ).toBeVisible()
 })
 
+test('a region group card says each count once and keeps its id in the edit dialog', async () => {
+  const user = userEvent.setup()
+  mockCatalog(undefined, [
+    group,
+    { ...group, id: '8', name: 'Tokyo', endpoint_ids: [], eligible_count: 0 },
+  ])
+  render(
+    <QueryClientProvider client={client()}>
+      <ProxySessionContext.Provider value={session()}>
+        <EgressManagement />
+      </ProxySessionContext.Provider>
+    </QueryClientProvider>
+  )
+  const card = (await screen.findByText('Hong Kong')).closest('article')
+  expect(card).not.toBeNull()
+  expect(within(card as HTMLElement).queryByText('#7')).toBeNull()
+  expect(within(card as HTMLElement).queryByText('Members')).toBeNull()
+  expect(within(card as HTMLElement).queryByText('Online')).toBeNull()
+  // A group without members shows nothing in their place.
+  const empty = screen.getByText('Tokyo').closest('article') as HTMLElement
+  expect(within(empty).getByText('0 / 0 nodes available')).toBeVisible()
+  expect(within(empty).queryByText('-')).toBeNull()
+
+  await user.click(screen.getByRole('button', { name: 'Edit group Hong Kong' }))
+  const edit = await screen.findByRole('dialog', { name: 'Edit region group' })
+  expect(within(edit).getByText('7')).toBeVisible()
+  expect(
+    within(edit).getByRole('button', { name: 'Copy group ID' })
+  ).toBeVisible()
+})
+
 test('an inline domain save shows the new domain before the next poll', async () => {
   const user = userEvent.setup()
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })

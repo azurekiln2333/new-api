@@ -22,6 +22,7 @@
     "Classic": "经典",
     "Connection test failed": "连接测试失败",
     "Connection timed out": "连接超时",
+    "Copy group ID": "复制分组 ID",
     "Credential file": "凭证文件",
     "Domain unreachable: {{reason}}": "域名连不上：{{reason}}",
     "Edit domain": "编辑域名",

@@ -22,6 +22,7 @@
     "Classic": "Classique",
     "Connection test failed": "Échec du test de connexion",
     "Connection timed out": "Connexion expirée",
+    "Copy group ID": "Copier l’ID du groupe",
     "Credential file": "Fichier d'identifiants",
     "Domain unreachable: {{reason}}": "Domaine injoignable : {{reason}}",
     "Edit domain": "Modifier le domaine",
