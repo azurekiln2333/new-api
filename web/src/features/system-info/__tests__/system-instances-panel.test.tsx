@@ -344,6 +344,37 @@ test('a reported public IPv4 address stays with its instance and hostname', asyn
   )
 })
 
+test('the source of a public address says what to do when it is wrong', async () => {
+  const worker = instance('node-a', 'online')
+  worker.info = {
+    ...worker.info,
+    host: { hostname: 'worker-a', ip_source: 'invalid_override' },
+  }
+  const reader = instance('node-b', 'online')
+  reader.info = {
+    ...reader.info,
+    host: {
+      hostname: 'worker-b',
+      public_ip: '203.0.113.20',
+      ip_source: 'trace',
+    },
+  }
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      message: '',
+      data: url === '/api/system-info/instances' ? [worker, reader] : sync,
+    },
+  }))
+  renderPanel()
+  expect(await screen.findByRole('row', { name: /node-a/ })).toHaveTextContent(
+    'INSTANCE_PUBLIC_IP is not a public IPv4 address'
+  )
+  expect(screen.getByRole('row', { name: /node-b/ })).toHaveTextContent(
+    'Detected through the trace URL'
+  )
+})
+
 test('mobile cards keep instance actions and show the probe reason', async () => {
   const original = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => {

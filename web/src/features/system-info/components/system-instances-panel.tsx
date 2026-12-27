@@ -133,6 +133,14 @@ const STATUS_DOT_CLASS_NAME: Record<SystemInstanceStatus, string> = {
   stale: 'bg-amber-500',
 }
 
+/** Where an instance found its public address, and what to do when it did not. */
+const IP_SOURCE_TEXT: Record<string, string> = {
+  env: 'Set by INSTANCE_PUBLIC_IP',
+  trace: 'Detected through the trace URL',
+  unavailable: 'Not detected: set INSTANCE_PUBLIC_IP or check the trace URL',
+  invalid_override: 'INSTANCE_PUBLIC_IP is not a public IPv4 address',
+}
+
 const DISABLED_BADGE_CLASS =
   'bg-muted text-muted-foreground dark:bg-input/30 dark:text-muted-foreground border-transparent'
 
@@ -686,7 +694,10 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   </div>
                   {instance.info?.host?.ip_source && (
                     <div className='text-muted-foreground text-[11px]'>
-                      {t(instance.info.host.ip_source)}
+                      {t(
+                        IP_SOURCE_TEXT[instance.info.host.ip_source] ??
+                          instance.info.host.ip_source
+                      )}
                     </div>
                   )}
                 </TableCell>
@@ -869,7 +880,12 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
                 <dd className='font-mono break-all'>
                   {instance.info?.host?.public_ip || '-'}
                   {instance.info?.host?.ip_source && (
-                    <div>{t(instance.info.host.ip_source)}</div>
+                    <div>
+                      {t(
+                        IP_SOURCE_TEXT[instance.info.host.ip_source] ??
+                          instance.info.host.ip_source
+                      )}
+                    </div>
                   )}
                 </dd>
               </div>
