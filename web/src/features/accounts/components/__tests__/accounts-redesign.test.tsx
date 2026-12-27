@@ -851,6 +851,23 @@ test('stat chips filter the list and exclude hidden rows from "All"', async () =
 
   const all = screen.getByRole('button', { name: /^All/ })
   expect(all).toHaveAttribute('aria-pressed', 'true')
+  for (const [name, params] of [
+    [/^Healthy/, { status: 'active', visibility: 'visible' }],
+    [/^Healthy/, { visibility: 'visible' }],
+  ] as const) {
+    await user.click(screen.getByRole('button', { name }))
+    await waitFor(() =>
+      expect(
+        get.mock.calls
+          .filter(([url]) => url === '/api/account/credentials')
+          .at(-1)?.[1]?.params
+      ).toMatchObject(params)
+    )
+    expect(screen.getByRole('button', { name })).toHaveAttribute(
+      'aria-pressed',
+      String('status' in params)
+    )
+  }
   await user.click(screen.getByRole('button', { name: /^Hidden/ }))
   await waitFor(() => {
     const calls = get.mock.calls.filter(

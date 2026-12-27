@@ -689,6 +689,7 @@ function AccountsTableContent() {
 
   let activeStat: AccountStatKey = 'all'
   if (visibilityFilter === 'hidden') activeStat = 'hidden'
+  else if (statusFilter === 'active') activeStat = 'normal'
   else if (statusFilter === 'disabled') activeStat = 'disabled'
   else if (statusFilter === 'error') activeStat = 'abnormal'
 
