@@ -162,17 +162,22 @@ for (const width of [1440, 390]) {
         exact: true,
       })
       await expect(input).toBeVisible()
-      await expect(
-        page.getByText('Total log capacity: 1 GB', { exact: true })
-      ).toBeVisible()
+      const summary = page.getByText('Total log capacity: 1 GB', {
+        exact: true,
+      })
+      await expect(summary).toBeVisible()
       const overflow = await page.evaluate(
         () =>
           document.documentElement.scrollWidth -
           document.documentElement.clientWidth
       )
       expect(overflow).toBeLessThanOrEqual(1)
+      // The settings scroll inside the page, so bring the summary into view.
+      await summary.evaluate((element) =>
+        element.scrollIntoView({ block: 'center' })
+      )
       await test.info().attach(`log-total-capacity-${width}`, {
-        body: await page.screenshot({ fullPage: true }),
+        body: await page.screenshot({ animations: 'disabled' }),
         contentType: 'image/png',
       })
     } finally {

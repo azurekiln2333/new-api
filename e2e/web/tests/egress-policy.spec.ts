@@ -5,6 +5,7 @@ import type { Locator, Page } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
+import { proxyTab } from './helpers/proxies'
 
 // The egress catalog routes are owned by the T7 egress batch (PR #194) and are
 // not registered by this integration branch. The spec runs once that backend
@@ -103,7 +104,7 @@ for (const width of [1440, 375]) {
     const stepUps = recordStepUps(page)
     const groupName = `synthetic-group-${width}-${randomUUID().slice(0, 6)}`
     await page.goto('/proxies')
-    await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+    await proxyTab(page, 'IP / Egress').click()
     const endpointRow = page
       .getByRole('row')
       .filter({ hasText: endpoint.source_key })
@@ -141,7 +142,7 @@ for (const width of [1440, 375]) {
     expect(group!.endpoint_ids).toContain(endpoint.id)
     expect(group!.revision).toBeGreaterThanOrEqual(1)
     await page.reload()
-    await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+    await proxyTab(page, 'IP / Egress').click()
     await expect(page.getByText(groupName, { exact: true })).toBeVisible()
     await page.getByRole('button', { name: `Edit group ${groupName}`, exact: true }).click()
     const edit = page.getByRole('dialog', { name: 'Edit region group', exact: true })
@@ -284,7 +285,7 @@ async function runChannelPolicy(
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
   page.off('request', onRequest)
   await page.goto('/proxies')
-  await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+  await proxyTab(page, 'IP / Egress').click()
   await expect(page.getByText(endpoint.source_key, { exact: true }).first()).toBeVisible()
   const testResponse = page.waitForResponse(
     (response) =>

@@ -5,6 +5,7 @@ import type { Page, Request } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
+import { openEngineSettings, proxyTab } from './helpers/proxies'
 
 interface ProxyClusterView {
   local_enabled: boolean
@@ -59,14 +60,7 @@ for (const width of [1440, 375]) {
 
     try {
       await page.goto('/proxies')
-      await page
-        .getByRole('button', { name: 'Proxy engine settings', exact: true })
-        .click()
-      const dialog = page.getByRole('dialog', {
-        name: 'Proxy engine settings',
-        exact: true,
-      })
-      await expect(dialog).toBeVisible()
+      const dialog = await openEngineSettings(page)
       // Cluster engine is the default tab; the external controller form lives
       // behind the second tab.
       await expect(
@@ -88,10 +82,7 @@ for (const width of [1440, 375]) {
         .first()
         .click()
       await expect(dialog).toHaveCount(0)
-      await page
-        .getByRole('button', { name: 'Proxy engine settings', exact: true })
-        .click()
-      await expect(dialog).toBeVisible()
+      await openEngineSettings(page)
       await expect(
         dialog.getByRole('row').filter({ hasText: node.name }).first()
       ).toBeVisible()
@@ -153,15 +144,12 @@ for (const width of [1440, 375]) {
         contentType: 'image/png',
       })
 
-      // The subscriptions tab carries the same engine summary row with a
-      // per-instance progress list.
+      // The nodes run on this engine, so their tab starts with its state.
       await dialog
         .getByRole('button', { name: 'Close', exact: true })
         .first()
         .click()
-      await page
-        .getByRole('tab', { name: 'Subscriptions', exact: true })
-        .click()
+      await proxyTab(page, 'Subscription nodes').click()
       await expect(
         page.getByRole('region', { name: 'Engine status', exact: true })
       ).toBeVisible()
@@ -230,7 +218,7 @@ for (const width of [1440, 375]) {
 
     try {
       await page.goto('/proxies')
-      await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+      await proxyTab(page, 'IP / Egress').click()
       // At narrow widths the directory renders cards instead of table rows;
       // each node's own carrier exposes the same inline domain button.
       const card = page
@@ -353,7 +341,7 @@ test('egress tab: hidden failures remembered, auto refresh, narrow viewport stay
   await page.setViewportSize({ width: 390, height: 900 })
   await loginAsRoot(page)
   await page.goto('/proxies')
-  await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+  await proxyTab(page, 'IP / Egress').click()
 
   // 1) The directory has a single Show stale switch plus the search box.
   const toggle = page.getByRole('button', { name: /^Show stale \(\d+\)$/ })
@@ -376,7 +364,7 @@ test('egress tab: hidden failures remembered, auto refresh, narrow viewport stay
     await expect(page.getByText(/^\d+\s+online$/).first()).toBeVisible()
   }
   await page.reload()
-  await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+  await proxyTab(page, 'IP / Egress').click()
   const reloadedToggle = page.getByRole('button', {
     name: /^Show stale \(\d+\)$/,
   })
