@@ -25,6 +25,7 @@ import {
   DataTableFacetedFilter,
   DataTableToolbar,
 } from '@/components/data-table'
+import { SortSelect } from '@/components/data-table/toolbar/sort-select'
 import { Button } from '@/components/ui/button'
 
 import { useNodeRowActions } from '../hooks/use-node-row-actions'
@@ -35,7 +36,6 @@ import {
   testableProxyId,
   type SubscriptionNodeRow,
 } from '../lib/subscription-nodes'
-import { SortSelect } from './sort-select'
 
 /** Filters and order of the nodes. Selected rows put their own actions in the
  * same place. */

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { DetailItem } from '@/components/detail-item'
 import { Dialog } from '@/components/dialog'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
@@ -28,7 +29,6 @@ import { PROXY_STATUS_KEYS, proxyStatus } from '../lib/proxy-availability'
 import { proxyEndpointLabel } from '../lib/proxy-display'
 import { exitLocation, probeText, proxyProbe } from '../lib/proxy-probe'
 import type { ProxyView } from '../types'
-import { DetailItem } from './detail-item'
 import { ProxyQualityCheck } from './proxy-quality-check'
 
 const FALLBACK_MODE_KEYS: Record<ProxyView['fallback_mode'], string> = {

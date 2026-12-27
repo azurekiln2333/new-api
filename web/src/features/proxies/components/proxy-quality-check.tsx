@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { DetailItem } from '@/components/detail-item'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { toIntlLocale } from '@/i18n/languages'
@@ -25,7 +26,6 @@ import { formatNumber } from '@/lib/format'
 
 import type { ProxyQualityResult } from '../api'
 import type { ProxyQuality } from '../hooks/use-proxy-quality'
-import { DetailItem } from './detail-item'
 
 function targetStatus(status: string) {
   if (status === 'pass') return 'Passed'

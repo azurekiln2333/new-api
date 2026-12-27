@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { DetailItem } from '@/components/detail-item'
 import { Dialog } from '@/components/dialog'
 import { Badge } from '@/components/ui/badge'
 import { toIntlLocale } from '@/i18n/languages'
@@ -30,7 +31,6 @@ import {
   testableProxyId,
   type SubscriptionNodeRow,
 } from '../lib/subscription-nodes'
-import { DetailItem } from './detail-item'
 import { ProxyQualityCheck } from './proxy-quality-check'
 import { NodeStatusTag } from './subscription-node-cells'
 

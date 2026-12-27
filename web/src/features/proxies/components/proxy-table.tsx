@@ -8,6 +8,7 @@ import {
   DataTableToolbar,
   useDataTable,
 } from '@/components/data-table'
+import { SortSelect } from '@/components/data-table/toolbar/sort-select'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { FilterCard } from '@/components/stat-badge'
@@ -44,7 +45,6 @@ import {
   ProxyStatusCell,
 } from './proxy-table-cells'
 import { TestAllButton, TestSummary } from './proxy-test-controls'
-import { SortSelect } from './sort-select'
 
 const NO_PROXIES: ProxyView[] = []
 
