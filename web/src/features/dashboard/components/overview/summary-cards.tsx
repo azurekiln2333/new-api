@@ -309,10 +309,7 @@ export function SummaryCards() {
       siteTotal !== undefined
         ? [
             {
-              label:
-                siteCoverage?.complete === true
-                  ? t('Site-wide')
-                  : t('Site-wide (observed)'),
+              label: t('Site-wide'),
               value: comparisonValue,
               tone: 'muted' as const,
             },
