@@ -262,6 +262,9 @@ export function FingerprintBankUpdate() {
   } else if (status?.last_error) {
     disabledReason = t(status.last_error)
   }
+  const updateDisabledReasonId = directoryPinned
+    ? 'fingerprint-bank-directory-pinned-reason'
+    : undefined
 
   return (
     <div className='flex min-w-0 flex-col gap-1'>
@@ -325,7 +328,7 @@ export function FingerprintBankUpdate() {
           size='sm'
           variant='outline'
           disabled={updating || busy || directoryPinned}
-          title={directoryPinned ? disabledReason : undefined}
+          aria-describedby={updateDisabledReasonId}
           onClick={() => checkMutation.mutate()}
         >
           {checkMutation.isPending || updating ? (
@@ -343,6 +346,7 @@ export function FingerprintBankUpdate() {
       )}
       {disabledReason && (
         <p
+          id={updateDisabledReasonId}
           role={status?.last_error ? 'alert' : undefined}
           className={
             status?.last_error
