@@ -565,9 +565,9 @@ func TestAdminUserSelfReadAndEditBypassHierarchyCheck(t *testing.T) {
 			assert.Equal(t, operator.Id, readResult.Data.Id)
 			assert.Equal(t, operator.Username, readResult.Data.Username)
 
-			// Editing one's own profile succeeds; the drawer does not submit the
-			// role field, so the payload role stays at the guest sentinel.
-			body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","group":"default","remark":"Self edit"}`, operator.Id, operator.Username)
+			// Editing one's own display name succeeds; the drawer does not submit
+			// the role field, so the payload role stays at the guest sentinel.
+			body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","group":"default"}`, operator.Id, operator.Username)
 			response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, operatorRole, nil, UpdateUser)
 			var writeResult securityEnrollmentResponse
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &writeResult))
@@ -575,7 +575,6 @@ func TestAdminUserSelfReadAndEditBypassHierarchyCheck(t *testing.T) {
 			stored, err := model.GetUserById(operator.Id, false)
 			require.NoError(t, err)
 			assert.Equal(t, "Self Renamed", stored.DisplayName)
-			assert.Equal(t, "Self edit", stored.Remark)
 			assert.Equal(t, operatorRole, stored.Role)
 			drainControllerAuditOutbox(t)
 		})
@@ -614,43 +613,77 @@ func TestAdminUserSelfEditStillRejectsPeerTargets(t *testing.T) {
 	assert.False(t, result.Success, response.Body.String())
 }
 
-// Fields the self-edit drawer hides must stay server-enforced: a self update
-// that forges role, status, quota or group leaves every stored value intact.
+// A non-root administrator editing its own row cannot move the fields the
+// drawer locks: a self update that forges role, status, quota, group or the
+// admin remark leaves every stored value intact, a permission-matrix write
+// still requires step-up verification, and a self password reset is rejected.
 func TestAdminUserSelfEditIgnoresPrivilegedFields(t *testing.T) {
-	for _, operatorRole := range []int{common.RoleAdminUser, common.RoleRootUser} {
-		t.Run(fmt.Sprint(operatorRole), func(t *testing.T) {
-			operator, identity, _ := setupAdminUserTest(t)
-			require.NoError(t, model.DB.Model(operator).Updates(map[string]any{"role": operatorRole, "group": "vip", "quota": 12345, "status": common.UserStatusEnabled}).Error)
-			require.NoError(t, model.PublishUserAuthCache(operator.Id))
+	operator, identity, _ := setupAdminUserTest(t)
+	require.NoError(t, model.DB.Model(operator).Updates(map[string]any{"role": common.RoleAdminUser, "group": "vip", "quota": 12345, "remark": "manager note", "status": common.UserStatusEnabled}).Error)
+	require.NoError(t, model.PublishUserAuthCache(operator.Id))
 
-			forgedRole := common.RoleRootUser
-			if operatorRole == common.RoleRootUser {
-				forgedRole = common.RoleCommonUser
-			}
-			// A forged role is rejected outright by the role-change guard.
-			body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","role":%d}`, operator.Id, operator.Username, forgedRole)
-			response := adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, operatorRole, nil, UpdateUser)
-			var rejected securityEnrollmentResponse
-			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
-			assert.False(t, rejected.Success, response.Body.String())
+	// A forged role is rejected by the role-change guard.
+	body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","role":%d}`, operator.Id, operator.Username, common.RoleRootUser)
+	response := adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleAdminUser, nil, UpdateUser)
+	var rejected securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
+	assert.False(t, rejected.Success, response.Body.String())
 
-			// Forged status, quota and group are ignored while profile fields apply.
-			body = fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","status":%d,"quota":999999,"group":"forged-group"}`, operator.Id, operator.Username, common.UserStatusDisabled)
-			response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, operatorRole, nil, UpdateUser)
-			var result securityEnrollmentResponse
-			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
-			require.True(t, result.Success, response.Body.String())
+	// A self password reset is rejected; the stored hash never moves.
+	body = fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","password":"replacement-pass-123"}`, operator.Id, operator.Username)
+	response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleAdminUser, nil, UpdateUser)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
+	assert.False(t, rejected.Success, response.Body.String())
 
-			stored, err := model.GetUserById(operator.Id, false)
-			require.NoError(t, err)
-			assert.Equal(t, "Self Renamed", stored.DisplayName)
-			assert.Equal(t, operatorRole, stored.Role, "self update must not change the stored role")
-			assert.Equal(t, common.UserStatusEnabled, stored.Status, "self update must not change the stored status")
-			assert.EqualValues(t, 12345, stored.Quota, "self update must not change the stored quota")
-			assert.Equal(t, "vip", stored.Group, "self update must keep the stored group")
-			drainControllerAuditOutbox(t)
-		})
-	}
+	// A permission-matrix write still requires step-up verification.
+	body = fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","admin_permissions":{"audit":{"read":true}}}`, operator.Id, operator.Username)
+	response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleAdminUser, nil, UpdateUser)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
+	assert.False(t, rejected.Success, response.Body.String())
+
+	// Forged status, quota, group and remark are ignored while the display
+	// name applies.
+	body = fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","status":%d,"quota":999999,"group":"forged-group","remark":"forged remark"}`, operator.Id, operator.Username, common.UserStatusDisabled)
+	response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleAdminUser, nil, UpdateUser)
+	var result securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+
+	stored, err := model.GetUserById(operator.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "Self Renamed", stored.DisplayName)
+	assert.Equal(t, common.RoleAdminUser, stored.Role, "self update must not change the stored role")
+	assert.Equal(t, common.UserStatusEnabled, stored.Status, "self update must not change the stored status")
+	assert.EqualValues(t, 12345, stored.Quota, "self update must not change the stored quota")
+	assert.Equal(t, "vip", stored.Group, "a non-root self update must keep the stored group")
+	assert.Equal(t, "manager note", stored.Remark, "a non-root self update must keep the stored remark")
+	assert.True(t, common.ValidatePasswordAndHash("enrollment-password", stored.Password), "a self password reset must not change the stored hash")
+	drainControllerAuditOutbox(t)
+}
+
+// Root manages its own row like any other: group and remark writes apply,
+// while a self password reset stays rejected.
+func TestRootSelfEditManagesGroup(t *testing.T) {
+	operator, identity, _ := setupAdminUserTest(t)
+	require.NoError(t, model.DB.Model(operator).Updates(map[string]any{"role": common.RoleRootUser, "group": "default"}).Error)
+	require.NoError(t, model.PublishUserAuthCache(operator.Id))
+
+	body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Root Renamed","group":"vip","remark":"root note"}`, operator.Id, operator.Username)
+	response := adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleRootUser, nil, UpdateUser)
+	var result securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	stored, err := model.GetUserById(operator.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Root Renamed", stored.DisplayName)
+	assert.Equal(t, "vip", stored.Group)
+	assert.Equal(t, "root note", stored.Remark)
+
+	body = fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Root Renamed","password":"replacement-pass-123"}`, operator.Id, operator.Username)
+	response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleRootUser, nil, UpdateUser)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	assert.False(t, result.Success, response.Body.String(), "a root self password reset must stay rejected")
+	drainControllerAuditOutbox(t)
 }
 
 func TestAdminUserVerificationPolicy(t *testing.T) {
