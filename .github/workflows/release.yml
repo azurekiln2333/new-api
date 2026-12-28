@@ -6,6 +6,9 @@ env:
   UPDATE_SOURCE_REPOSITORY: ${{ github.repository }}
   # Workflow-run callers must build the image's exact commit, not the default branch head.
   RELEASE_SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+  # An empty input (push tag, pull_request, or manual trigger) builds every
+  # platform exactly as before; only an explicit value narrows the set.
+  RELEASE_PLATFORMS: ${{ inputs.platforms || 'all' }}
 
 on:
   workflow_call:
@@ -18,6 +21,11 @@ on:
         description: 'Commit to build (defaults to the calling ref)'
         required: false
         default: ''
+        type: string
+      platforms:
+        description: 'Which platform jobs to run (all, linux-windows, or macos)'
+        required: false
+        default: 'all'
         type: string
   workflow_dispatch:
     inputs:
@@ -32,6 +40,7 @@ on:
 jobs:
   linux:
     name: Linux Release
+    if: ${{ inputs.platforms != 'macos' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -143,6 +152,7 @@ jobs:
     name: macOS Release
     # Apple Silicon runner: the build targets GOARCH=arm64, and macos-15
     # runners are far easier to schedule than the macos-15-intel pool.
+    if: ${{ inputs.platforms != 'linux-windows' }}
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -214,6 +224,9 @@ jobs:
         if: inputs.version_tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # A platforms:macos call back-fills onto an already-published
+          # release; every other call still requires a draft.
+          UPLOAD_TO_PUBLISHED_MACOS: ${{ env.RELEASE_PLATFORMS == 'macos' && '1' || '' }}
         shell: bash
         run: |
           bash .github/scripts/upload-draft-release.sh \
@@ -237,6 +250,7 @@ jobs:
 
   windows:
     name: Windows Release
+    if: ${{ inputs.platforms != 'macos' }}
     runs-on: windows-latest
     defaults:
       run:
