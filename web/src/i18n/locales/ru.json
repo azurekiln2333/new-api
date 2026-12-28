@@ -23,6 +23,7 @@
     "Channel fingerprint schedule": "Расписание проверки отпечатков канала",
     "Channel fingerprints": "Отпечатки канала",
     "Cancelled subscription {{subscription_id}} of user {{target_user_id}}": "Отменена подписка {{subscription_id}} пользователя {{target_user_id}}",
+    "Cannot disable the root user": "Невозможно отключить пользователя root",
     "Change the link": "Изменить ссылку",
     "Channel fingerprint check": "Проверка отпечатков каналов",
     "Check this account on the CPA server, then refresh its usage.": "Проверьте эту учётную запись на сервере CPA, затем обновите данные об использовании.",

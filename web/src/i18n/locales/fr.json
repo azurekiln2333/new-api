@@ -23,6 +23,7 @@
     "Channel fingerprint schedule": "Planification des empreintes de canal",
     "Channel fingerprints": "Empreintes de canal",
     "Cancelled subscription {{subscription_id}} of user {{target_user_id}}": "Abonnement {{subscription_id}} de l'utilisateur {{target_user_id}} annulé",
+    "Cannot disable the root user": "Impossible de désactiver l'utilisateur root",
     "Change the link": "Modifier le lien",
     "Channel fingerprint check": "Vérification des empreintes des canaux",
     "Check this account on the CPA server, then refresh its usage.": "Vérifiez ce compte sur le serveur CPA, puis actualisez son utilisation.",

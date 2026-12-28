@@ -19,13 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { History, Pencil, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
+import { RowIconActions } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-} from '@/components/ui/dropdown-menu'
 
 import type { AccessTokenItem as AccessToken } from '../api'
 
@@ -103,34 +98,33 @@ export function AccessTokenItem(props: AccessTokenItemProps) {
           <span className='break-all'>{lastUsed}</span>
         </p>
       </div>
-      <DataTableRowActionMenu ariaLabel={t('Open menu')}>
-        <DropdownMenuItem
-          disabled={props.disabled || !props.canEdit}
-          onClick={() => props.onEdit(token)}
-        >
-          {t('Edit')}
-          <DropdownMenuShortcut>
-            <Pencil size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => props.onShowRecords(token)}>
-          {t('Access records')}
-          <DropdownMenuShortcut>
-            <History size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          disabled={props.disabled}
-          className='text-destructive focus:text-destructive'
-          onClick={() => props.onRevoke(token)}
-        >
-          {t('Revoke')}
-          <DropdownMenuShortcut>
-            <Trash2 size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-      </DataTableRowActionMenu>
+      <RowIconActions
+        menuLabel={t('Open menu')}
+        actions={[
+          {
+            id: 'edit',
+            label: t('Edit'),
+            icon: <Pencil className='size-4' aria-hidden='true' />,
+            disabled: props.disabled || !props.canEdit,
+            onSelect: () => props.onEdit(token),
+          },
+          {
+            id: 'records',
+            label: t('Access records'),
+            icon: <History className='size-4' aria-hidden='true' />,
+            onSelect: () => props.onShowRecords(token),
+          },
+          {
+            id: 'revoke',
+            label: t('Revoke'),
+            icon: (
+              <Trash2 className='text-destructive size-4' aria-hidden='true' />
+            ),
+            disabled: props.disabled,
+            onSelect: () => props.onRevoke(token),
+          },
+        ]}
+      />
     </div>
   )
 }

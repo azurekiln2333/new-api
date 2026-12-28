@@ -23,6 +23,7 @@
     "Channel fingerprint schedule": "Channel fingerprint schedule",
     "Channel fingerprints": "Channel fingerprints",
     "Cancelled subscription {{subscription_id}} of user {{target_user_id}}": "Cancelled subscription {{subscription_id}} of user {{target_user_id}}",
+    "Cannot disable the root user": "Cannot disable the root user",
     "Change the link": "Change the link",
     "Channel fingerprint check": "Channel fingerprint check",
     "Check this account on the CPA server, then refresh its usage.": "Check this account on the CPA server, then refresh its usage.",

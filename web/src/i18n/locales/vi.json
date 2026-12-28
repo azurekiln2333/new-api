@@ -23,6 +23,7 @@
     "Channel fingerprint schedule": "Lịch trình kiểm tra dấu vân tay kênh",
     "Channel fingerprints": "Dấu vân tay kênh",
     "Cancelled subscription {{subscription_id}} of user {{target_user_id}}": "Đã hủy gói đăng ký {{subscription_id}} của người dùng {{target_user_id}}",
+    "Cannot disable the root user": "Không thể vô hiệu hóa người dùng root",
     "Change the link": "Đổi liên kết",
     "Channel fingerprint check": "Kiểm tra dấu vân tay kênh",
     "Check this account on the CPA server, then refresh its usage.": "Kiểm tra tài khoản này trên máy chủ CPA, sau đó làm mới mức sử dụng.",

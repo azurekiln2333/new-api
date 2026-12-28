@@ -190,8 +190,7 @@ function renderCard() {
 }
 
 async function openEdit(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button', { name: 'Open menu' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+  await user.click(await screen.findByRole('button', { name: 'Edit' }))
   return screen.findByRole('dialog', { name: 'Edit access token' })
 }
 
@@ -208,8 +207,7 @@ function mockPatch(item: AccessTokenItem) {
 }
 
 async function openRevoke(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button', { name: 'Open menu' }))
-  await user.click(await screen.findByRole('menuitem', { name: 'Revoke' }))
+  await user.click(await screen.findByRole('button', { name: 'Revoke' }))
   const confirmation = await screen.findByRole('alertdialog')
   await user.click(within(confirmation).getByRole('button', { name: 'Revoke' }))
 }
@@ -249,9 +247,9 @@ describe('access tokens card', () => {
       failCatalog = reject
     })
     const client = renderCard()
-    const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Open menu' }))
-    const edit = await screen.findByRole('menuitem', { name: 'Edit' })
+    const edit = await screen.findByRole('button', { name: 'Edit' })
+    // focusableWhenDisabled keeps the button focusable so its tooltip still
+    // explains why the action is unavailable; it reports aria-disabled.
     expect(edit).toHaveAttribute('aria-disabled', 'true')
     failCatalog(new Error('offline'))
     await waitFor(() =>
@@ -260,7 +258,7 @@ describe('access tokens card', () => {
           ?.status
       ).toBe('error')
     )
-    expect(screen.getByRole('menuitem', { name: 'Edit' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Edit' })).toHaveAttribute(
       'aria-disabled',
       'true'
     )
@@ -636,9 +634,11 @@ describe('access tokens card', () => {
     )
     expect(trigger).toHaveFocus()
 
-    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    const tokenRow = screen
+      .getByText('deploy script')
+      .closest('div.py-3') as HTMLElement
     await user.click(
-      await screen.findByRole('menuitem', { name: 'Access records' })
+      within(tokenRow).getByRole('button', { name: 'Access records' })
     )
     const tokenSheet = await screen.findByRole('dialog', {
       name: 'Access records',

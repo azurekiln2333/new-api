@@ -23,6 +23,7 @@
     "Channel fingerprint schedule": "チャネルフィンガープリントのスケジュール",
     "Channel fingerprints": "チャネルフィンガープリント",
     "Cancelled subscription {{subscription_id}} of user {{target_user_id}}": "ユーザー {{target_user_id}} のサブスクリプション {{subscription_id}} をキャンセルしました",
+    "Cannot disable the root user": "root ユーザーを無効にできません",
     "Change the link": "リンクを変更",
     "Channel fingerprint check": "チャネル指紋の検査",
     "Check this account on the CPA server, then refresh its usage.": "CPA サーバーでこのアカウントを確認してから、使用量を更新してください。",

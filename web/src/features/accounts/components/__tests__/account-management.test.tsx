@@ -1308,9 +1308,9 @@ test('account details keep a different email and a stored metadata document', ()
     )
   )
   const dialog = screen.getByRole('dialog', { name: 'Account details' })
-  expect(within(dialog).getByText('Email').nextElementSibling).toHaveTextContent(
-    'synthetic@example.com'
-  )
+  expect(
+    within(dialog).getByText('Email').nextElementSibling
+  ).toHaveTextContent('synthetic@example.com')
   expect(within(dialog).getByText('Metadata')).toBeVisible()
   expect(within(dialog).getByText(/"role":"backup"/)).toBeVisible()
 })

@@ -34,18 +34,12 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
-import { Button } from '@/components/ui/button'
+import { DataTableRowActionMenu, RowIconButton } from '@/components/data-table'
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import type { AdminUserManageAction } from '@/features/auth/secure-verification'
 import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dialogs/user-subscriptions-dialog'
 import { canManageUserTarget, hasPermission } from '@/lib/admin-permissions'
@@ -89,6 +83,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [resetTwoFAOpen, setResetTwoFAOpen] = useState(false)
   const [bindingDialogOpen, setBindingDialogOpen] = useState(false)
   const [subscriptionsDialogOpen, setSubscriptionsDialogOpen] = useState(false)
+  const [managingStatus, setManagingStatus] = useState(false)
 
   const handleEdit = () => {
     setCurrentRow(user)
@@ -101,6 +96,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   const handleManage = async (action: AdminUserManageAction) => {
+    setManagingStatus(true)
     try {
       let proofToken: string | undefined
       if (action === 'promote' || action === 'demote') {
@@ -128,6 +124,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         AuthOperationError.from(error),
         t(ERROR_MESSAGES.UNEXPECTED)
       )
+    } finally {
+      setManagingStatus(false)
     }
   }
 
@@ -220,50 +218,44 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
       {canEditRow && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant='ghost'
-                size='icon-sm'
-                onClick={handleEdit}
-                aria-label={t('Edit')}
-              />
-            }
-          >
-            <Pencil />
-          </TooltipTrigger>
-          <TooltipContent>{t('Edit')}</TooltipContent>
-        </Tooltip>
+        <RowIconButton
+          label={t('Edit')}
+          tooltip={t('Edit')}
+          blocked={false}
+          icon={<Pencil aria-hidden='true' />}
+          onSelect={handleEdit}
+        />
       )}
+
+      {canManageStatus &&
+        (isDisabled ? (
+          <RowIconButton
+            label={t('Enable')}
+            tooltip={t('Enable')}
+            blocked={managingStatus}
+            pending={managingStatus}
+            icon={<Power aria-hidden='true' />}
+            onSelect={() => void handleManage('enable')}
+          />
+        ) : (
+          <RowIconButton
+            label={t('Disable')}
+            tooltip={isRoot ? t('Cannot disable the root user') : t('Disable')}
+            blocked={managingStatus || isRoot}
+            pending={managingStatus}
+            destructive
+            icon={<PowerOff aria-hidden='true' />}
+            onSelect={() => void handleManage('disable')}
+          />
+        ))}
 
       {canManageTarget && (
         <DataTableRowActionMenu
           ariaLabel={t('Open menu')}
           contentClassName='w-48'
         >
-          {canManageStatus &&
-            (isDisabled ? (
-              <DropdownMenuItem onClick={() => handleManage('enable')}>
-                {t('Enable')}
-                <DropdownMenuShortcut>
-                  <Power size={16} />
-                </DropdownMenuShortcut>
-              </DropdownMenuItem>
-            ) : (
-              <DropdownMenuItem
-                onClick={() => handleManage('disable')}
-                disabled={isRoot}
-              >
-                {t('Disable')}
-                <DropdownMenuShortcut>
-                  <PowerOff size={16} />
-                </DropdownMenuShortcut>
-              </DropdownMenuItem>
-            ))}
-
           {canChangeRole && isAdmin && !isRoot && (
-            <DropdownMenuItem onClick={() => handleManage('demote')}>
+            <DropdownMenuItem onClick={() => void handleManage('demote')}>
               {t('Demote')}
               <DropdownMenuShortcut>
                 <ArrowDown size={16} />
@@ -272,7 +264,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           )}
 
           {canChangeRole && !isAdmin && (
-            <DropdownMenuItem onClick={() => handleManage('promote')}>
+            <DropdownMenuItem onClick={() => void handleManage('promote')}>
               {t('Promote')}
               <DropdownMenuShortcut>
                 <ArrowUp size={16} />

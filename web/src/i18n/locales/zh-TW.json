@@ -23,6 +23,7 @@
     "Channel fingerprint schedule": "渠道指紋定時檢測",
     "Channel fingerprints": "渠道指紋",
     "Cancelled subscription {{subscription_id}} of user {{target_user_id}}": "已取消使用者 {{target_user_id}} 的訂閱 {{subscription_id}}",
+    "Cannot disable the root user": "無法停用 root 使用者",
     "Change the link": "修改連結",
     "Channel fingerprint check": "渠道指紋檢測",
     "Check this account on the CPA server, then refresh its usage.": "到 CPA 伺服器上檢查這個帳戶，再重新整理用量。",

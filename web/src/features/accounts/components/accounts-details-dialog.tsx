@@ -89,9 +89,7 @@ export function AccountsDetailsDialog(props: {
         <DetailItem label={t('Reason')} wide>
           {account.temp_unschedulable_reason}
         </DetailItem>
-        {emailAdds && (
-          <DetailItem label={t('Email')}>{email}</DetailItem>
-        )}
+        {emailAdds && <DetailItem label={t('Email')}>{email}</DetailItem>}
         <DetailItem label={t('Plan')}>
           {accountPlanLabel(account.plan_type)}
         </DetailItem>
