@@ -1,22 +1,10 @@
 import { expect, test, type Page, type Request } from '@playwright/test'
 
+import { accountFilters } from './helpers/accounts'
 import { loginAsRoot } from './helpers/auth'
 
-async function verifyCpaSave(
-  page: Page,
-  verificationRequests: Request[],
-  assertNoSourceWrite: () => void
-): Promise<string> {
-  const saveButton = page
-    .getByRole('dialog', { name: 'Add CPA source', exact: true })
-    .getByRole('button', { name: 'Save changes', exact: true })
-  const verified = page.waitForResponse((response) => {
-    const request = response.request()
-    return (
-      new URL(request.url()).pathname === '/api/verify' &&
-      request.method() === 'POST'
-    )
-  })
+/** Saving a management key is authorized by the signed-in session alone. */
+async function saveCpaSource(page: Page): Promise<void> {
   const createdReceipt = page.waitForResponse((response) => {
     const request = response.request()
     return (
@@ -24,53 +12,20 @@ async function verifyCpaSave(
       request.method() === 'POST'
     )
   })
-  await saveButton.click()
-  const verification = page.getByRole('dialog', {
-    name: 'Security verification',
-    exact: true,
-  })
-  await expect(verification).toBeVisible()
-  assertNoSourceWrite()
-  await verification
-    .getByLabel('Password', { exact: true })
-    .and(page.locator('input'))
-    .fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-  await expect(
-    verification.getByRole('button', { name: 'Verify', exact: true })
-  ).toBeEnabled()
-  await verification
-    .getByRole('button', { name: 'Verify', exact: true })
+  await page
+    .getByRole('dialog', { name: 'Add CPA source', exact: true })
+    .getByRole('button', { name: 'Save changes', exact: true })
     .click()
-  const verifyResponse = await verified
-  const verifyBody = (await verifyResponse.json()) as {
-    success: boolean
-    data: { method: string; scope: string; proof_token: string }
-  }
-  expect(verifyBody.success).toBe(true)
-  expect(verifyBody.data.method).toBe('password')
-  expect(verifyBody.data.scope).toBe('cpa.settings.update')
-  expect(verifyBody.data.proof_token.length).toBeGreaterThan(0)
-  expect(verifyResponse.request().postDataJSON()).toMatchObject({
-    method: 'password',
-    scope: 'cpa.settings.update',
-    context: {
-      base_url: 'https://cpa.azurekiln.cn',
-      revision: 'source:create',
-      key_action: 'replace',
-    },
-  })
-  await expect(verification).toHaveCount(0)
-  const createdResponse = await createdReceipt
-  expect(createdResponse.status()).toBe(200)
-  expect((await createdResponse.json()).success).toBe(true)
-  expect(createdResponse.request().headers()['x-security-proof']).toBe(
-    verifyBody.data.proof_token
-  )
-  expect(verificationRequests).toHaveLength(1)
-  return verifyBody.data.method
+  const created = await createdReceipt
+  expect(created.status()).toBe(200)
+  expect((await created.json()).success).toBe(true)
+  expect(created.request().headers()['x-security-proof']).toBeUndefined()
+  await expect(
+    page.getByRole('dialog', { name: 'Security verification', exact: true })
+  ).toHaveCount(0)
 }
 
-for (const width of [1440, 375]) {
+for (const width of [1440, 390]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`unified accounts multi-CPA sources draft probe and usage at ${width} in ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1000 })
@@ -250,24 +205,18 @@ for (const width of [1440, 375]) {
           await route.fulfill({ json: { success: true, data: { items, errors: [], fetched_at: 100 } } })
           return
         }
-          if (path.endsWith('/usage') && request.method() === 'POST') {
-          if (stopped) {
-            await route.fulfill({ status: 503, json: { success: false, code: 'CPA_OUTCOME_UNKNOWN', error_class: 'uncertain', message: 'Please try again later.' } })
-          } else {
-            await route.fulfill({
-              json: {
-                success: true,
-                data: {
-                  source_id: 1,
-                  auth_index: credPrimary.auth_index,
-                  usage: { fetched_at: 101, five_hour: { utilization, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 73 } },
-                },
-              },
-            })
-          }
-          return
-        }
         await route.abort()
+      })
+      await page.route(/\/api\/account\/batch\/refresh-usage(?:\?.*)?$/, async (route) => {
+        const body = route.request().postDataJSON() as { cpa?: { source_id: number; auth_index: string }[] }
+        const cpa = body.cpa ?? []
+        const items = cpa.map((item) => {
+          if (stopped) {
+            return { ...item, kind: 'cpa', success: false, code: 'CPA_OUTCOME_UNKNOWN', error_class: 'uncertain', message: 'Please try again later.' }
+          }
+          return { ...item, kind: 'cpa', success: true, usage_snapshot: { usage: { fetched_at: 101, five_hour: { utilization, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 73 } }, fetched_at: 101 } }
+        })
+        await route.fulfill({ json: { success: true, data: { items } } })
       })
 
       await page.goto('/accounts')
@@ -276,21 +225,48 @@ for (const width of [1440, 375]) {
       await expect(page.getByRole('tab', { name: 'CPA', exact: true })).toHaveCount(0)
       await expect(page.getByRole('tab', { name: 'new-api accounts', exact: true })).toHaveCount(0)
 
-      const rowRole = width === 375 ? 'group' : 'row'
+      const rowRole = width === 390 ? 'group' : 'row'
       const row = page.getByRole(rowRole, { name: /Synthetic CPA Claude/ })
       await expect(row).toBeVisible()
-      await expect(row.getByText('CPA · Primary CPA', { exact: true })).toBeVisible()
-      await expect(row.getByText('Usage has not been fetched', { exact: true })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Create account', exact: true })).toBeVisible()
+      await expect(row.getByText('Primary CPA', { exact: true })).toBeVisible()
+      // The server reads the usage of a new credential on its own.
+      await expect(row.getByText('Waiting for the first refresh', { exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Add credential', exact: true }).first()).toBeVisible()
+      // Design 12-24 rule 4: CPA rows are icon-only buttons named by their
+      // aria-label; rule 9: at 390 each row is a single-column card.
+      const claudeRefresh = row.getByRole('button', { name: 'Refresh usage for Synthetic CPA Claude', exact: true })
+      const claudeManage = row.getByRole('button', { name: 'Manage source', exact: true })
+      await expect(claudeRefresh).toHaveAttribute('aria-label', 'Refresh usage for Synthetic CPA Claude')
+      await expect(claudeRefresh).toHaveText('')
+      await expect(claudeManage).toHaveAttribute('aria-label', 'Manage source')
+      await expect(claudeManage).toHaveText('')
+      if (width === 390) {
+        await expect(page.getByRole('columnheader')).toHaveCount(0)
+        const cardBox = (await row.boundingBox())!
+        expect(cardBox.width).toBeLessThanOrEqual(width)
+        expect(cardBox.x).toBeGreaterThanOrEqual(0)
+        expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width)
+        await expect(row.evaluate((element) => element.scrollWidth <= element.clientWidth)).resolves.toBe(true)
+        const actionBoxes = await Promise.all([claudeRefresh, claudeManage].map(async (button) => (await button.boundingBox())!))
+        expect(actionBoxes.every((box) => box.x >= cardBox.x && box.x + box.width <= cardBox.x + cardBox.width)).toBe(true)
+      }
 
       await row.getByRole('button', { name: 'Refresh usage for Synthetic CPA Claude', exact: true }).click()
       await expect(row.getByRole('progressbar', { name: '5h', exact: true })).toHaveAttribute('aria-valuenow', '0')
       await expect(row.getByText('0%', { exact: true })).toBeVisible()
+      if (width === 390) {
+        // Rule 9: the usage meter stays inside the single-column card.
+        const cardBox = (await row.boundingBox())!
+        const barBox = (await row.getByRole('progressbar', { name: '5h', exact: true }).boundingBox())!
+        expect(barBox.width).toBeGreaterThan(0)
+        expect(barBox.x + barBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width)
+        await expect(page.getByRole('columnheader')).toHaveCount(0)
+      }
 
       // Open CPA sources dialog, add a SECOND CPA source, and test BEFORE saving
-      // without step-up. Saving the first management key requires a password
-      // proof; the completed session method then covers later saves.
-      await page.getByRole('button', { name: 'CPA sources (1)', exact: true }).click()
+      // and then save it; neither step asks for a verification.
+      // The sources open next to the source filter.
+      await accountFilters(page).getByRole('button', { name: 'Manage sources (1)', exact: true }).click()
       let dialog = page.getByRole('dialog', { name: 'CPA sources', exact: true })
       await dialog.getByRole('button', { name: 'Add CPA source', exact: true }).click()
       dialog = page.getByRole('dialog', { name: 'Add CPA source', exact: true })
@@ -303,19 +279,19 @@ for (const width of [1440, 375]) {
       expect(probes).toBe(1)
       expect(verificationRequests).toHaveLength(0)
       expect(sourceWrites).toHaveLength(0)
-      const verification = await verifyCpaSave(page, verificationRequests, () => {
-        expect(sourceWrites).toHaveLength(0)
-      })
-      expect(verification).toBe('password')
+      await saveCpaSource(page)
+      expect(verificationRequests).toHaveLength(0)
       dialog = page.getByRole('dialog', { name: 'CPA sources', exact: true })
       await expect(dialog.getByText('cpa.azurekiln.cn', { exact: true })).toBeVisible()
       expect(sourceWrites).toHaveLength(1)
-      await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+      await dialog.locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
 
       // Both CPA sources now appear together in the unified table.
       const secondRow = page.getByRole(rowRole, { name: /Synthetic CPA Codex/ })
       await expect(secondRow).toBeVisible()
-      await expect(secondRow.getByText('CPA · cpa.azurekiln.cn', { exact: true })).toBeVisible()
+      await expect(secondRow.getByText('cpa.azurekiln.cn', { exact: true })).toBeVisible()
+      await expect(secondRow.getByRole('button', { name: 'Refresh usage for Synthetic CPA Codex', exact: true })).toHaveAttribute('aria-label', 'Refresh usage for Synthetic CPA Codex')
+      await expect(secondRow.getByRole('button', { name: 'Manage source', exact: true })).toHaveAttribute('aria-label', 'Manage source')
 
       // Trigger unknown outcome on source 1, verify non-blocking alert, and recover via CPA sources dialog without 2FA.
       stopped = true
@@ -328,7 +304,7 @@ for (const width of [1440, 375]) {
       await expect(dialog.getByText('Connected (1 credentials)', { exact: true })).toBeVisible()
       expect(probes).toBe(2)
       await dialog.getByRole('button', { name: 'Back', exact: true }).click()
-      await page.getByRole('dialog', { name: 'CPA sources', exact: true }).getByRole('button', { name: 'Close', exact: true }).first().click()
+      await page.getByRole('dialog', { name: 'CPA sources', exact: true }).locator('[data-slot=dialog-footer]').getByRole('button', { name: 'Close', exact: true }).click()
 
       // A saved probe leaves revision and auth_failed_at unchanged. The same page
       // must drop the stop and display a new usage result, not its cached 0%.
@@ -340,6 +316,9 @@ for (const width of [1440, 375]) {
       await expect(secondRow).toBeVisible()
 
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      // The document must fit its own viewport at both widths, so a 390px run
+      // cannot pass by relying on the desktop layout.
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain('synthetic-second-cpa-key')
     })
   }
@@ -421,6 +400,13 @@ test('mixed account pages fill the last local page before continuing with CPA ro
           page: Number(params.get('p') ?? 1),
           page_size: size,
           groups: [],
+          stats: {
+            all: rows.length,
+            normal: rows.filter((row) => row.status === 'active').length,
+            abnormal: rows.filter((row) => row.status === 'error').length,
+            disabled: rows.filter((row) => row.status === 'disabled').length,
+            hidden: 0,
+          },
           errors: [],
         },
       },
@@ -442,7 +428,8 @@ test('mixed account pages fill the last local page before continuing with CPA ro
   await page.goto('/accounts?pageSize=20')
   const next = page.getByRole('button', { name: 'Go to next page', exact: true })
   const rows = page.getByRole('row', { name: /^(Details #\d+: Local|CPA) row / })
-  await expect(page.getByText('41', { exact: true })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Account statistics', exact: true }).getByRole('button', { name: 'All 41', exact: true })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Account statistics', exact: true })).toHaveAttribute('title', 'Statistics cover all matching credentials')
   await expect(rows).toHaveCount(20)
   await expect(rows.last()).toHaveAccessibleName('Details #20: Local row 20')
   await next.click()

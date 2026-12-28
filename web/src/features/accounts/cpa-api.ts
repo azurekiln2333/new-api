@@ -4,6 +4,7 @@ import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import type {
   CpaAggregatedCredentialsResult,
   CpaCredentialsResult,
+  CpaCredentialStatusResult,
   CpaSettings,
   CpaSettingsInput,
   CpaSource,
@@ -24,14 +25,12 @@ export async function listCpaSources(signal?: AbortSignal) {
 
 export async function createCpaSource(
   input: CpaSourceInput,
-  signal?: AbortSignal,
-  proof?: string
+  signal?: AbortSignal
 ) {
   return authResult<CpaSource>(
     api.post('/api/cpa/sources', input, {
       ...authRequestOptions,
       signal,
-      ...(proof ? { headers: { 'X-Security-Proof': proof } } : {}),
     })
   )
 }
@@ -39,14 +38,12 @@ export async function createCpaSource(
 export async function updateCpaSource(
   id: number,
   input: CpaSourceInput,
-  signal?: AbortSignal,
-  proof?: string
+  signal?: AbortSignal
 ) {
   return authResult<CpaSource>(
     api.put(`/api/cpa/sources/${id}`, input, {
       ...authRequestOptions,
       signal,
-      ...(proof ? { headers: { 'X-Security-Proof': proof } } : {}),
     })
   )
 }
@@ -83,6 +80,23 @@ export async function getAllCpaCredentials(
       signal,
       disableDuplicate: true,
     })
+  )
+}
+
+// Enables or disables CPA credentials of one source. The endpoint is scoped to
+// a source, so a mixed selection sends one request per source and merges the
+// per-item results.
+export async function setCpaCredentialsDisabled(
+  sourceId: number,
+  items: { auth_index: string; disabled: boolean }[],
+  signal?: AbortSignal
+) {
+  return authResult<{ items: CpaCredentialStatusResult[] }>(
+    api.patch(
+      `/api/cpa/sources/${sourceId}/credentials/status`,
+      { items },
+      { ...authRequestOptions, signal }
+    )
   )
 }
 

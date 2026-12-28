@@ -316,10 +316,7 @@ describe('ApiInfoSection', () => {
     const removedRow = screen
       .getByText(configuredEntries[1].url)
       .closest('tr') as HTMLElement
-    await user.click(
-      within(removedRow).getByRole('button', { name: 'Open menu' })
-    )
-    await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+    await user.click(within(removedRow).getByRole('button', { name: 'Delete' }))
     await user.click(
       within(screen.getByRole('alertdialog')).getByRole('button', {
         name: 'Delete',
@@ -904,10 +901,7 @@ describe('ApiInfoSection', () => {
       .closest('tr')
     expect(twoRow).not.toBeNull()
     await userEvent.click(
-      within(twoRow as HTMLElement).getByRole('button', { name: 'Open menu' })
-    )
-    await userEvent.click(
-      await screen.findByRole('menuitem', { name: 'Delete' })
+      within(twoRow as HTMLElement).getByRole('button', { name: 'Delete' })
     )
     // Confirm in the alert dialog, which also uses "Delete" as its action.
     await userEvent.click(

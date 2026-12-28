@@ -110,6 +110,7 @@ test.describe('audit actions and instance controls', () => {
       await page.screenshot({
         path: testInfo.outputPath(`risk-control-${viewport.name}.png`),
         fullPage: true,
+        animations: 'disabled',
       })
       await openTab(page, 'Flagged messages')
       await expect(
@@ -118,6 +119,7 @@ test.describe('audit actions and instance controls', () => {
       await page.screenshot({
         path: testInfo.outputPath(`flagged-messages-${viewport.name}.png`),
         fullPage: true,
+        animations: 'disabled',
       })
     }
   })
@@ -143,6 +145,7 @@ test.describe('audit actions and instance controls', () => {
       await page.screenshot({
         path: testInfo.outputPath(`system-instances-${viewport.name}.png`),
         fullPage: true,
+        animations: 'disabled',
       })
     }
   })

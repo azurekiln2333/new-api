@@ -77,6 +77,8 @@ type ProxyFilter struct {
 	Keyword  string
 	Protocol string
 	Status   string
+	// ExcludeNodes leaves out the listeners the engine created for nodes.
+	ExcludeNodes bool
 }
 
 func (proxy *Proxy) OpenPassword() ([]byte, error) {
@@ -201,7 +203,7 @@ func ProxyTransaction(ctx context.Context, apply func(*gorm.DB) error) error {
 	})
 	switch {
 	case err == nil, errors.Is(err, ErrProxyInvalid), errors.Is(err, ErrProxyStorage), errors.Is(err, ErrProxyInUse),
-		errors.Is(err, ErrProxyNodeNotFound), errors.Is(err, gorm.ErrRecordNotFound),
+		errors.Is(err, ErrProxyNodeNotFound), errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, ErrEgressInvalid),
 		errors.Is(err, ErrProxyMihomoDisabled), errors.Is(err, ErrProxyMihomoBusy), errors.Is(err, ErrProxyConflict),
 		errors.Is(err, common.ErrSecretBoxInvalid), errors.Is(err, common.ErrSecretBoxUnconfigured),
 		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -319,6 +321,9 @@ func ListProxies(ctx context.Context, filter ProxyFilter, offset, limit int) ([]
 	}
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
+	}
+	if filter.ExcludeNodes {
+		query = query.Where("node_id IS NULL")
 	}
 	var total int64
 	if query.Count(&total).Error != nil {

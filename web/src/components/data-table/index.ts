@@ -31,6 +31,7 @@ export {
   type StaticDataTableColumn,
 } from './static/static-data-table'
 export { StaticRowActions } from './static/static-row-actions'
+export { RowIconActions, type RowIconAction } from './core/row-icon-actions'
 export { staticDataTableClassNames } from './static/static-data-table-classnames'
 export {
   DataTableRow,
@@ -56,7 +57,7 @@ export {
   DataTableViewModeToggle,
   type DataTableViewModeToggleProps,
 } from './toolbar/view-mode-toggle'
-export { useDataTable } from './hooks/use-data-table'
+export { readColumnVisibility, useDataTable } from './hooks/use-data-table'
 export {
   useDataTableViewMode,
   DATA_TABLE_VIEW_MODES,

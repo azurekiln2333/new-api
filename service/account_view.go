@@ -13,6 +13,10 @@ import (
 
 type AccountView struct {
 	model.Account
+	// Email and PlanType say whose account this is. They are stored with the
+	// credentials because the provider reports them at sign-in.
+	Email             string            `json:"email,omitempty"`
+	PlanType          string            `json:"plan_type,omitempty"`
 	CredentialsMasked map[string]string `json:"credentials_masked"`
 	// SiteAccount carries the non-secret fields of a check-in site account
 	// (platform newapi or sub2api). Passwords, tokens and TOTP never appear
@@ -34,10 +38,6 @@ type AccountCheckinSiteView struct {
 	AuthMode string `json:"auth_mode"`
 }
 
-// accountCheckinPublicFields are the credential keys of a check-in site
-// account that are ordinary metadata and must not be treated as secrets.
-var accountCheckinPublicFields = []string{AccountCredentialSiteURL, AccountCredentialUsername, AccountCredentialEmail, AccountCredentialUserID, AccountCredentialAuthMode}
-
 func accountCheckinSiteView(credentials map[string]common.RawMessage) *AccountCheckinSiteView {
 	top := func(key string) string {
 		raw, ok := credentials[key]
@@ -55,18 +55,23 @@ func accountCheckinSiteView(credentials map[string]common.RawMessage) *AccountCh
 }
 
 // AccountManagementView is the only non-export account projection. Each
-// credential is write-only, including short secrets and nested JSON values.
-// Check-in site accounts (newapi, sub2api) echo back their non-secret fields
-// in site_account only; their passwords, tokens and TOTP never leave.
+// credential is write-only, including short secrets and nested JSON values,
+// except the members that only say whose account it is
+// (model.AccountIdentityCredential): those are shown and never redact a name.
 func AccountManagementView(account *model.Account) (*AccountView, error) {
 	credentials, err := account.OpenCredentials()
 	if err != nil {
 		return nil, err
 	}
-	view := &AccountView{Account: *account, CredentialsMasked: map[string]string{}, Extra: map[string]common.RawMessage{}, ProxyPending: accountHasPendingProxy(account)}
+	view := &AccountView{
+		Account: *account, Email: accountCredentialText(credentials, "email", "email_address"), PlanType: accountCredentialText(credentials, "plan_type"),
+		CredentialsMasked: map[string]string{}, Extra: map[string]common.RawMessage{}, ProxyPending: accountHasPendingProxy(account),
+	}
 	secrets := make([]string, 0, len(credentials))
-	for _, value := range credentials {
-		secrets = append(secrets, accountCredentialStrings(value)...)
+	for key, value := range credentials {
+		if !model.AccountIdentityCredential(account.Platform, key) {
+			secrets = append(secrets, accountCredentialStrings(value)...)
+		}
 	}
 	// Overlapping secrets must redact in a stable order, longest first.
 	slices.SortFunc(secrets, func(left, right string) int {
@@ -79,28 +84,7 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 		view.CredentialsMasked[redactAccountText(key, secrets)] = "set"
 	}
 	if accountCheckinPlatform(account.Platform) {
-		// Site URL, username, email, user ID and mode are metadata of a
-		// check-in account: they are shown back and never masked. Only the
-		// password, tokens and TOTP stay secrets.
 		view.SiteAccount = accountCheckinSiteView(credentials)
-	}
-	// The values of a check-in site account are ordinary identity metadata:
-	// they must not be treated as secrets when masking names, notes or extra.
-	var redactSecrets []string
-	if accountCheckinPlatform(account.Platform) {
-		for key, value := range credentials {
-			if slices.Contains(accountCheckinPublicFields, key) {
-				continue
-			}
-			redactSecrets = append(redactSecrets, accountCredentialStrings(value)...)
-		}
-		slices.SortFunc(redactSecrets, func(left, right string) int {
-			if len(left) != len(right) {
-				return len(right) - len(left)
-			}
-			return strings.Compare(left, right)
-		})
-		secrets = redactSecrets
 	}
 	if common.UnmarshalJsonStr(account.Extra, &view.Extra) != nil {
 		return nil, common.ErrSecretBoxInvalid

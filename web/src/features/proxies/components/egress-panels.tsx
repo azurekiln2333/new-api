@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,10 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { Pencil, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { RowIconActions } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -230,6 +232,7 @@ export function EgressManagement() {
         selfNodeName={selfNodeName}
         isPending={catalog.isLoading}
         isError={catalog.isError}
+        error={catalog.error}
         isIncomplete={catalog.isIncomplete}
         loaded={catalog.loaded}
         groupNames={
@@ -519,9 +522,6 @@ export function EgressGroupsPanel(props: {
                     <span className='truncate text-sm font-semibold'>
                       {group.name}
                     </span>
-                    <Badge variant='outline' className='h-5 px-1.5 text-[11px]'>
-                      #{group.id}
-                    </Badge>
                     {!group.enabled && (
                       <Badge
                         variant='secondary'
@@ -538,40 +538,28 @@ export function EgressGroupsPanel(props: {
                   )}
                 </div>
                 <div className='flex shrink-0 items-center gap-1'>
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    aria-label={t('Edit group {{name}}', { name: group.name })}
-                    onClick={() => props.onEdit(group)}
-                  >
-                    {t('Edit')}
-                  </Button>
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    aria-label={t('Delete group {{name}}', {
-                      name: group.name,
-                    })}
-                    onClick={() => props.onDelete(group)}
-                  >
-                    {t('Delete')}
-                  </Button>
+                  <RowIconActions
+                    menuLabel={t('Actions for {{name}}', { name: group.name })}
+                    actions={[
+                      {
+                        id: 'edit',
+                        label: t('Edit group {{name}}', { name: group.name }),
+                        icon: <Pencil className='size-4' aria-hidden />,
+                        onSelect: () => props.onEdit(group),
+                      },
+                      {
+                        id: 'delete',
+                        label: t('Delete group {{name}}', {
+                          name: group.name,
+                        }),
+                        icon: <Trash2 className='size-4' aria-hidden />,
+                        destructive: true,
+                        onSelect: () => props.onDelete(group),
+                      },
+                    ]}
+                  />
                 </div>
               </div>
-              <dl className='grid grid-cols-2 gap-2 text-xs'>
-                <div>
-                  <dt className='text-muted-foreground'>{t('Members')}</dt>
-                  <dd className='font-mono tabular-nums'>
-                    {formatNumber(group.endpoint_ids.length, locale)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className='text-muted-foreground'>{t('Online')}</dt>
-                  <dd className='font-mono tabular-nums'>
-                    {formatNumber(onlineCount, locale)}
-                  </dd>
-                </div>
-              </dl>
               <p className='text-muted-foreground flex flex-wrap gap-x-1 text-xs'>
                 <span>
                   {t('{{eligible}} / {{total}} nodes available', {
@@ -586,11 +574,9 @@ export function EgressGroupsPanel(props: {
                   })}
                 </span>
               </p>
-              <div className='flex flex-wrap items-center gap-1'>
-                {group.endpoint_ids.length === 0 ? (
-                  <span className='text-muted-foreground text-xs'>-</span>
-                ) : (
-                  group.endpoint_ids.map((id) => {
+              {group.endpoint_ids.length > 0 && (
+                <div className='flex flex-wrap items-center gap-1'>
+                  {group.endpoint_ids.map((id) => {
                     const endpoint = endpointsById.get(id)
                     const failed =
                       endpoint !== undefined && egressNodeOffline(endpoint)
@@ -611,9 +597,9 @@ export function EgressGroupsPanel(props: {
                         {endpoint?.name || endpoint?.source_key || `#${id}`}
                       </Badge>
                     )
-                  })
-                )}
-              </div>
+                  })}
+                </div>
+              )}
             </article>
           )
         })}

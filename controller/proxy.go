@@ -1,10 +1,11 @@
 // Proxy management HTTP surface: root-only list/detail, CRUD, batch, import and
 // export, subscription inventory, probe/quality, and mihomo settings/sync.
 //
-// Every mutating route is bound to one single-use `proxy.manage` proof whose
-// context names the action and the exact row IDs, so a proof issued for one
-// action or row cannot authorize another. Read routes need no proof but stay
-// restricted to a live root browser session: access tokens never reach them.
+// Proxy management no longer asks for a step-up proof for routine mutations:
+// the live root browser session alone authorizes create, update, delete, batch,
+// import, subscription import, node toggle, engine settings, engine deploy and
+// egress group delete. Only export (which discloses clear proxy credentials)
+// still consumes a single-use `proxy.manage` proof.
 //
 // ProxyView carries no password envelope, subscription URL, node config or
 // mihomo secret. Every displayed string is scrubbed against the row's own
@@ -29,6 +30,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 const (
@@ -101,9 +103,9 @@ func requireProxyBrowserSession(c *gin.Context) (service.AuthIdentity, bool) {
 	return identity, true
 }
 
-// requireProxyProof consumes the single-use proof for one action and row set.
-// The proof commits before the business change, so a failed action never
-// restores it.
+// requireProxyProof consumes the single-use proof for an action that discloses
+// clear credentials. The proof commits before the business change, so a failed
+// action never restores it.
 func requireProxyProof(c *gin.Context, action string, ids []int) (service.AuthIdentity, bool) {
 	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
@@ -136,8 +138,35 @@ func recordProxyActionAudit(c *gin.Context, action string, params map[string]any
 	return err
 }
 
+// proxyDependencyFailed is the status for a failure behind this server. A CDN
+// replaces a 502 or 504 with its own page, which would hide the reason.
+const proxyDependencyFailed = http.StatusFailedDependency
+
+func clashSourceFailure(class string) string {
+	switch class {
+	case "timeout":
+		return "The subscription server did not answer in time"
+	case "dns":
+		return "The subscription address could not be resolved"
+	case "tls":
+		return "The subscription server certificate could not be verified"
+	case "response":
+		return "The subscription server did not return a subscription"
+	case "size":
+		return "The subscription is too large"
+	default:
+		return "The subscription server could not be reached"
+	}
+}
+
 func proxyWriteError(c *gin.Context, err error) {
+	var providerDown *service.ClashProviderUnavailableError
+	var sourceDown *service.ClashSourceError
 	switch {
+	case errors.As(err, &providerDown):
+		proxyRequestFailure(c, proxyDependencyFailed, "A proxy provider could not be loaded; nothing was changed")
+	case errors.As(err, &sourceDown):
+		proxyRequestFailure(c, proxyDependencyFailed, clashSourceFailure(sourceDown.Class))
 	case errors.Is(err, model.ErrProxyInvalid), errors.Is(err, service.ErrClashSubscriptionInvalid):
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 	case errors.Is(err, model.ErrProxyNodeNotFound), errors.Is(err, gorm.ErrRecordNotFound):
@@ -159,9 +188,9 @@ func proxyWriteError(c *gin.Context, err error) {
 	case errors.Is(err, context.Canceled):
 		proxyRequestFailure(c, http.StatusRequestTimeout, "Proxy operation was cancelled")
 	case errors.Is(err, context.DeadlineExceeded):
-		proxyRequestFailure(c, http.StatusGatewayTimeout, "Proxy operation timed out")
+		proxyRequestFailure(c, proxyDependencyFailed, "Proxy operation timed out")
 	case errors.Is(err, service.ErrManagedProxyUnavailable), errors.Is(err, service.ErrManagedMihomoUnavailable):
-		proxyRequestFailure(c, http.StatusBadGateway, "Proxy is unavailable")
+		proxyRequestFailure(c, proxyDependencyFailed, "Proxy is unavailable")
 	default:
 		proxyRequestFailure(c, http.StatusInternalServerError, "Please try again later.")
 	}
@@ -349,13 +378,14 @@ func GetManagedProxies(c *gin.Context) {
 	}
 	protocol, status := strings.TrimSpace(c.Query("protocol")), strings.TrimSpace(c.Query("status"))
 	keyword := strings.TrimSpace(c.Query("keyword"))
-	if len(keyword) > 100 ||
+	excludeNodes := c.Query("exclude_nodes")
+	if len(keyword) > 100 || excludeNodes != "" && excludeNodes != "true" ||
 		protocol != "" && !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, protocol) ||
 		status != "" && !slices.Contains([]string{"active", "disabled"}, status) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	rows, total, err := model.ListProxies(c.Request.Context(), model.ProxyFilter{Keyword: keyword, Protocol: protocol, Status: status}, (page-1)*size, size)
+	rows, total, err := model.ListProxies(c.Request.Context(), model.ProxyFilter{Keyword: keyword, Protocol: protocol, Status: status, ExcludeNodes: excludeNodes != ""}, (page-1)*size, size)
 	if err != nil {
 		proxyWriteError(c, err)
 		return
@@ -418,7 +448,7 @@ func CreateManagedProxy(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "create", []int{})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -447,7 +477,7 @@ func UpdateManagedProxy(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "update", []int{id})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -476,7 +506,7 @@ func DeleteManagedProxy(c *gin.Context) {
 	if !ok {
 		return
 	}
-	identity, ok := requireProxyProof(c, "delete", []int{id})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -499,7 +529,7 @@ func DeleteManagedProxies(c *gin.Context) {
 		return
 	}
 	ids := slices.Compact(slices.Sorted(slices.Values(request.IDs)))
-	identity, ok := requireProxyProof(c, "batch_delete", ids)
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -631,30 +661,42 @@ func runManagedProxyProbe(c *gin.Context, quality bool) {
 		}
 		snapshot = model.ProxyProbeSnapshot{Success: true, ExitIP: qualityResult.ExitIP, Country: qualityResult.Country,
 			CountryCode: qualityResult.CountryCode, CheckedAt: qualityResult.CheckedAt, Status: status, Quality: string(encoded)}
+		// The first item is the plain connection. When it fails, the proxy itself
+		// is down, so the row keeps that reason instead of a missed target.
+		if connection := qualityResult.Items[0]; connection.Status == "pass" {
+			snapshot.LatencyMs = connection.LatencyMs
+		} else {
+			snapshot.Success, snapshot.Status = false, connection.ErrorClass
+		}
 		result = qualityResult
 	} else {
 		probeResult, err := prober.Probe(c.Request.Context(), proxy)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				proxyWriteError(c, err)
+			if requestErr := c.Request.Context().Err(); requestErr != nil {
+				proxyWriteError(c, requestErr)
 				return
 			}
-			status := "unavailable"
+			class := "unavailable"
 			var probeErr *service.ProxyProbeError
-			if errors.As(err, &probeErr) {
-				status = probeErr.Class
+			switch {
+			case errors.As(err, &probeErr):
+				class = probeErr.Class
+			case errors.Is(err, context.DeadlineExceeded):
+				class = "timeout"
 			}
+			failed := service.ProxyProbeResult{CheckedAt: time.Now().Unix(), FailureClass: class}
 			if saveErr := model.SaveProxyProbeResult(c.Request.Context(), proxy,
-				model.ProxyProbeSnapshot{CheckedAt: time.Now().Unix(), Status: status}); saveErr != nil {
+				model.ProxyProbeSnapshot{CheckedAt: failed.CheckedAt, Status: class}); saveErr != nil {
 				proxyWriteError(c, saveErr)
 				return
 			}
-			if auditErr := recordProxyActionAudit(c, action, map[string]any{"proxy_id": id, "success": false, "class": status}); auditErr != nil {
+			if auditErr := recordProxyActionAudit(c, action, map[string]any{"proxy_id": id, "success": false, "class": class}); auditErr != nil {
 				proxyWriteError(c, auditErr)
 				return
 			}
 			markAuditLogged(c)
-			proxyRequestFailure(c, http.StatusBadGateway, "Proxy probe failed")
+			// The test ran and has a result, so the request itself succeeded.
+			common.ApiSuccess(c, failed)
 			return
 		}
 		snapshot = model.ProxyProbeSnapshot{Success: probeResult.Success, LatencyMs: probeResult.LatencyMs, ExitIP: probeResult.ExitIP,
@@ -716,11 +758,36 @@ func GetManagedProxyNodes(c *gin.Context) {
 		proxyWriteError(c, err)
 		return
 	}
+	switch c.Query("kind") {
+	case "":
+	case "group":
+		writeManagedProxyNodeGroups(c, subscriptionID)
+		return
+	default:
+		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
+		return
+	}
 	page, size, ok := parseManagedPage(c, 100)
 	if !ok {
 		return
 	}
-	rows, total, err := model.ListProxyNodes(c.Request.Context(), subscriptionID, (page-1)*size, size)
+	sortKey, order := strings.TrimSpace(c.Query("sort")), strings.TrimSpace(c.Query("order"))
+	if sortKey != "" && sortKey != "name" && sortKey != "type" && sortKey != "status" && sortKey != "latency" || order != "" && order != "asc" && order != "desc" {
+		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
+		return
+	}
+	rows, total, err := model.ListProxyNodesSorted(c.Request.Context(), subscriptionID, (page-1)*size, size, sortKey, order)
+	if err != nil {
+		proxyWriteError(c, err)
+		return
+	}
+	runtime := collectNodeRuntimeState(c.Request.Context())
+	groupNames, err := nodeGroupMembership(c.Request.Context(), rows)
+	if err != nil {
+		proxyWriteError(c, err)
+		return
+	}
+	listeners, err := nodeListeners(c.Request.Context(), rows)
 	if err != nil {
 		proxyWriteError(c, err)
 		return
@@ -742,9 +809,289 @@ func GetManagedProxyNodes(c *gin.Context) {
 			view["unsupported_reason"] = redactProxySecrets(node.UnsupportedReason, secrets)
 		}
 		clear(configuration)
+		if membership, ok := groupNames[node.Id]; ok {
+			view["group_ids"] = membership.ids
+			view["group_names"] = membership.names
+		}
+		runtime.forNode(node).apply(view)
+		listeners.apply(view, node.Id)
 		items = append(items, view)
 	}
 	common.ApiSuccess(c, managedProxyPage{Items: items, Total: total, Page: page, PageSize: size})
+}
+
+// writeManagedProxyNodeGroups returns every group row of a subscription in one
+// page. A group is enabled and bound like a node; its members are source names.
+func writeManagedProxyNodeGroups(c *gin.Context, subscriptionID int) {
+	rows, err := model.ListProxyNodeGroups(c.Request.Context(), subscriptionID)
+	if err != nil {
+		proxyWriteError(c, err)
+		return
+	}
+	runtime := collectNodeRuntimeState(c.Request.Context())
+	listeners, err := nodeListeners(c.Request.Context(), rows)
+	if err != nil {
+		proxyWriteError(c, err)
+		return
+	}
+	items := make([]gin.H, 0, len(rows))
+	for i := range rows {
+		members, err := service.ProxyGroupMembers(&rows[i])
+		if err != nil {
+			proxyWriteError(c, model.ErrProxyStorage)
+			return
+		}
+		view := managedProxyNodeView(&rows[i])
+		view["members"] = members
+		runtime.forNode(&rows[i]).apply(view)
+		listeners.apply(view, rows[i].Id)
+		items = append(items, view)
+	}
+	common.ApiSuccess(c, managedProxyPage{Items: items, Total: int64(len(items)), Page: 1, PageSize: len(items)})
+}
+
+type nodeMembership struct {
+	ids   []string
+	names []string
+}
+
+// nodeListenerSet holds the listener proxy of each enabled node and how many
+// accounts use it.
+type nodeListenerSet struct {
+	byNode map[int]model.Proxy
+	bound  map[int]int64
+}
+
+func nodeListeners(ctx context.Context, rows []model.ProxyNode) (nodeListenerSet, error) {
+	set := nodeListenerSet{byNode: map[int]model.Proxy{}}
+	if len(rows) == 0 || model.DB == nil {
+		return set, nil
+	}
+	ids := make([]int, 0, len(rows))
+	for i := range rows {
+		ids = append(ids, rows[i].Id)
+	}
+	var proxies []model.Proxy
+	if model.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
+		Select("id", "node_id", "last_latency_ms", "last_exit_ip", "last_country", "last_region", "last_city", "last_checked_at", "last_probe_status").
+		Where("node_id IN ?", ids).Find(&proxies).Error != nil {
+		return set, model.ErrProxyStorage
+	}
+	proxyIDs := make([]int, 0, len(proxies))
+	for _, proxy := range proxies {
+		set.byNode[*proxy.NodeId] = proxy
+		proxyIDs = append(proxyIDs, proxy.Id)
+	}
+	var err error
+	set.bound, err = model.ManagedProxyAccountCounts(ctx, proxyIDs)
+	return set, err
+}
+
+// apply adds the last test of the node's listener. proxy_id is what the list
+// tests, so the listener itself never has to be shown.
+func (set nodeListenerSet) apply(view gin.H, nodeID int) {
+	proxy, ok := set.byNode[nodeID]
+	if !ok {
+		return
+	}
+	view["proxy_id"], view["bound_account_count"] = proxy.Id, set.bound[proxy.Id]
+	view["last_checked_at"], view["last_probe_status"] = proxy.LastCheckedAt, safeProxyProbeStatus(proxy.LastProbeStatus)
+	view["last_exit_ip"], view["last_country"] = proxy.LastExitIp, proxy.LastCountry
+	view["last_region"], view["last_city"] = proxy.LastRegion, proxy.LastCity
+	if proxy.LastLatencyMs != nil {
+		view["last_latency_ms"] = *proxy.LastLatencyMs
+	}
+}
+
+// nodeGroupMembership maps each node's mihomo_node endpoint to the egress
+// groups that include it, in stable group ID order.
+func nodeGroupMembership(ctx context.Context, rows []model.ProxyNode) (map[int]nodeMembership, error) {
+	result := map[int]nodeMembership{}
+	if len(rows) == 0 || model.DB == nil {
+		return result, nil
+	}
+	keys := make([]string, 0, len(rows))
+	byKey := make(map[string]int, len(rows))
+	for i := range rows {
+		key := strconv.Itoa(rows[i].Id)
+		keys = append(keys, key)
+		byKey[key] = rows[i].Id
+	}
+	var endpoints []model.EgressEndpoint
+	if model.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Select("id", "kind", "source_key").
+		Where("kind = ? AND source_key IN ?", model.EgressEndpointKindMihomoNode, keys).Find(&endpoints).Error != nil {
+		return nil, model.ErrProxyStorage
+	}
+	if len(endpoints) == 0 {
+		return result, nil
+	}
+	endpointToNode := make(map[int]int, len(endpoints))
+	endpointIDs := make([]int, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		if nodeID, ok := byKey[endpoint.SourceKey]; ok {
+			endpointToNode[endpoint.Id] = nodeID
+			endpointIDs = append(endpointIDs, endpoint.Id)
+		}
+	}
+	var members []model.EgressGroupMember
+	if model.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Where("endpoint_id IN ?", endpointIDs).Order("group_id, endpoint_id").Find(&members).Error != nil {
+		return nil, model.ErrProxyStorage
+	}
+	groupIDs := make([]int, 0)
+	for _, member := range members {
+		if !slices.Contains(groupIDs, member.GroupId) {
+			groupIDs = append(groupIDs, member.GroupId)
+		}
+	}
+	var groups []model.EgressGroup
+	if len(groupIDs) > 0 {
+		if model.DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Select("id", "name").Where("id IN ?", groupIDs).Order("id").Find(&groups).Error != nil {
+			return nil, model.ErrProxyStorage
+		}
+	}
+	groupName := make(map[int]string, len(groups))
+	for _, group := range groups {
+		groupName[group.Id] = group.Name
+	}
+	for _, member := range members {
+		nodeID, ok := endpointToNode[member.EndpointId]
+		if !ok {
+			continue
+		}
+		name, ok := groupName[member.GroupId]
+		if !ok {
+			continue
+		}
+		current := result[nodeID]
+		current.ids = append(current.ids, strconv.Itoa(member.GroupId))
+		current.names = append(current.names, name)
+		result[nodeID] = current
+	}
+	return result, nil
+}
+
+// nodeRuntimeState holds the local mihomo report of every online instance.
+// Node enable writes sync_status=synced optimistically, so the list must derive
+// status from real instance heartbeats instead.
+type nodeRuntimeState struct {
+	enabled   bool
+	instances []service.SystemInstanceMihomoInfo
+}
+
+func collectNodeRuntimeState(ctx context.Context) nodeRuntimeState {
+	state := nodeRuntimeState{}
+	// The cluster switch and each instance's mihomo heartbeat are the only
+	// proof that listeners exist. A controller URL alone leaves the engine
+	// disabled even when the settings row is populated.
+	localEnabled, err := model.LocalMihomoEnabled(ctx)
+	if err != nil || !localEnabled {
+		return state
+	}
+	state.enabled = true
+	instances, listErr := model.ListSystemInstances()
+	if listErr != nil {
+		return state
+	}
+	now := common.GetTimestamp()
+	localNodeName := common.GetNodeIdentity().Name
+	for _, instance := range instances {
+		if instance == nil || strings.TrimSpace(instance.NodeName) == "" {
+			continue
+		}
+		// An instance without a fresh heartbeat serves no traffic, so it neither
+		// proves a node nor fails it for the instances that are up.
+		if instance.LastSeenAt <= 0 || now < instance.LastSeenAt || now-instance.LastSeenAt > model.SystemInstanceStaleAfterSeconds {
+			continue
+		}
+		report := service.SystemInstanceMihomoInfo{Status: service.LocalMihomoStatusUnavailable}
+		if instance.NodeName == localNodeName {
+			// The local kernel status is this process's own readiness proof.
+			report = service.CurrentLocalMihomoStatus()
+		} else {
+			// The heartbeat stores a JSON object; older rows are a JSON-encoded
+			// string holding that object. Unwrap the string form before decoding
+			// so a legacy instance still reports its mihomo status.
+			payload := strings.TrimSpace(instance.Info)
+			if strings.HasPrefix(payload, "\"") {
+				var wrapped string
+				if common.UnmarshalJsonStr(payload, &wrapped) == nil {
+					payload = wrapped
+				}
+			}
+			var info service.SystemInstanceInfo
+			if payload != "" && common.UnmarshalJsonStr(payload, &info) == nil && info.Mihomo != nil {
+				report = *info.Mihomo
+			}
+		}
+		state.instances = append(state.instances, report.Projected())
+	}
+	return state
+}
+
+// nodeRuntimeView is one node's display status (disabled, pending, ready,
+// failed, unavailable), the bounded reason code behind a failure, and how many
+// of the online instances apply the node.
+type nodeRuntimeView struct {
+	status  string
+	reason  string
+	applied int
+	total   int
+}
+
+func (state nodeRuntimeState) forNode(node *model.ProxyNode) nodeRuntimeView {
+	view := nodeRuntimeView{status: "disabled", total: len(state.instances)}
+	if node == nil || !node.Enabled {
+		return view
+	}
+	if !node.Supported {
+		view.status = "failed"
+		return view
+	}
+	if !state.enabled {
+		view.status = "unavailable"
+		return view
+	}
+	failed := node.SyncError != ""
+	for _, instance := range state.instances {
+		switch instance.Status {
+		case service.LocalMihomoStatusReady:
+			skipped := slices.IndexFunc(instance.Skipped, func(reason service.LocalMihomoReason) bool {
+				if reason.Node == "" {
+					return node.ListenerPort != nil && reason.Port == *node.ListenerPort
+				}
+				return reason.Node == service.LocalMihomoNodeLabel(&node.Id)
+			})
+			if skipped < 0 {
+				view.applied++
+				continue
+			}
+			failed = true
+			view.reason = instance.Skipped[skipped].Code
+		case service.LocalMihomoStatusPending:
+		default:
+			failed = true
+			if instance.Reason != nil && view.reason == "" {
+				view.reason = instance.Reason.Code
+			}
+		}
+	}
+	switch {
+	case view.total > 0 && view.applied == view.total:
+		view.status = "ready"
+	case failed:
+		view.status = "failed"
+	default:
+		view.status = "pending"
+	}
+	return view
+}
+
+// apply writes the status fields every node and group row shares.
+func (view nodeRuntimeView) apply(row gin.H) {
+	row["engine_status"] = view.status
+	row["engine_applied"] = view.applied
+	row["engine_total"] = view.total
+	row["engine_reason"] = view.reason
 }
 
 func proxyConfigSecrets(configuration []byte) []string {
@@ -813,7 +1160,7 @@ func UpdateManagedMihomoSettings(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	if _, ok := requireProxyProof(c, "mihomo_settings", []int{}); !ok {
+	if _, ok := requireProxyBrowserSession(c); !ok {
 		return
 	}
 	settings, err := model.UpdateProxyMihomoSettings(c.Request.Context(), input)
@@ -845,7 +1192,7 @@ func SetManagedProxyNodeEnabled(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	if _, ok := requireProxyProof(c, "node_enable", []int{id}); !ok {
+	if _, ok := requireProxyBrowserSession(c); !ok {
 		return
 	}
 	node, err := model.SetProxyNodeEnabled(c.Request.Context(), id, *request.Enabled)
@@ -865,7 +1212,48 @@ func SetManagedProxyNodeEnabled(c *gin.Context) {
 func managedProxyNodeView(node *model.ProxyNode) gin.H {
 	return gin.H{"id": node.Id, "name": node.Name, "type": node.Type, "server": node.Server, "port": node.Port,
 		"supported": node.Supported, "unsupported_reason": node.UnsupportedReason, "enabled": node.Enabled,
-		"sync_status": node.SyncStatus, "sync_error": node.SyncError, "listener_port": node.ListenerPort}
+		"sync_status": node.SyncStatus, "sync_error": node.SyncError, "listener_port": node.ListenerPort,
+		"group_ids": []string{}, "group_names": []string{}, "chain_next": node.ChainNext()}
+}
+
+// SetManagedProxyNodesEnabled toggles many nodes in one request. Every node
+// is applied independently and reports its own failure reason.
+func SetManagedProxyNodesEnabled(c *gin.Context) {
+	if _, ok := requireProxyBrowserSession(c); !ok {
+		return
+	}
+	var request struct {
+		IDs     []int `json:"ids"`
+		Enabled *bool `json:"enabled"`
+	}
+	if common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20), &request) != nil || request.Enabled == nil ||
+		len(request.IDs) == 0 || len(request.IDs) > 2000 {
+		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
+		return
+	}
+	ids := slices.Compact(slices.Sorted(slices.Values(request.IDs)))
+	if slices.ContainsFunc(ids, func(id int) bool { return id <= 0 }) {
+		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
+		return
+	}
+	succeeded, failures := model.SetProxyNodeEnabledBatch(c.Request.Context(), ids, *request.Enabled)
+	if err := recordProxyActionAudit(c, "node_enable_batch", map[string]any{"count": len(ids), "enabled": *request.Enabled,
+		"succeeded": len(succeeded), "failed": len(failures)}); err != nil {
+		proxyWriteError(c, err)
+		return
+	}
+	markAuditLogged(c)
+	items := make([]gin.H, 0, len(succeeded))
+	for i := range succeeded {
+		items = append(items, managedProxyNodeView(&succeeded[i]))
+	}
+	results := make([]gin.H, 0, len(failures))
+	for _, id := range ids {
+		if reason, failed := failures[id]; failed {
+			results = append(results, gin.H{"id": id, "reason": reason})
+		}
+	}
+	common.ApiSuccess(c, gin.H{"succeeded": len(succeeded), "failed": len(failures), "items": items, "failures": results})
 }
 
 func SyncManagedMihomo(c *gin.Context) {
@@ -922,7 +1310,7 @@ func BatchCreateManagedProxies(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "batch_create", []int{})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -999,7 +1387,7 @@ func ImportManagedProxies(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "import", []int{})
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -1048,11 +1436,18 @@ func ExportManagedProxies(c *gin.Context) {
 // clashSubscriptionRequest decodes the console body. `data` stays a string here
 // because encoding/json would require base64 for a []byte field.
 type clashSubscriptionRequest struct {
-	Name           string `json:"name"`
-	Source         string `json:"source"`
-	URL            string `json:"url"`
-	Data           string `json:"data"`
-	SubscriptionID int    `json:"subscription_id"`
+	Name           string   `json:"name"`
+	Source         string   `json:"source"`
+	URL            string   `json:"url"`
+	Data           string   `json:"data"`
+	SubscriptionID int      `json:"subscription_id"`
+	GroupSelection []string `json:"group_selection"`
+	// Preview runs the import parse and reports nodes and groups without
+	// writing anything, so the dialog can preview before committing.
+	Preview bool `json:"preview"`
+	// Refresh downloads the stored link of SubscriptionID again; the other
+	// fields are ignored.
+	Refresh bool `json:"refresh"`
 }
 
 func ImportManagedClash(c *gin.Context) {
@@ -1065,19 +1460,38 @@ func ImportManagedClash(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusRequestEntityTooLarge, "Invalid proxy data")
 		return
 	}
-	if _, ok := requireProxyProof(c, "subscription_import", []int{}); !ok {
+	if _, ok := requireProxyBrowserSession(c); !ok {
 		return
 	}
-	result, err := service.ImportClashSubscription(c.Request.Context(), service.ClashSubscriptionImport{
-		SubscriptionID: request.SubscriptionID, Name: request.Name, Source: request.Source,
-		URL: request.URL, Data: []byte(request.Data),
-	})
+	if request.Preview {
+		preview, err := service.PreviewClashSubscription(c.Request.Context(), service.ClashSubscriptionImport{
+			SubscriptionID: request.SubscriptionID, Name: request.Name, Source: request.Source,
+			URL: request.URL, Data: []byte(request.Data),
+		})
+		if err != nil {
+			proxyWriteError(c, err)
+			return
+		}
+		common.ApiSuccess(c, preview)
+		return
+	}
+	var result *service.ClashImportResult
+	var err error
+	if request.Refresh {
+		result, err = service.RefreshClashSubscription(c.Request.Context(), request.SubscriptionID)
+	} else {
+		result, err = service.ImportClashSubscription(c.Request.Context(), service.ClashSubscriptionImport{
+			SubscriptionID: request.SubscriptionID, Name: request.Name, Source: request.Source,
+			URL: request.URL, Data: []byte(request.Data), GroupSelection: request.GroupSelection,
+		})
+	}
 	if err != nil {
 		proxyWriteError(c, err)
 		return
 	}
-	if err := recordProxyActionAudit(c, "subscription_import", map[string]any{"subscription_id": result.SubscriptionID,
-		"created": result.Created, "updated": result.Updated, "unsupported": len(result.Unsupported)}); err != nil {
+	if err := recordProxyActionAudit(c, "subscription_import", map[string]any{"subscription_id": result.SubscriptionID, "refresh": request.Refresh,
+		"created": result.Created, "updated": result.Updated, "unsupported": len(result.Unsupported),
+		"groups_created": result.GroupsCreated, "groups_updated": result.GroupsUpdated}); err != nil {
 		proxyWriteError(c, err)
 		return
 	}

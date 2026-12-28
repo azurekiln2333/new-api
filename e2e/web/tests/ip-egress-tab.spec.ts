@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
 import { loginAsRoot } from './helpers/auth'
+import { proxyTab } from './helpers/proxies'
 
 const ENDPOINTS_PATH = '/api/proxy/egress/endpoints'
 const GROUPS_PATH = '/api/proxy/egress/groups'
@@ -149,7 +150,7 @@ async function routeEgressFixtures(page: Page, endpoints: EgressFixtureItem[]) {
 }
 
 async function openEgressTab(page: Page) {
-  await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+  await proxyTab(page, 'IP / Egress').click()
   await expect(
     page
       .getByRole('button', { name: 'Create region group', exact: true })
@@ -200,6 +201,10 @@ for (const width of [1440, 390]) {
     await expect(
       page.getByText('heartbeat-only', { exact: true })
     ).toBeVisible()
+    // Like the list, the count of the tab leaves out the stale node.
+    await expect(proxyTab(page, 'IP / Egress')).toContainText(
+      String(fixtures.length - 1)
+    )
 
     // Master leads, then natural name order; the stale node is hidden by
     // default no matter how healthy its last probe was.
@@ -276,8 +281,11 @@ for (const width of [1440, 390]) {
     }))
     expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight)
 
-    const header = page.getByRole('heading', { name: 'Proxies', exact: true })
-    const tabStrip = page.getByRole('tab', { name: 'IP / Egress', exact: true })
+    const header = page.getByRole('heading', {
+      name: 'Proxy management',
+      exact: true,
+    })
+    const tabStrip = proxyTab(page, 'IP / Egress')
     const headerBefore = await header.boundingBox()
     const tabBefore = await tabStrip.boundingBox()
     expect(headerBefore).not.toBeNull()

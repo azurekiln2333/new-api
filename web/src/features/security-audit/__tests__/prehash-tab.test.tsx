@@ -303,6 +303,19 @@ describe('flagged prehash list', () => {
     )
   })
 
+  it('gives each field of a new message its own line on a phone', async () => {
+    mockGet()
+    renderTab()
+    const text = await screen.findByLabelText('Message text')
+    // A minimum width on the input let it run over the next field.
+    expect(text).not.toHaveClass('min-w-40')
+    expect(text.closest('label')).toHaveClass('w-full', 'sm:flex-1')
+    expect(screen.getByLabelText('Category').closest('label')).toHaveClass(
+      'w-full',
+      'sm:w-32'
+    )
+  })
+
   it('admits a confirmed message only after the proof bound to its digest', async () => {
     mockGet()
     const post = mockPost('audit.prehash.admit')

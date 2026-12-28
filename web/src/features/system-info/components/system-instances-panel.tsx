@@ -137,8 +137,6 @@ const STATUS_DOT_CLASS_NAME: Record<SystemInstanceStatus, string> = {
   stale: 'bg-amber-500',
 }
 
-/** Where an instance found its public address, and what to do when it did not. */
-
 const DISABLED_BADGE_CLASS =
   'bg-muted text-muted-foreground dark:bg-input/30 dark:text-muted-foreground border-transparent'
 

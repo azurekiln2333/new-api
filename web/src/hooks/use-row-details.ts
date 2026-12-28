@@ -26,7 +26,7 @@ import { useAuthStore } from '@/stores/auth-store'
 const ROW_INTERACTIVE_SELECTOR =
   'button, a, input, select, textarea, label, summary, [role=button], [role=link], [role=checkbox], [role=switch], [role=combobox], [role=menuitem], [role=option], [contenteditable]:not([contenteditable=false]), [tabindex]:not([tabindex="-1"]), [data-slot$="-trigger"]'
 
-export function useRowDetails<TData extends { id: number }>(
+export function useRowDetails<TData extends { id: number | string }>(
   items: TData[],
   scope: string
 ) {
@@ -34,7 +34,7 @@ export function useRowDetails<TData extends { id: number }>(
   const viewer = useAuthStore((state) => state.auth.user)
   const sessionID = useAuthStore((state) => state.auth.session?.sid)
   const [target, setTarget] = useState<{
-    id: number
+    id: number | string
     scope: string
     viewer: typeof viewer
     sessionID: typeof sessionID
@@ -72,7 +72,7 @@ export function useRowDetails<TData extends { id: number }>(
     const control = element.closest(ROW_INTERACTIVE_SELECTOR)
     if (control && control !== row && row.contains(control)) return
     const item = items.find(
-      (entry) => entry.id === Number(row.dataset.detailsRowId)
+      (entry) => String(entry.id) === row.dataset.detailsRowId
     )
     if (!item) return
     row.focus({ preventScroll: true })
@@ -101,7 +101,7 @@ export function useRowDetails<TData extends { id: number }>(
       return
     }
     const item = items.find(
-      (entry) => entry.id === Number(row.dataset.detailsRowId)
+      (entry) => String(entry.id) === row.dataset.detailsRowId
     )
     if (!item) return
     event.preventDefault()
