@@ -133,6 +133,165 @@ function mockVerificationAndSettings(scope = 'instance_dns.update') {
   })
 }
 
+test('summarizes the online instances when every one has a public IPv4', async () => {
+  useAuthStore.getState().auth.setBundle(authBundle())
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/system-info/cloudflare') {
+      return { data: { success: true, message: '', data: settings } }
+    }
+    if (url === '/api/system-info/instances') {
+      return {
+        data: {
+          success: true,
+          message: '',
+          data: [
+            {
+              node_name: 'worker-1',
+              status: 'online',
+              info: {
+                role: { is_master: false },
+                host: { public_ip: '203.0.113.8', ip_source: 'trace' },
+              },
+            },
+            {
+              node_name: 'master-1',
+              status: 'online',
+              info: {
+                role: { is_master: true },
+                host: { public_ip: '203.0.113.7', ip_source: 'env' },
+              },
+            },
+          ],
+        },
+      }
+    }
+    throw new Error(`Unexpected GET ${url}`)
+  })
+  render(<Harness />)
+
+  expect(
+    await screen.findByText('All 2 online instances have a public IPv4.')
+  ).toBeVisible()
+  // Working instances are summarized in one line, not listed per node.
+  expect(screen.queryByText('203.0.113.7')).not.toBeInTheDocument()
+  expect(screen.queryByText('master-1')).not.toBeInTheDocument()
+})
+
+test.each([
+  // The test i18n uses an empty English table, so t(key) returns the key:
+  // the source badge is the raw enum, the hint is the #260 English source.
+  {
+    source: 'unavailable',
+    hint: 'Not detected: set INSTANCE_PUBLIC_IP or check the trace URL',
+  },
+  {
+    source: 'invalid_override',
+    hint: 'INSTANCE_PUBLIC_IP is not a public IPv4 address',
+  },
+])(
+  'lists the problem instances with a fix hint when the source is $source',
+  async ({ source, hint }) => {
+    useAuthStore.getState().auth.setBundle(authBundle())
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/system-info/cloudflare') {
+        return { data: { success: true, message: '', data: settings } }
+      }
+      if (url === '/api/system-info/instances') {
+        return {
+          data: {
+            success: true,
+            message: '',
+            data: [
+              {
+                node_name: 'worker-1',
+                status: 'online',
+                info: {
+                  role: { is_master: false },
+                  host: { public_ip: '203.0.113.8', ip_source: 'trace' },
+                },
+              },
+              {
+                node_name: 'master-1',
+                status: 'online',
+                info: {
+                  role: { is_master: true },
+                  node: { name: 'master-1' },
+                  host: { public_ip: '', ip_source: source },
+                },
+              },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    render(<Harness />)
+
+    // The problem node is named with its source and fix; the working node is not listed.
+    expect(await screen.findByText('master-1')).toBeVisible()
+    expect(screen.getByText(source)).toBeVisible()
+    expect(screen.getByText(hint)).toBeVisible()
+    expect(screen.queryByText('worker-1')).not.toBeInTheDocument()
+  }
+)
+
+test.each([
+  {
+    enabled: false,
+    note: 'The public IPv4 is only discovered after DNS rotation is enabled and saved.',
+  },
+  {
+    enabled: true,
+    note: 'No public IPv4 has been reported yet. Check back later.',
+  },
+])(
+  'groups unreported instances into one line when rotation enabled is $enabled',
+  async ({ enabled, note }) => {
+    useAuthStore.getState().auth.setBundle(authBundle())
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/system-info/cloudflare') {
+        return {
+          data: { success: true, message: '', data: { ...settings, enabled } },
+        }
+      }
+      if (url === '/api/system-info/instances') {
+        return {
+          data: {
+            success: true,
+            message: '',
+            data: [
+              {
+                node_name: 'master-1',
+                status: 'online',
+                info: { role: { is_master: true }, host: {} },
+              },
+              {
+                node_name: 'worker-1',
+                status: 'online',
+                info: { role: { is_master: false }, host: {} },
+              },
+              {
+                node_name: 'worker-2',
+                status: 'online',
+                info: { role: { is_master: false }, host: {} },
+              },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    render(<Harness />)
+
+    // Empty source and address collapse into one note, not a per-node list,
+    // and are never summarized as discovered.
+    expect(await screen.findByText(note)).toBeVisible()
+    expect(
+      screen.queryByText(/online instances have a public IPv4/)
+    ).not.toBeInTheDocument()
+  }
+)
+
 test('saving includes a replacement token only in the exact proved PUT body', async () => {
   mockVerificationAndSettings()
   const put = vi.spyOn(api, 'put').mockResolvedValue({

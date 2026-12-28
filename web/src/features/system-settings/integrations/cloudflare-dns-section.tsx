@@ -57,6 +57,7 @@ import { SettingsSection } from '@/features/system-settings/components/settings-
 import { useResetForm } from '@/features/system-settings/hooks/use-reset-form'
 import { handleServerError } from '@/lib/handle-server-error'
 
+import { listSystemInstances } from '../../system-info/api'
 import {
   digestInstanceDNSBody,
   getCloudflareSettings,
@@ -65,9 +66,88 @@ import {
   type CloudflareSettings,
   type InstanceProbeMode,
 } from '../../system-info/instance-dns-api'
+import {
+  getInstanceName,
+  isInstanceOnline,
+  sortSystemInstances,
+} from '../../system-info/lib/instance-order'
+import { IP_SOURCE_TEXT } from '../../system-info/lib/ip-source'
 
 const CLOUDFLARE_QUERY_KEY = ['system-info', 'cloudflare'] as const
 const DEFAULT_TRACE_URL = 'https://1.1.1.1/cdn-cgi/trace'
+
+/**
+ * Where every online instance's public IPv4 came from. Rotation publishes an
+ * address per online node, so the settings page flags the nodes whose source
+ * needs attention instead of reporting only the master. A node counts as
+ * discovered only when it reported a non-empty public IPv4; nodes that
+ * reported nothing are grouped into one line keyed off whether rotation is
+ * on, because the backend only probes while rotation is enabled.
+ */
+function PublicIpSource(props: {
+  enabled: boolean
+  instances: Awaited<ReturnType<typeof listSystemInstances>>['data']
+}) {
+  const { t } = useTranslation()
+  const online = sortSystemInstances(
+    (Array.isArray(props.instances) ? props.instances : []).filter(
+      isInstanceOnline
+    )
+  )
+  if (online.length === 0) return null
+  const sourceOf = (instance: (typeof online)[number]) =>
+    instance.info?.host?.ip_source?.trim() ?? ''
+  const hasIp = (instance: (typeof online)[number]) =>
+    Boolean(instance.info?.host?.public_ip?.trim())
+  const discovered = online.filter(hasIp)
+  const problems = online.filter(
+    (instance) =>
+      sourceOf(instance) === 'unavailable' ||
+      sourceOf(instance) === 'invalid_override'
+  )
+  const unreported = online.filter(
+    (instance) => !hasIp(instance) && sourceOf(instance) === ''
+  )
+  return (
+    <div
+      role='status'
+      className='rounded-md border px-3 py-2 text-xs lg:col-span-2'
+    >
+      {problems.length === 0 && unreported.length === 0 ? (
+        <p className='text-muted-foreground'>
+          {t('All {{count}} online instances have a public IPv4.', {
+            count: discovered.length,
+          })}
+        </p>
+      ) : (
+        <ul className='space-y-1.5'>
+          {problems.map((instance) => (
+            <li key={instance.node_name} className='space-y-0.5'>
+              <div className='flex flex-wrap items-baseline gap-x-2'>
+                <span className='font-medium'>{getInstanceName(instance)}</span>
+                <span className='text-muted-foreground'>
+                  {t(sourceOf(instance))}
+                </span>
+              </div>
+              <p className='text-muted-foreground'>
+                {t(IP_SOURCE_TEXT[sourceOf(instance)])}
+              </p>
+            </li>
+          ))}
+          {unreported.length > 0 ? (
+            <li className='text-muted-foreground'>
+              {props.enabled
+                ? t('No public IPv4 has been reported yet. Check back later.')
+                : t(
+                    'The public IPv4 is only discovered after DNS rotation is enabled and saved.'
+                  )}
+            </li>
+          ) : null}
+        </ul>
+      )}
+    </div>
+  )
+}
 
 const settingsSchema = z.object({
   enabled: z.boolean(),
@@ -179,6 +259,21 @@ export function CloudflareDNSSection() {
     queryFn: getCloudflareSettings,
     retry: false,
     staleTime: 0,
+  })
+  // Reuse the system-info instance directory: it already reports each node's
+  // public IPv4 and where that address came from (INSTANCE_PUBLIC_IP or the
+  // trace URL). The settings page flags the online nodes that still need a
+  // working source without opening System Info.
+  const instancesQuery = useQuery({
+    queryKey: ['system-info', 'instances'],
+    queryFn: async () => {
+      const res = await listSystemInstances()
+      if (!res.success || !Array.isArray(res.data)) return []
+      return res.data
+    },
+    retry: false,
+    staleTime: 30_000,
+    meta: { errorToast: false },
   })
   const defaults = useMemo(
     () => (settingsQuery.data ? settingsToForm(settingsQuery.data) : undefined),
@@ -333,6 +428,10 @@ export function CloudflareDNSSection() {
                 isSaving={saveMutation.isPending}
                 isSaveDisabled={isBusy && !saveMutation.isPending}
                 saveLabel='Save Cloudflare settings'
+              />
+              <PublicIpSource
+                enabled={settings.enabled}
+                instances={instancesQuery.data}
               />
               <FormField
                 control={form.control}

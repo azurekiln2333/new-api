@@ -2775,7 +2775,40 @@ describe('ChannelDetailsDrawer', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
-  it('does not show the panel for an unset or disabled site type', async () => {
+  it('explains how to turn check-in on for a self-hosted channel with a none site type', async () => {
+    const get = mockDetailApi(usageWithModels, () => channel, checkinSummary())
+    renderDrawer({
+      channel: {
+        ...channel,
+        site_type: 'none',
+        base_url: 'https://self-hosted.example',
+      },
+    })
+    await screen.findByRole('region', { name: 'Model usage' })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      within(panel).getByText(
+        'Check-in is off while Site type is None. Edit the channel and set Site type to Sub2API or New API to enable it.'
+      )
+    ).toBeVisible()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check in' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check status' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('combobox', { name: 'Select an account' })
+    ).not.toBeInTheDocument()
+    expect(get).not.toHaveBeenCalledWith(
+      '/api/channel/7/checkin',
+      expect.anything()
+    )
+  })
+
+  it('does not flag an official channel with a none site type and no custom base URL', async () => {
     const get = mockDetailApi(usageWithModels, () => channel, checkinSummary())
     renderDrawer({ channel: { ...channel, site_type: 'none' } })
     await screen.findByRole('region', { name: 'Model usage' })
