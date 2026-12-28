@@ -8819,6 +8819,7 @@
     "The access token lacks the required permission": "存取令牌缺少所需權限",
     "The access token lacks the required permission: {{scope}}": "存取權杖缺少所需權限：{{scope}}",
     "The action details are invalid.": "操作資訊無效。",
+    "The address is reachable but it is not a worker": "地址可以開啟，但它不是 Worker",
     "The adjusted price is outside the supported range.": "換算後的價格超出支援範圍。",
     "The admin configured three groups and one special ratio rule:": "管理員設定了三個分組和一條特殊倍率規則：",
     "The admin wants vip users to pay even less when they use premium. That needs an override rule: in the override matrix, set the cell at row vip, column premium to 0.3.": "管理員希望 vip 用戶使用 premium 時價格更低。這就需要一條覆蓋規則：在覆蓋矩陣中，把「行 vip、列 premium」的單元格填成 0.3。",

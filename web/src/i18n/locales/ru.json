@@ -8819,6 +8819,7 @@
     "The access token lacks the required permission": "У токена доступа нет нужного права",
     "The access token lacks the required permission: {{scope}}": "У токена доступа нет нужного разрешения: {{scope}}",
     "The action details are invalid.": "Недопустимые параметры действия.",
+    "The address is reachable but it is not a worker": "Адрес доступен, но это не воркер",
     "The adjusted price is outside the supported range.": "Цена после пересчёта выходит за допустимые пределы.",
     "The admin configured three groups and one special ratio rule:": "Администратор настроил три группы и одно правило особого коэффициента:",
     "The admin wants vip users to pay even less when they use premium. That needs an override rule: in the override matrix, set the cell at row vip, column premium to 0.3.": "Администратор хочет, чтобы пользователи vip платили ещё меньше при использовании premium. Для этого нужно правило переопределения: в матрице задайте ячейку на пересечении строки vip и столбца premium равной 0,3.",

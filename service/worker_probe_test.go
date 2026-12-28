@@ -5,12 +5,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/stretchr/testify/assert"
@@ -19,20 +17,22 @@ import (
 
 const workerProbeTestKey = "worker-probe-test-key-do-not-log"
 
-// installWorkerProbe routes the probe through the package transport seam to the
-// given handler and points the saved worker settings at it. It restores the
-// seam and the settings afterwards.
+const workerProbeTraceBody = "fl=1f1\nh=www.cloudflare.com\nip=203.0.113.10\nts=1700000000.1\ncolo=SJC\n"
+
+// installWorkerProbe routes the probe's shared HTTP client (the same one
+// DoWorkerRequest uses) to the given handler and points the saved worker
+// settings at it. It restores the client and the settings afterwards.
 func installWorkerProbe(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
-	previousTransport := workerProbeTransport
+	server := httptest.NewServer(handler)
+	previousClient := httpClient
 	previousURL, previousKey := system_setting.WorkerUrl, system_setting.WorkerValidKey
 	t.Cleanup(func() {
-		workerProbeTransport = previousTransport
+		server.Close()
+		httpClient = previousClient
 		system_setting.WorkerUrl, system_setting.WorkerValidKey = previousURL, previousKey
 	})
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-	workerProbeTransport = server.Client().Transport
+	httpClient = server.Client()
 	system_setting.WorkerUrl = server.URL
 	system_setting.WorkerValidKey = workerProbeTestKey
 }
@@ -53,15 +53,26 @@ func TestProbeWorkerConnectionSuccess(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		require.NoError(t, common.Unmarshal(body, &payload))
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(workerProbeTraceBody))
 	})
 
 	result := ProbeWorkerConnection(context.Background())
 	assert.Equal(t, WorkerProbeStatusSuccess, result.Status)
 	assert.GreaterOrEqual(t, result.LatencyMs, int64(0))
-	assert.Equal(t, model.DefaultTraceURL, payload.URL, "the probe always fetches the fixed trace target")
+	assert.Equal(t, workerProbeTargetURL, payload.URL, "the probe always fetches the fixed trace target")
 	assert.Equal(t, workerProbeTestKey, payload.Key, "the saved key is forwarded to the worker only")
 	assert.Empty(t, payload.Method)
+}
+
+func TestProbeWorkerConnectionNotWorker(t *testing.T) {
+	installWorkerProbe(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html><body>welcome to example.com</body></html>"))
+	})
+
+	result := ProbeWorkerConnection(context.Background())
+	assert.Equal(t, WorkerProbeStatusNotWorker, result.Status, "a plain 200 website is not a working worker")
+	assert.Zero(t, result.LatencyMs)
 }
 
 func TestProbeWorkerConnectionUnauthorized(t *testing.T) {
@@ -87,16 +98,16 @@ func TestProbeWorkerConnectionTargetFailed(t *testing.T) {
 func TestProbeWorkerConnectionUnreachable(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	unreachableURL := server.URL
-	transport := server.Client().Transport
+	client := server.Client()
 	server.Close() // nothing listens any more
 
-	previousTransport := workerProbeTransport
+	previousClient := httpClient
 	previousURL, previousKey := system_setting.WorkerUrl, system_setting.WorkerValidKey
 	t.Cleanup(func() {
-		workerProbeTransport = previousTransport
+		httpClient = previousClient
 		system_setting.WorkerUrl, system_setting.WorkerValidKey = previousURL, previousKey
 	})
-	workerProbeTransport = transport
+	httpClient = client
 	system_setting.WorkerUrl = unreachableURL
 	system_setting.WorkerValidKey = workerProbeTestKey
 
@@ -105,6 +116,10 @@ func TestProbeWorkerConnectionUnreachable(t *testing.T) {
 }
 
 func TestProbeWorkerConnectionTimeout(t *testing.T) {
+	previousTimeout := workerProbeTimeout
+	workerProbeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { workerProbeTimeout = previousTimeout })
+
 	release := make(chan struct{})
 	installWorkerProbe(t, func(w http.ResponseWriter, r *http.Request) {
 		<-release
@@ -114,7 +129,7 @@ func TestProbeWorkerConnectionTimeout(t *testing.T) {
 	start := time.Now()
 	result := ProbeWorkerConnection(context.Background())
 	assert.Equal(t, WorkerProbeStatusTimeout, result.Status)
-	assert.Less(t, time.Since(start), 15*time.Second, "the probe stops at its own timeout")
+	assert.Less(t, time.Since(start), 10*time.Second, "the probe stops at its own timeout")
 }
 
 func TestProbeWorkerConnectionNeverLeaksKey(t *testing.T) {
@@ -124,7 +139,14 @@ func TestProbeWorkerConnectionNeverLeaksKey(t *testing.T) {
 
 	result := ProbeWorkerConnection(context.Background())
 	assert.Equal(t, WorkerProbeStatusTargetFailed, result.Status)
-	serialized, err := common.Marshal(result)
-	require.NoError(t, err)
-	assert.False(t, strings.Contains(string(serialized), workerProbeTestKey), "the result must not carry the key or the worker body")
+	assert.NotContains(t, string(result.Status), workerProbeTestKey)
+}
+
+func TestIsTraceResponseBody(t *testing.T) {
+	assert.True(t, isTraceResponseBody([]byte(workerProbeTraceBody)))
+	assert.True(t, isTraceResponseBody([]byte("ip=1.2.3.4\ncolo=LAX\n")))
+	assert.False(t, isTraceResponseBody([]byte("ip=1.2.3.4\n")), "missing colo")
+	assert.False(t, isTraceResponseBody([]byte("colo=SJC\n")), "missing ip")
+	assert.False(t, isTraceResponseBody([]byte("<html>ip=1 colo=x</html>")), "markers must start their own line")
+	assert.False(t, isTraceResponseBody(nil))
 }

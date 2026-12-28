@@ -8819,6 +8819,7 @@
     "The access token lacks the required permission": "The access token lacks the required permission",
     "The access token lacks the required permission: {{scope}}": "The access token lacks the required permission: {{scope}}",
     "The action details are invalid.": "The action details are invalid.",
+    "The address is reachable but it is not a worker": "The address is reachable but it is not a worker",
     "The adjusted price is outside the supported range.": "The adjusted price is outside the supported range.",
     "The admin configured three groups and one special ratio rule:": "The admin configured three groups and one special ratio rule:",
     "The admin wants vip users to pay even less when they use premium. That needs an override rule: in the override matrix, set the cell at row vip, column premium to 0.3.": "The admin wants vip users to pay even less when they use premium. That needs an override rule: in the override matrix, set the cell at row vip, column premium to 0.3.",

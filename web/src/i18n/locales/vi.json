@@ -8819,6 +8819,7 @@
     "The access token lacks the required permission": "Token truy cập thiếu quyền cần thiết",
     "The access token lacks the required permission: {{scope}}": "Token truy cập thiếu quyền cần thiết: {{scope}}",
     "The action details are invalid.": "Thông tin thao tác không hợp lệ.",
+    "The address is reachable but it is not a worker": "Địa chỉ có thể truy cập nhưng không phải là worker",
     "The adjusted price is outside the supported range.": "Giá sau quy đổi nằm ngoài phạm vi hỗ trợ.",
     "The admin configured three groups and one special ratio rule:": "Quản trị viên đã cấu hình ba nhóm và một quy tắc hệ số đặc biệt:",
     "The admin wants vip users to pay even less when they use premium. That needs an override rule: in the override matrix, set the cell at row vip, column premium to 0.3.": "Quản trị viên muốn người dùng vip trả ít hơn nữa khi dùng premium. Điều đó cần một quy tắc ghi đè: trong ma trận ghi đè, đặt ô tại hàng vip, cột premium thành 0.3.",

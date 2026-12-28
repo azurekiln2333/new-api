@@ -8819,6 +8819,7 @@
     "The access token lacks the required permission": "访问令牌缺少所需权限",
     "The access token lacks the required permission: {{scope}}": "访问令牌缺少所需权限：{{scope}}",
     "The action details are invalid.": "操作信息无效。",
+    "The address is reachable but it is not a worker": "地址能打开，但它不是 Worker",
     "The adjusted price is outside the supported range.": "换算后的价格超出支持范围。",
     "The admin configured three groups and one special ratio rule:": "管理员配置了三个分组和一条特殊倍率规则：",
     "The admin wants vip users to pay even less when they use premium. That needs an override rule: in the override matrix, set the cell at row vip, column premium to 0.3.": "管理员希望 vip 用户使用 premium 时价格更低。这就需要一条覆盖规则：在覆盖矩阵中，把「行 vip、列 premium」的单元格填成 0.3。",

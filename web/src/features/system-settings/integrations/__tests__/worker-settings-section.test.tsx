@@ -29,7 +29,9 @@ import { useAuthStore } from '@/stores/auth-store'
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { WorkerSettingsSection } from '../worker-settings-section'
 
-type WorkerDefaults = ComponentProps<typeof WorkerSettingsSection>['defaultValues']
+type WorkerDefaults = ComponentProps<
+  typeof WorkerSettingsSection
+>['defaultValues']
 
 const defaultValues: WorkerDefaults = {
   WorkerUrl: 'https://worker.example.workers.dev',
@@ -111,6 +113,7 @@ test.each([
   { message: 'Worker connection test timed out' },
   { message: 'Worker rejected the access key' },
   { message: 'Worker is reachable but failed to fetch the target URL' },
+  { message: 'The address is reachable but it is not a worker' },
   { message: 'Worker connection test failed' },
 ])('a failed test shows the reason inline: $message', async ({ message }) => {
   vi.spyOn(api, 'post').mockResolvedValue({
@@ -137,9 +140,7 @@ test('unsaved changes disable the test button and explain why', async () => {
   await user.type(screen.getByLabelText('Worker Access Key'), 'new-key')
 
   expect(button).toBeDisabled()
-  expect(
-    screen.getByText('Save changes to test the connection')
-  ).toBeVisible()
+  expect(screen.getByText('Save changes to test the connection')).toBeVisible()
   await user.click(button)
   expect(post).not.toHaveBeenCalled()
 })

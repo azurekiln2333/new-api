@@ -8819,6 +8819,7 @@
     "The access token lacks the required permission": "アクセストークンに必要な権限がありません",
     "The access token lacks the required permission: {{scope}}": "アクセストークンに必要な権限がありません：{{scope}}",
     "The action details are invalid.": "操作の詳細が無効です。",
+    "The address is reachable but it is not a worker": "アドレスには接続できますが、Worker ではありません",
     "The adjusted price is outside the supported range.": "換算後の価格が対応範囲を超えています。",
     "The admin configured three groups and one special ratio rule:": "管理者は3つのグループと1つの特別倍率ルールを設定しました：",
     "The admin wants vip users to pay even less when they use premium. That needs an override rule: in the override matrix, set the cell at row vip, column premium to 0.3.": "管理者は vip ユーザーが premium を使うときにさらに安くしたいと考えています。それには上書きルールが必要です：上書きマトリクスで「行 vip、列 premium」のセルに 0.3 を設定します。",

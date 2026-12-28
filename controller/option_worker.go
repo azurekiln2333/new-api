@@ -42,6 +42,8 @@ func workerProbeFailureMessage(status service.WorkerProbeStatus) string {
 		return "Worker rejected the access key"
 	case service.WorkerProbeStatusTargetFailed:
 		return "Worker is reachable but failed to fetch the target URL"
+	case service.WorkerProbeStatusNotWorker:
+		return "The address is reachable but it is not a worker"
 	default:
 		return "Worker connection test failed"
 	}
