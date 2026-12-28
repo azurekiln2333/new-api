@@ -783,6 +783,10 @@ test('a chosen column stays on the next page and after a reload', async () => {
     await screen.findByRole('menuitemcheckbox', { name: 'Scheduling' })
   )
   await user.keyboard('{Escape}')
+  // The scheduling numbers wrap inside their 150px cell instead of covering
+  // the next column.
+  const firstRow = screen.getByRole('row', { name: /Local Claude/ })
+  expect(firstRow.querySelector('dl')).toHaveClass('flex-wrap')
   await user.click(screen.getByRole('button', { name: 'Go to next page' }))
   await screen.findByRole('row', { name: /Second Claude/ })
   expect(screen.getByRole('columnheader', { name: 'Scheduling' })).toBeVisible()
@@ -815,6 +819,54 @@ test('a usage refresh goes on while another page is opened', async () => {
     await screen.findByText('Usage refreshed: 1 done, 0 failed')
   ).toBeVisible()
   expect(screen.getByRole('button', { name: 'Refresh usage' })).toBeEnabled()
+})
+
+test('the header refresh sends every credential on the list, even with a CPA row selected', async () => {
+  const user = userEvent.setup()
+  const secondCpa: CpaCredential = {
+    ...cpaCredential,
+    auth_index: 'synthetic-second-index',
+    email: 'second@example.test',
+  }
+  mockList([
+    localRow(localAccount),
+    credentialRow(cpaCredential),
+    credentialRow(secondCpa),
+  ])
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/account/batch/refresh-usage') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: [] } }
+  })
+
+  await mountAccounts()
+  // The header refresh is the only one before a row is selected.
+  const headerRefresh = screen.getByRole('button', { name: 'Refresh usage' })
+  const firstCpaRow = await screen.findByRole('row', {
+    name: /cpa-user@example\.test/,
+  })
+  await user.click(within(firstCpaRow).getByRole('checkbox'))
+
+  await user.click(headerRefresh)
+  await waitFor(() => {
+    const refreshCalls = post.mock.calls.filter(
+      ([url]) => url === '/api/account/batch/refresh-usage'
+    )
+    expect(refreshCalls.length).toBeGreaterThan(0)
+    const body = refreshCalls[0]?.[1] as {
+      ids?: number[]
+      cpa?: { source_id: number; auth_index: string }[]
+    }
+    expect(body.ids).toEqual([17])
+    expect(body.cpa).toEqual(
+      expect.arrayContaining([
+        { source_id: 1, auth_index: 'synthetic-claude-index' },
+        { source_id: 1, auth_index: 'synthetic-second-index' },
+      ])
+    )
+    expect(body.cpa).toHaveLength(2)
+  })
 })
 
 test('a reload that fails keeps the list and says so', async () => {

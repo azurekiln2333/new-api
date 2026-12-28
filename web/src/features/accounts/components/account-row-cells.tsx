@@ -74,7 +74,7 @@ export function AccountRowScheduling(props: { account: Account }) {
   return (
     <dl
       data-table-text='secondary'
-      className='flex min-w-0 gap-x-2 text-xs tabular-nums'
+      className='flex min-w-0 flex-wrap gap-x-2 gap-y-0 text-xs tabular-nums'
     >
       {values.map((item) => (
         <div key={item.label} title={item.label} className='flex gap-0.5'>

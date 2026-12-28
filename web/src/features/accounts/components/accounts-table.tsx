@@ -1347,21 +1347,21 @@ export function AccountsTable() {
     setCredentialError('')
   }
 
+  // The header refresh always covers the whole list on screen; the selection
+  // only changes what the bulk bar sends.
   const handleRefreshAll = () => {
     const items: (number | CpaUsageItem)[] = [
       ...accounts.map((account) => account.id),
-      ...(selectedRows.length > 0
-        ? selectedCpaItems
-        : rawCpaItems.flatMap((credential) =>
-            credential.source_id
-              ? [
-                  {
-                    source_id: credential.source_id,
-                    auth_index: credential.auth_index,
-                  },
-                ]
-              : []
-          )),
+      ...rawCpaItems.flatMap((credential) =>
+        credential.source_id
+          ? [
+              {
+                source_id: credential.source_id,
+                auth_index: credential.auth_index,
+              },
+            ]
+          : []
+      ),
     ]
     if (items.length > 0) {
       refresh.mutate(items)
