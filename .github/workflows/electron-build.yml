@@ -42,6 +42,11 @@ on:
         required: false
         default: true
         type: boolean
+      platforms:
+        description: 'Which installer legs to run (all, linux-windows, or macos)'
+        required: false
+        default: 'all'
+        type: string
     outputs:
       electron_release:
         description: Exact tag and source SHA used for desktop installers
@@ -52,6 +57,11 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # An empty input (push tag, pull_request, or manual trigger) builds every
+  # installer leg exactly as before; only an explicit value narrows the set.
+  RELEASE_PLATFORMS: ${{ inputs.platforms || 'all' }}
 
 jobs:
   validate:
@@ -201,6 +211,7 @@ jobs:
   installers:
     name: Package ${{ matrix.platform }} desktop installers
     needs: [prepare, frontend]
+    if: ${{ inputs.platforms != 'macos' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     continue-on-error: ${{ matrix.optional }}
@@ -350,6 +361,7 @@ jobs:
   installers_macos:
     name: Package macos desktop installers
     needs: [prepare, frontend]
+    if: ${{ inputs.platforms != 'linux-windows' }}
     runs-on: macos-15-intel
     timeout-minutes: 60
     continue-on-error: true
@@ -457,10 +469,17 @@ jobs:
   release_installers:
     name: Attach desktop installers to the fork release
     needs: [prepare, installers, installers_macos]
-    # Wait for the macOS leg to settle so its artifact is visible, but never
-    # gate on it: cancelled (unschedulable Intel runner), failure or success
-    # all proceed, and the verification step treats macOS as optional.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.attach_release == 'true' && needs.installers.result == 'success' }}
+    # A platform leg narrowed out by the platforms input reports skipped and
+    # never asks for a runner. The real gate stays on the leg that ran:
+    # Windows/Linux must succeed unless this is a macos-only call, and macOS
+    # must succeed only when it is the selected (macos) leg; on an all/empty
+    # call macOS stays optional exactly as before.
+    if: >-
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.attach_release == 'true' &&
+      (inputs.platforms == 'macos' || needs.installers.result == 'success') &&
+      (inputs.platforms != 'macos' || needs.installers_macos.result == 'success')
     concurrency:
       group: electron-assets-${{ github.repository }}-${{ needs.prepare.outputs.tag }}
       cancel-in-progress: false
@@ -483,31 +502,48 @@ jobs:
           pattern: electron-installers-${{ needs.prepare.outputs.sha }}-*
           path: electron-release-assets
           merge-multiple: true
-      - name: Verify required Windows/Linux installers and every checksum
+      - name: Verify installers and checksums for the selected platforms
         shell: bash
         run: |
           set -euo pipefail
           TAG="$RELEASE_TAG"
           ASSETS=electron-release-assets
-          for FILE in \
-            "New-API-App-${TAG}-windows-x64-setup.exe" \
-            "New-API-App-${TAG}-windows-x64-portable.exe" \
-            "New-API-App-${TAG}-linux-x86_64.AppImage" \
-            "New-API-App-${TAG}-linux-amd64.deb" \
-            latest.yml latest-linux.yml \
-            checksums-electron-windows.txt checksums-electron-linux.txt; do
-            test -s "$ASSETS/$FILE" || { echo "::error::Missing required Electron release asset: $FILE"; exit 1; }
-          done
+          PLATFORMS='${{ inputs.platforms }}'
+          # Linux/Windows are required unless this is a macos-only call.
+          if [[ "$PLATFORMS" != 'macos' ]]; then
+            for FILE in \
+              "New-API-App-${TAG}-windows-x64-setup.exe" \
+              "New-API-App-${TAG}-windows-x64-portable.exe" \
+              "New-API-App-${TAG}-linux-x86_64.AppImage" \
+              "New-API-App-${TAG}-linux-amd64.deb" \
+              latest.yml latest-linux.yml \
+              checksums-electron-windows.txt checksums-electron-linux.txt; do
+              test -s "$ASSETS/$FILE" || { echo "::error::Missing required Electron release asset: $FILE"; exit 1; }
+            done
+          fi
+          if [[ "$PLATFORMS" == 'macos' ]]; then
+            # A macos-only call (the back-fill workflow) must produce every
+            # macOS asset; anything less is a real failure there.
+            for FILE in \
+              "New-API-App-${TAG}-mac-x64.dmg" \
+              "New-API-App-${TAG}-mac-x64.zip" \
+              latest-mac.yml checksums-electron-macos.txt; do
+              test -s "$ASSETS/$FILE" || { echo "::error::Missing required macOS Electron release asset: $FILE"; exit 1; }
+            done
+          elif [[ "$PLATFORMS" != 'linux-windows' ]]; then
+            # all/empty (tag push or manual run): macOS stays optional. Check
+            # a present pair completely, but never fail on an absent one.
+            if [[ -s "$ASSETS/New-API-App-${TAG}-mac-x64.dmg" && -s "$ASSETS/New-API-App-${TAG}-mac-x64.zip" ]]; then
+              test -s "$ASSETS/latest-mac.yml"
+              test -s "$ASSETS/checksums-electron-macos.txt"
+              echo 'Unsigned macOS x64 DMG/ZIP, updater manifest, and checksum are present.' >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo 'macOS installer pair not available; Windows/Linux remain the required fork installer platforms.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
           for CHECKSUMS in "$ASSETS"/checksums-electron-*.txt; do
             (cd "$ASSETS" && sha256sum -c "$(basename "$CHECKSUMS")")
           done
-          if [[ ! -s "$ASSETS/New-API-App-${TAG}-mac-x64.dmg" || ! -s "$ASSETS/New-API-App-${TAG}-mac-x64.zip" ]]; then
-            echo 'macOS installer pair not available; Windows/Linux remain the required fork installer platforms.' >> "$GITHUB_STEP_SUMMARY"
-          else
-            test -s "$ASSETS/latest-mac.yml"
-            test -s "$ASSETS/checksums-electron-macos.txt"
-            echo 'Unsigned macOS x64 DMG/ZIP, updater manifest, and checksum are present.' >> "$GITHUB_STEP_SUMMARY"
-          fi
       - name: Create draft when no release exists and upload desktop assets
         id: upload
         shell: bash
