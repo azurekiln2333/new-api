@@ -620,6 +620,12 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'subscription.bind': 'Bound a subscription',
   'subscription.user_quota_reset':
     'Administrator reset the quota of subscription plan {{plan_title}} (ID: {{plan_id}})',
+  'subscription.admin_grant':
+    'Granted subscription plan {{plan_id}} to user {{target_user_id}} (deduct_balance={{deduct_balance}}, charged_quota={{charged_quota}})',
+  'subscription.user_invalidate':
+    'Cancelled subscription {{subscription_id}} of user {{target_user_id}}',
+  'subscription.user_delete':
+    'Deleted subscription {{subscription_id}} of user {{target_user_id}}',
   // Logs
   'log.clear': 'Cleared historical logs',
   'log.cleanup_start': 'Log cleanup task started.',

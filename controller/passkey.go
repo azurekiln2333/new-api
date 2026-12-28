@@ -441,6 +441,12 @@ func AdminResetPasskey(c *gin.Context) {
 		common.ApiErrorMsg(c, "no permission")
 		return
 	}
+	if user.Id == c.GetInt("id") {
+		// An administrator resets its own Passkey from Security & Access, never
+		// through the management endpoint, including root.
+		common.ApiErrorT(c, "Manage your own Passkey in Security & Access")
+		return
+	}
 	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserPasskeyReset, service.AdminUserContext{UserID: user.Id})
 	if authorization == nil {
 		return

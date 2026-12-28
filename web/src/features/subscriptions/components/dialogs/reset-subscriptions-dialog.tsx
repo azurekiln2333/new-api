@@ -48,10 +48,16 @@ export function ResetSubscriptionsDialog() {
         advance_reset_time: advanceResetTime,
       })
       if (res.success) {
+        const skipped = res.data?.skipped_user_count || 0
         toast.success(
-          t('Reset {{count}} active subscriptions', {
-            count: res.data?.reset_count || 0,
-          })
+          skipped > 0
+            ? t(
+                'Reset {{count}} active subscriptions, skipped {{skipped}} users above your level',
+                { count: res.data?.reset_count || 0, skipped }
+              )
+            : t('Reset {{count}} active subscriptions', {
+                count: res.data?.reset_count || 0,
+              })
         )
         triggerRefresh()
         setOpen(null)
