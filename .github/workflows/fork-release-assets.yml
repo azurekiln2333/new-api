@@ -102,7 +102,7 @@ jobs:
             echo "::warning::Release $CUSTOM_VERSION differs from main in .github/workflows; draft creation may require workflow write permission."
           fi
           NOTES="$RUNNER_TEMP/fork-release-notes.md"
-          printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nWindows and Linux Electron installers, updater manifests and SHA-256 checksums are attached. macOS x64 DMG/ZIP assets are also attached when the optional unsigned macOS job succeeds.\n\nLinux, macOS, and Windows server and usage-statistics operator binaries and SHA-256 checksums are attached.\n' \
+          printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nWindows and Linux Electron installers, updater manifests and SHA-256 checksums are attached.\n\nLinux and Windows server and usage-statistics operator binaries and SHA-256 checksums are attached. macOS server binaries and the unsigned macOS desktop installer are back-filled by a separate workflow after publication when a runner can be scheduled.\n' \
             "$RELEASE_SOURCE_SHA" "$IMAGE" "$CUSTOM_VERSION" > "$NOTES"
           gh release create "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" \
             --target "$RELEASE_SOURCE_SHA" --draft --title "new-api $CUSTOM_VERSION" --notes-file "$NOTES"
@@ -118,12 +118,17 @@ jobs:
     with:
       version_tag: ${{ needs.prepare.outputs.version }}
       source_sha: ${{ github.event.workflow_run.head_sha }}
+      platforms: linux-windows
 
   electron_installers:
     name: Build fork desktop installers
     needs: [prepare, draft_release, release_binaries]
     # R58 gate: server uploads must finish before Electron touches the shared
     # draft; a published same-tag recovery skips uploads but still fills gaps.
+    # The macOS jobs no longer live in this workflow, so an unschedulable macOS
+    # runner can never cancel the Windows/Linux legs. The real gate is the
+    # publish step's asset check, which fails unless every required
+    # Linux/Windows file is attached.
     if: >-
       !cancelled() &&
       needs.prepare.result == 'success' &&
@@ -138,6 +143,7 @@ jobs:
       release_tag: ${{ needs.prepare.outputs.version }}
       source_sha: ${{ github.event.workflow_run.head_sha }}
       defer_publish: true
+      platforms: linux-windows
 
   publish_release:
     name: Publish release with downloads
@@ -158,7 +164,8 @@ jobs:
       queue: max
     permissions:
       contents: write
-      actions: read
+      # Triggering the macOS back-fill workflow needs actions:write.
+      actions: write
     steps:
       - name: Verify downloads and publish against the latest successful image
         env:
@@ -168,11 +175,17 @@ jobs:
         run: |
           set -euo pipefail
           ASSETS=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          # Linux/Windows server binaries and Electron installers are required;
+          # a missing one still blocks the release. This asset check, not the
+          # needs.*.result gates above, is what keeps a Linux/Windows failure
+          # from being published: those jobs report cancelled/failure when a
+          # runner cannot be scheduled or a step fails, and the workflow must
+          # still reach this step to prove the files are attached.
           for ASSET in "new-api-$CUSTOM_VERSION" "new-api-arm64-$CUSTOM_VERSION" \
-            "new-api-macos-$CUSTOM_VERSION" "new-api-$CUSTOM_VERSION.exe" \
+            "new-api-$CUSTOM_VERSION.exe" \
             "usage-statistics-$CUSTOM_VERSION" "usage-statistics-arm64-$CUSTOM_VERSION" \
-            "usage-statistics-macos-$CUSTOM_VERSION" "usage-statistics-$CUSTOM_VERSION.exe" \
-            checksums-linux.txt checksums-macos.txt checksums-windows.txt \
+            "usage-statistics-$CUSTOM_VERSION.exe" \
+            checksums-linux.txt checksums-windows.txt \
             "New-API-App-$CUSTOM_VERSION-windows-x64-setup.exe" \
             "New-API-App-$CUSTOM_VERSION-windows-x64-portable.exe" \
             "New-API-App-$CUSTOM_VERSION-linux-x86_64.AppImage" \
@@ -183,15 +196,9 @@ jobs:
               exit 1
             fi
           done
-          if grep -Fxq "New-API-App-$CUSTOM_VERSION-mac-x64.dmg" <<< "$ASSETS" && \
-            grep -Fxq "New-API-App-$CUSTOM_VERSION-mac-x64.zip" <<< "$ASSETS"; then
-            for OPTIONAL_ASSET in latest-mac.yml checksums-electron-macos.txt; do
-              if ! grep -Fxq "$OPTIONAL_ASSET" <<< "$ASSETS"; then
-                echo "::error::macOS desktop installer pair exists but is missing $OPTIONAL_ASSET"
-                exit 1
-              fi
-            done
-          fi
+          # macOS assets are produced by the separate macOS workflow after
+          # publication; this Linux/Windows workflow neither checks for them
+          # nor rewrites the release notes about them.
           # The main image workflow cannot finish another push during promotion.
           NEWEST_IMAGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker-fork.yml/runs?branch=main&status=success&per_page=1" \
             --jq '.workflow_runs[0].head_sha // ""')
@@ -235,3 +242,22 @@ jobs:
             echo "Downloads latest = $LATEST_TAG"
             echo "Release = $RELEASE_URL"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Trigger the macOS back-fill workflow
+        # Only a release this run just published needs the back-fill; a
+        # same-tag recovery already has (or deliberately lacks) its macOS set.
+        if: needs.draft_release.outputs.published != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUSTOM_VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          # The published event from GITHUB_TOKEN does not chain, and a
+          # workflow_run head_sha may not be the published commit, so the macOS
+          # assets are filled by an explicit workflow_dispatch with the exact
+          # tag and 40-char source SHA. A trigger failure only warns; the
+          # Linux/Windows release is already public and stays green.
+          if ! gh workflow run fork-release-macos.yaml --repo "$GITHUB_REPOSITORY" \
+            -f "release_tag=$CUSTOM_VERSION" -f "source_sha=$RELEASE_SOURCE_SHA"; then
+            echo "::warning::Could not trigger the macOS back-fill workflow for $CUSTOM_VERSION; run it manually with release_tag=$CUSTOM_VERSION source_sha=$RELEASE_SOURCE_SHA."
+          fi
