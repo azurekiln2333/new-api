@@ -112,7 +112,9 @@ test('manager adds per-Key metadata, keeps a full second page and remembers filt
     await expect(remark.getByText('Disable this key before editing its disabled reason.', { exact: true })).toBeVisible()
     await remark.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(remark).toHaveCount(0)
-    await targetRow.getByRole('button', { name: 'Delete', exact: true }).click()
+    // Delete is a destructive action and only lives in the row's overflow menu.
+    await targetRow.getByRole('button', { name: 'Open menu', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
     const deletion = page.getByRole('alertdialog', { name: 'Confirm Action', exact: true })
     await expect(deletion).toBeVisible()
     await deletion.getByRole('button', { name: 'Cancel', exact: true }).click()
