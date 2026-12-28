@@ -371,7 +371,7 @@ test('the source of a public address says what to do when it is wrong', async ()
     'INSTANCE_PUBLIC_IP is not a public IPv4 address'
   )
   expect(screen.getByRole('row', { name: /node-b/ })).toHaveTextContent(
-    'Detected through the trace URL'
+    'Detected through the public IPv4 discovery URL'
   )
 })
 

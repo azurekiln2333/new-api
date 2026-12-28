@@ -98,6 +98,7 @@ import {
   sortSystemInstances,
   writeShowStaleInstances,
 } from '../lib/instance-order'
+import { IP_SOURCE_TEXT } from '../lib/ip-source'
 import {
   nodeSyncState,
   registeredSyncTopics,
@@ -137,12 +138,6 @@ const STATUS_DOT_CLASS_NAME: Record<SystemInstanceStatus, string> = {
 }
 
 /** Where an instance found its public address, and what to do when it did not. */
-const IP_SOURCE_TEXT: Record<string, string> = {
-  env: 'Set by INSTANCE_PUBLIC_IP',
-  trace: 'Detected through the trace URL',
-  unavailable: 'Not detected: set INSTANCE_PUBLIC_IP or check the trace URL',
-  invalid_override: 'INSTANCE_PUBLIC_IP is not a public IPv4 address',
-}
 
 const DISABLED_BADGE_CLASS =
   'bg-muted text-muted-foreground dark:bg-input/30 dark:text-muted-foreground border-transparent'

@@ -182,7 +182,7 @@ test.each([
   // the source badge is the raw enum, the hint is the #260 English source.
   {
     source: 'unavailable',
-    hint: 'Not detected: set INSTANCE_PUBLIC_IP or check the trace URL',
+    hint: 'Not detected: set INSTANCE_PUBLIC_IP or check the public IPv4 discovery URL',
   },
   {
     source: 'invalid_override',
@@ -240,10 +240,6 @@ test.each([
     enabled: false,
     note: 'The public IPv4 is only discovered after DNS rotation is enabled and saved.',
   },
-  {
-    enabled: true,
-    note: 'No public IPv4 has been reported yet. Check back later.',
-  },
 ])(
   'groups unreported instances into one line when rotation enabled is $enabled',
   async ({ enabled, note }) => {
@@ -291,6 +287,62 @@ test.each([
     ).not.toBeInTheDocument()
   }
 )
+
+test('names only the unreported instances when rotation is on and some have not reported', async () => {
+  useAuthStore.getState().auth.setBundle(authBundle())
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/system-info/cloudflare') {
+      return { data: { success: true, message: '', data: settings } }
+    }
+    if (url === '/api/system-info/instances') {
+      return {
+        data: {
+          success: true,
+          message: '',
+          data: [
+            {
+              node_name: 'master-1',
+              status: 'online',
+              info: {
+                role: { is_master: true },
+                host: { public_ip: '203.0.113.7', ip_source: 'env' },
+              },
+            },
+            {
+              node_name: 'worker-1',
+              status: 'online',
+              info: {
+                role: { is_master: false },
+                host: { public_ip: '203.0.113.8', ip_source: 'trace' },
+              },
+            },
+            {
+              node_name: 'worker-2',
+              status: 'online',
+              info: { role: { is_master: false }, host: {} },
+            },
+            {
+              node_name: 'worker-3',
+              status: 'online',
+              info: { role: { is_master: false }, host: {} },
+            },
+          ],
+        },
+      }
+    }
+    throw new Error(`Unexpected GET ${url}`)
+  })
+  render(<Harness />)
+
+  // Only the two silent nodes are named; the two that reported are not.
+  expect(
+    await screen.findByText(
+      'No public IPv4 reported yet: worker-2, worker-3. Check back later.'
+    )
+  ).toBeVisible()
+  expect(screen.queryByText('master-1')).not.toBeInTheDocument()
+  expect(screen.queryByText('worker-1')).not.toBeInTheDocument()
+})
 
 test('saving includes a replacement token only in the exact proved PUT body', async () => {
   mockVerificationAndSettings()

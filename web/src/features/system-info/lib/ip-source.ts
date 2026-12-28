@@ -20,7 +20,8 @@ For commercial licensing, please contact support@quantumnous.com
 /** Where an instance found its public address, and what to do when it did not. */
 export const IP_SOURCE_TEXT: Record<string, string> = {
   env: 'Set by INSTANCE_PUBLIC_IP',
-  trace: 'Detected through the trace URL',
-  unavailable: 'Not detected: set INSTANCE_PUBLIC_IP or check the trace URL',
+  trace: 'Detected through the public IPv4 discovery URL',
+  unavailable:
+    'Not detected: set INSTANCE_PUBLIC_IP or check the public IPv4 discovery URL',
   invalid_override: 'INSTANCE_PUBLIC_IP is not a public IPv4 address',
 }

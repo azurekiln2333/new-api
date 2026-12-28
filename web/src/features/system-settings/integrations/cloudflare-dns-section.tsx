@@ -137,7 +137,12 @@ function PublicIpSource(props: {
           {unreported.length > 0 ? (
             <li className='text-muted-foreground'>
               {props.enabled
-                ? t('No public IPv4 has been reported yet. Check back later.')
+                ? t(
+                    'No public IPv4 reported yet: {{names}}. Check back later.',
+                    {
+                      names: unreported.map(getInstanceName).join(', '),
+                    }
+                  )
                 : t(
                     'The public IPv4 is only discovered after DNS rotation is enabled and saved.'
                   )}
