@@ -17,12 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useMemo, useRef, useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   Form,
   FormControl,
@@ -59,6 +62,7 @@ import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { safeNumberFieldProps } from '../utils/numeric-field'
+import { getPolicyConfig } from './api'
 import type { HealthSettings } from './defaults'
 import { useSavePolicy } from './use-save-policy'
 
@@ -219,8 +223,16 @@ const normalizeFormValues = (
 export function ChannelHealthSection({
   defaultValues,
 }: ChannelHealthSectionProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const updateOption = useSavePolicy()
+  const policyQuery = useQuery({
+    queryKey: ['request-policy'],
+    queryFn: ({ signal }) =>
+      getPolicyConfig(i18n.resolvedLanguage || i18n.language || 'en', signal),
+    staleTime: 0,
+    meta: { errorToast: false },
+  })
+  const relayApiEnabled = policyQuery.data?.relay_api_enabled !== false
   const channelHealthSchema = createChannelHealthSchema(t)
   const baselineRef = useRef<NormalizedChannelHealthValues>(
     normalizeDefaults(defaultValues)
@@ -292,6 +304,21 @@ export function ChannelHealthSection({
 
   return (
     <SettingsSection title={t('Channel health')}>
+      {!relayApiEnabled && (
+        <Alert>
+          <AlertDescription>
+            {t(
+              'The external API is turned off, so these channel health rules are not applied to external requests.'
+            )}{' '}
+            <Link
+              to='/system-settings/request-policies/$section'
+              params={{ section: 'external-api' }}
+            >
+              {t('External API settings')}
+            </Link>
+          </AlertDescription>
+        </Alert>
+      )}
       <div className='text-muted-foreground space-y-1 text-sm'>
         <p>{t('Source: global settings. Changes take effect after saving.')}</p>
         <p>

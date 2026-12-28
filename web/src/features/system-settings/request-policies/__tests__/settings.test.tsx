@@ -755,6 +755,31 @@ describe('request policy settings', () => {
     expect(api.put).not.toHaveBeenCalled()
   })
 
+  it('channel health warns and links to the external API settings while the external API is off', async () => {
+    externalApiSettings.RelayApiEnabled = 'false'
+    await renderPolicies('/system-settings/request-policies/health')
+    const warning = await screen.findByText(
+      'The external API is turned off, so these channel health rules are not applied to external requests.'
+    )
+    expect(warning).toBeVisible()
+    const link = screen.getByRole('link', { name: 'External API settings' })
+    expect(link).toHaveAttribute(
+      'href',
+      '/system-settings/request-policies/external-api'
+    )
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it('channel health hides the external API warning while the external API is on', async () => {
+    await renderPolicies('/system-settings/request-policies/health')
+    await screen.findByRole('switch', { name: 'Scheduled channel tests' })
+    expect(
+      screen.queryByText(
+        'The external API is turned off, so these channel health rules are not applied to external requests.'
+      )
+    ).not.toBeInTheDocument()
+  })
+
   it('the affinity cache section opens with the keyboard and keeps the existing values', async () => {
     await renderPolicies('/system-settings/request-policies/affinity')
     const toggle = await screen.findByRole('button', {
