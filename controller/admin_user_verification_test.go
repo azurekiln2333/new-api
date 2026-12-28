@@ -538,6 +538,121 @@ func TestAdminUserVerificationAuditIsDurableBeforeReturningProof(t *testing.T) {
 	}
 }
 
+// An administrator (including root) reads and edits their own row from the
+// user list. The hierarchy check must not block the self path, while the role
+// stays locked to the stored value and credential changes still require the
+// sensitive tier plus step-up verification.
+func TestAdminUserSelfReadAndEditBypassHierarchyCheck(t *testing.T) {
+	for _, operatorRole := range []int{common.RoleAdminUser, common.RoleRootUser} {
+		t.Run(fmt.Sprint(operatorRole), func(t *testing.T) {
+			operator, identity, _ := setupAdminUserTest(t)
+			require.NoError(t, model.DB.Model(operator).Update("role", operatorRole).Error)
+			require.NoError(t, model.PublishUserAuthCache(operator.Id))
+
+			// Reading oneself succeeds for both tiers.
+			response := adminUserRequest(http.MethodGet, "/api/user/:id", "", "", identity, operatorRole, gin.Params{{Key: "id", Value: fmt.Sprint(operator.Id)}}, GetUser)
+			assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var readResult struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Id       int    `json:"id"`
+					Username string `json:"username"`
+					Role     int    `json:"role"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &readResult))
+			require.True(t, readResult.Success, response.Body.String())
+			assert.Equal(t, operator.Id, readResult.Data.Id)
+			assert.Equal(t, operator.Username, readResult.Data.Username)
+
+			// Editing one's own profile succeeds; the drawer does not submit the
+			// role field, so the payload role stays at the guest sentinel.
+			body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","group":"default","remark":"Self edit"}`, operator.Id, operator.Username)
+			response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, operatorRole, nil, UpdateUser)
+			var writeResult securityEnrollmentResponse
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &writeResult))
+			require.True(t, writeResult.Success, response.Body.String())
+			stored, err := model.GetUserById(operator.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, "Self Renamed", stored.DisplayName)
+			assert.Equal(t, "Self edit", stored.Remark)
+			assert.Equal(t, operatorRole, stored.Role)
+			drainControllerAuditOutbox(t)
+		})
+	}
+}
+
+// The self path never relaxes checks against other users of the same tier:
+// editing another administrator of equal or higher rank stays rejected.
+func TestAdminUserSelfEditStillRejectsPeerTargets(t *testing.T) {
+	operator, identity, target := setupAdminUserTest(t)
+	require.NoError(t, model.DB.Model(operator).Update("role", common.RoleAdminUser).Error)
+	require.NoError(t, model.DB.Model(target).Update("role", common.RoleAdminUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(operator.Id))
+
+	response := adminUserRequest(http.MethodGet, "/api/user/:id", "", "", identity, common.RoleAdminUser, gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}}, GetUser)
+	var readDenied securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &readDenied))
+	assert.False(t, readDenied.Success, response.Body.String())
+
+	body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Peer Renamed"}`, target.Id, target.Username)
+	response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleAdminUser, nil, UpdateUser)
+	var result securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	assert.False(t, result.Success, response.Body.String())
+	stored, err := model.GetUserById(target.Id, false)
+	require.NoError(t, err)
+	assert.NotEqual(t, "Peer Renamed", stored.DisplayName)
+
+	// A plain administrator still cannot read or edit a root target.
+	require.NoError(t, model.DB.Model(target).Update("role", common.RoleRootUser).Error)
+	response = adminUserRequest(http.MethodGet, "/api/user/:id", "", "", identity, common.RoleAdminUser, gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}}, GetUser)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &readDenied))
+	assert.False(t, readDenied.Success, response.Body.String())
+	response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleAdminUser, nil, UpdateUser)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	assert.False(t, result.Success, response.Body.String())
+}
+
+// Fields the self-edit drawer hides must stay server-enforced: a self update
+// that forges role, status, quota or group leaves every stored value intact.
+func TestAdminUserSelfEditIgnoresPrivilegedFields(t *testing.T) {
+	for _, operatorRole := range []int{common.RoleAdminUser, common.RoleRootUser} {
+		t.Run(fmt.Sprint(operatorRole), func(t *testing.T) {
+			operator, identity, _ := setupAdminUserTest(t)
+			require.NoError(t, model.DB.Model(operator).Updates(map[string]any{"role": operatorRole, "group": "vip", "quota": 12345, "status": common.UserStatusEnabled}).Error)
+			require.NoError(t, model.PublishUserAuthCache(operator.Id))
+
+			forgedRole := common.RoleRootUser
+			if operatorRole == common.RoleRootUser {
+				forgedRole = common.RoleCommonUser
+			}
+			// A forged role is rejected outright by the role-change guard.
+			body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","role":%d}`, operator.Id, operator.Username, forgedRole)
+			response := adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, operatorRole, nil, UpdateUser)
+			var rejected securityEnrollmentResponse
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &rejected))
+			assert.False(t, rejected.Success, response.Body.String())
+
+			// Forged status, quota and group are ignored while profile fields apply.
+			body = fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","status":%d,"quota":999999,"group":"forged-group"}`, operator.Id, operator.Username, common.UserStatusDisabled)
+			response = adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, operatorRole, nil, UpdateUser)
+			var result securityEnrollmentResponse
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+
+			stored, err := model.GetUserById(operator.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, "Self Renamed", stored.DisplayName)
+			assert.Equal(t, operatorRole, stored.Role, "self update must not change the stored role")
+			assert.Equal(t, common.UserStatusEnabled, stored.Status, "self update must not change the stored status")
+			assert.EqualValues(t, 12345, stored.Quota, "self update must not change the stored quota")
+			assert.Equal(t, "vip", stored.Group, "self update must keep the stored group")
+			drainControllerAuditOutbox(t)
+		})
+	}
+}
+
 func TestAdminUserVerificationPolicy(t *testing.T) {
 	t.Run("requires an administrator", func(t *testing.T) {
 		_, identity := setupSecurityEnrollmentTest(t)
