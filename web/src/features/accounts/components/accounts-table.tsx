@@ -1177,6 +1177,52 @@ export function AccountsTable() {
     setCpaDialog({ open: true, sourceId })
   }, [])
 
+  // A pin toggle writes the row in place instead of invalidating the list:
+  // the refetch that follows a list-wide invalidation re-sorts the pinned row
+  // to the top, and the row's DOM node moves. The move closes the row action
+  // menu that the operator just opened for the next action, and the pinned
+  // icon is a small change that reads the same from the cache.
+  const applyPinnedToCache = useCallback(
+    (targets: UnifiedAccountRow[], pinned: boolean) => {
+      const pinnedKeys = new Set(
+        targets.map((target) => identityKey(metadataIdentity(target)))
+      )
+      const credentialQueryKey = [...scope.queryKey, 'credentials']
+      for (const query of client
+        .getQueryCache()
+        .findAll({ queryKey: credentialQueryKey })) {
+        if (query.getObserversCount() === 0) continue
+        client.setQueryData<AccountCredentialListResponse>(
+          query.queryKey,
+          (previous) => {
+            if (!previous || !Array.isArray(previous.items)) return undefined
+            const items = previous.items.map((row) => {
+              // The cache stores the raw server row: `kind` is 'local' (not
+              // the unified 'native'), so identity comes from `account.id`.
+              const raw = row as unknown as Record<string, unknown>
+              const account = raw.account as Account | undefined
+              let key: string | null = null
+              if (raw.kind === 'local' && account) {
+                key = `local:${account.id}`
+              } else if (raw.kind === 'cpa') {
+                const credential = raw.credential as CpaCredential | undefined
+                const sourceId = raw.source_id ?? credential?.source_id
+                key = `cpa:${sourceId}:${credential?.auth_index ?? ''}`
+              }
+              if (!key || !pinnedKeys.has(key)) return row
+              return { ...row, pinned }
+            })
+            const changed = items.some(
+              (item, index) => item !== previous.items[index]
+            )
+            return changed ? { ...previous, items } : undefined
+          }
+        )
+      }
+    },
+    [client, scope.queryKey]
+  )
+
   // Metadata writes always send only the explicitly changed fields: a pin
   // toggle sends just `pinned`, hiding sends just `hidden`, and group/tags
   // edits come from the dialog. Never a whole row back to the server.
@@ -1199,7 +1245,17 @@ export function AccountsTable() {
         const changed = new Set(
           input.targets.map((target) => identityKey(metadataIdentity(target)))
         )
-        await client.invalidateQueries({ queryKey: scope.queryKey })
+        // A pin-only patch rewrites the cache row in place so the list does
+        // not re-sort under the operator's cursor; every other patch still
+        // invalidates so filters, stats and group options stay in step.
+        if (
+          input.patch.pinned !== undefined &&
+          Object.keys(input.patch).length === 1
+        ) {
+          applyPinnedToCache(input.targets, input.patch.pinned)
+        } else {
+          await client.invalidateQueries({ queryKey: scope.queryKey })
+        }
         if (result.updated !== changed.size) {
           handleServerError(new Error(t('Failed to update account metadata')))
         }

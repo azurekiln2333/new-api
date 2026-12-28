@@ -15,19 +15,23 @@ async function securityProof(
   ids: number[],
   expectedRevision?: string
 ): Promise<string> {
-  const response = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
-    method: 'POST',
-    data: {
-      method: 'password',
-      password,
-      scope: 'admin.account.manage',
-      // Rotating a registration token binds the revision the operator saw, so
-      // the proof cannot be replayed against a later revision.
-      context: expectedRevision
-        ? { action, ids, expected_revision: expectedRevision }
-        : { action, ids },
-    },
-  })
+  const response = await apiRequest<{ proof_token: string }>(
+    page,
+    '/api/verify',
+    {
+      method: 'POST',
+      data: {
+        method: 'password',
+        password,
+        scope: 'admin.account.manage',
+        // Rotating a registration token binds the revision the operator saw, so
+        // the proof cannot be replayed against a later revision.
+        context: expectedRevision
+          ? { action, ids, expected_revision: expectedRevision }
+          : { action, ids },
+      },
+    }
+  )
   if (!response.data?.proof_token) {
     throw new Error('CNB management verification did not issue a proof')
   }
@@ -36,10 +40,15 @@ async function securityProof(
 
 for (const width of [1440, 375]) {
   for (const theme of ['light', 'dark'] as const) {
-    test(`CNB organization registration rotates and invalidates token at ${width}px in ${theme}`, async ({ page }) => {
+    test(`CNB organization registration rotates and invalidates token at ${width}px in ${theme}`, async ({
+      page,
+    }) => {
       test.setTimeout(180_000)
       await page.setViewportSize({ width, height: 1000 })
-      await page.addInitScript((mode) => localStorage.setItem('theme', mode), theme)
+      await page.addInitScript(
+        (mode) => localStorage.setItem('theme', mode),
+        theme
+      )
       await page.emulateMedia({ colorScheme: theme })
       await loginAsRoot(page)
 
@@ -63,7 +72,7 @@ for (const width of [1440, 375]) {
       let currentToken = ''
 
       try {
-        await page.goto('/accounts')
+        await page.goto(`/accounts?filter=${encodeURIComponent(org)}`)
         // CNB organizations are ordinary credentials rows; there is no
         // dedicated CNB tab any more.
         await expect(page.getByRole('tab')).toHaveCount(0)
@@ -75,15 +84,25 @@ for (const width of [1440, 375]) {
         // table header, and the page never scrolls horizontally.
         if (width < 640) {
           await expect(page.getByRole('columnheader')).toHaveCount(0)
-          await expect(page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).resolves.toBe(true)
+          await expect(
+            page.evaluate(
+              () => document.documentElement.scrollWidth <= innerWidth
+            )
+          ).resolves.toBe(true)
           const cardBox = (await row.boundingBox())!
           expect(cardBox.width).toBeLessThanOrEqual(width)
           expect(cardBox.x).toBeGreaterThanOrEqual(0)
           expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width)
-          await expect(row.evaluate((element) => element.scrollWidth <= element.clientWidth)).resolves.toBe(true)
+          await expect(
+            row.evaluate(
+              (element) => element.scrollWidth <= element.clientWidth
+            )
+          ).resolves.toBe(true)
         }
         // The platform is a logo; its name is the label.
-        await expect(row.locator('[data-slot=account-platform-icon]')).toHaveAttribute('aria-label', 'CNB')
+        await expect(
+          row.locator('[data-slot=account-platform-icon]')
+        ).toHaveAttribute('aria-label', 'CNB')
         await expect(row).toContainText('Unknown')
         await expect(row).not.toContainText('synthetic-workspace-api-key')
 
@@ -98,8 +117,14 @@ for (const width of [1440, 375]) {
         ).toHaveCount(0)
         // Design 12-24 rule 4: the More trigger is an icon-only button named
         // by aria-label. The account row menu trigger is `More actions for <name>`.
-        const rowMore = row.getByRole('button', { name: `More actions for ${org}`, exact: true })
-        await expect(rowMore).toHaveAttribute('aria-label', `More actions for ${org}`)
+        const rowMore = row.getByRole('button', {
+          name: `More actions for ${org}`,
+          exact: true,
+        })
+        await expect(rowMore).toHaveAttribute(
+          'aria-label',
+          `More actions for ${org}`
+        )
         await expect(rowMore).toHaveText('')
         await rowMore.click()
         for (const name of [
@@ -141,7 +166,9 @@ for (const width of [1440, 375]) {
           name: 'Rotate registration token',
           exact: true,
         })
-        await confirmation.getByRole('button', { name: 'Rotate token', exact: true }).click()
+        await confirmation
+          .getByRole('button', { name: 'Rotate token', exact: true })
+          .click()
         // The verification dialog takes the operation title, so it is named after
         // the action rather than the generic "Security verification" heading.
         const verification = page.getByRole('dialog', {
@@ -149,15 +176,21 @@ for (const width of [1440, 375]) {
           exact: true,
         })
         await expect(verification).toBeVisible()
-        await verification.getByLabel('Password', { exact: true }).and(page.locator('input')).fill(password)
-        await verification.getByRole('button', { name: 'Verify', exact: true }).click()
+        await verification
+          .getByLabel('Password', { exact: true })
+          .and(page.locator('input'))
+          .fill(password)
+        await verification
+          .getByRole('button', { name: 'Verify', exact: true })
+          .click()
 
         const acknowledgement = page.getByRole('dialog', {
           name: 'Registration token rotated',
           exact: true,
         })
         await expect(acknowledgement).toBeVisible()
-        currentToken = (await acknowledgement.locator('code').first().textContent()) ?? ''
+        currentToken =
+          (await acknowledgement.locator('code').first().textContent()) ?? ''
         expect(currentToken.length).toBeGreaterThanOrEqual(32)
         expect(currentToken).not.toBe('synthetic-workspace-api-key')
 
@@ -172,26 +205,31 @@ for (const width of [1440, 375]) {
           [accountId!],
           '1'
         )
-        const rotated = await apiRequest<{ registration_token: string; revision: string }>(
-          page,
-          `/api/account/cnb/orgs/${accountId}/rotate`,
-          {
-            method: 'POST',
-            headers: { 'X-Security-Proof': staleProof },
-            data: { expected_revision: '1' },
-          }
-        )
+        const rotated = await apiRequest<{
+          registration_token: string
+          revision: string
+        }>(page, `/api/account/cnb/orgs/${accountId}/rotate`, {
+          method: 'POST',
+          headers: { 'X-Security-Proof': staleProof },
+          data: { expected_revision: '1' },
+        })
         const nextToken = rotated.data?.registration_token ?? ''
         expect(nextToken).not.toBe('')
         expect(nextToken).not.toBe(currentToken)
 
-        const staleResponse = await page.request.fetch('/api/account/cnb/register', {
-          method: 'POST',
-          headers: { 'X-Reg-Token': currentToken, Origin: new URL(page.url()).origin },
-          data: { uri: endpoint },
-          maxRedirects: 0,
-          maxRetries: 0,
-        })
+        const staleResponse = await page.request.fetch(
+          '/api/account/cnb/register',
+          {
+            method: 'POST',
+            headers: {
+              'X-Reg-Token': currentToken,
+              Origin: new URL(page.url()).origin,
+            },
+            data: { uri: endpoint },
+            maxRedirects: 0,
+            maxRetries: 0,
+          }
+        )
         expect(staleResponse.status()).toBeGreaterThanOrEqual(400)
         const staleText = await staleResponse.text()
         expect(staleText).not.toContain(currentToken)
@@ -199,14 +237,17 @@ for (const width of [1440, 375]) {
 
         const callback = await page.request.fetch('/api/account/cnb/register', {
           method: 'POST',
-          headers: { 'X-Reg-Token': nextToken, Origin: new URL(page.url()).origin },
+          headers: {
+            'X-Reg-Token': nextToken,
+            Origin: new URL(page.url()).origin,
+          },
           data: { uri: endpoint },
           maxRedirects: 0,
           maxRetries: 0,
         })
         expect(callback.ok()).toBe(true)
         expect(callback.headers()['cache-control']).toContain('no-store')
-        const receipt = await callback.json() as {
+        const receipt = (await callback.json()) as {
           ok: boolean
           account_id: number
           org: string
@@ -224,7 +265,11 @@ for (const width of [1440, 375]) {
         expect(receipt.revision).toBe('3')
         expect(JSON.stringify(receipt)).not.toContain(nextToken)
         await callback.dispose()
-        await expect(page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).resolves.toBe(true)
+        await expect(
+          page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth
+          )
+        ).resolves.toBe(true)
       } finally {
         const cleanupProof = await securityProof(page, 'delete', [accountId!])
         await apiRequest(page, '/api/account/batch/delete', {
