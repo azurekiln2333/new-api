@@ -37,6 +37,25 @@ const PREHASH_FIXTURE = {
   },
 }
 
+const RISK_CONTROL_FIXTURE = {
+  success: true,
+  data: {
+    queue: { depth: 7, capacity: 32, workers_active: 1, workers_total: 2 },
+    cpu_paused: false,
+    cpu_usage: 15,
+    cpu_threshold: 60,
+    auto_ban: { enabled: false, threshold: 3, window_seconds: 604800 },
+    prehash: { min_length: 24 },
+    suspicion: { window_seconds: 604800, accounts: [] },
+    banned: [],
+    record_retention: {
+      record_non_hits: false,
+      hit_retention_days: 0,
+      non_hit_retention_days: 0,
+    },
+  },
+}
+
 async function openTab(page: Page, tab: string) {
   await page.goto('/security-audit')
   await expect(
@@ -94,22 +113,51 @@ test.describe('audit actions and instance controls', () => {
   }, testInfo) => {
     test.setTimeout(120_000)
     await loginAsRoot(page)
-    await page.route((url) => url.pathname === `${BASE}/prehash`, async (route) => {
-      if (route.request().method() !== 'GET') return route.continue()
-      await route.fulfill({ json: PREHASH_FIXTURE })
-    })
+    await page.route(
+      (url) => url.pathname === `${BASE}/risk-control`,
+      async (route) => {
+        if (route.request().method() !== 'GET') return route.continue()
+        await route.fulfill({ json: RISK_CONTROL_FIXTURE })
+      }
+    )
+    await page.route(
+      (url) => url.pathname === `${BASE}/prehash`,
+      async (route) => {
+        if (route.request().method() !== 'GET') return route.continue()
+        await route.fulfill({ json: PREHASH_FIXTURE })
+      }
+    )
     for (const viewport of VIEWPORTS) {
       await page.setViewportSize({
         width: viewport.width,
         height: viewport.height,
       })
       await openTab(page, 'Risk control')
+      const banPanel = page.getByRole('region', { name: 'Automatic ban' })
+      await expect(banPanel).toBeVisible()
+      await expect(
+        banPanel.getByRole('switch', { name: 'Enable automatic ban' })
+      ).toBeVisible()
+      await expect(
+        banPanel.getByRole('spinbutton', {
+          name: 'Confirmed violations before a ban',
+        })
+      ).toHaveValue('3')
+      await expect(
+        banPanel.getByRole('spinbutton', {
+          name: 'Minimum flagged message length',
+        })
+      ).toHaveValue('24')
       await expect(
         page.getByRole('region', { name: 'Banned accounts' })
       ).toBeVisible()
       await page.screenshot({
         path: testInfo.outputPath(`risk-control-${viewport.name}.png`),
         fullPage: true,
+      })
+      await testInfo.attach(`risk-control-${viewport.name}`, {
+        path: testInfo.outputPath(`risk-control-${viewport.name}.png`),
+        contentType: 'image/png',
       })
       await openTab(page, 'Flagged messages')
       await expect(
@@ -118,6 +166,10 @@ test.describe('audit actions and instance controls', () => {
       await page.screenshot({
         path: testInfo.outputPath(`flagged-messages-${viewport.name}.png`),
         fullPage: true,
+      })
+      await testInfo.attach(`flagged-messages-${viewport.name}`, {
+        path: testInfo.outputPath(`flagged-messages-${viewport.name}.png`),
+        contentType: 'image/png',
       })
     }
   })
