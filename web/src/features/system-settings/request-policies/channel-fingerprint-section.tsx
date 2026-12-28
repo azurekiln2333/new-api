@@ -206,11 +206,18 @@ export function ChannelFingerprintSection() {
   const channelNames = useMemo(() => {
     const map = new Map<number, string>()
     for (const channel of channels) map.set(channel.id, channel.name)
-    for (const channel of whitelistChannelsQuery.data?.data?.items ?? []) {
-      map.set(channel.id, channel.name)
+    if (whitelistChannelsQuery.isSuccess) {
+      for (const channel of whitelistChannelsQuery.data?.data?.items ?? []) {
+        map.set(channel.id, channel.name)
+      }
     }
     return map
-  }, [channels, whitelistChannelsQuery.data])
+  }, [channels, whitelistChannelsQuery.isSuccess, whitelistChannelsQuery.data])
+
+  // A pair renders as deleted only after the whitelist lookup succeeded and
+  // the id was absent. Loading or failed lookups show the bare #ID instead.
+  const whitelistLookupDone =
+    whitelistIdsKey.length === 0 || whitelistChannelsQuery.isSuccess
 
   const selectedChannelQuery = useQuery({
     queryKey: ['fingerprint-schedule-selected-channel', channelId],
@@ -272,13 +279,12 @@ export function ChannelFingerprintSection() {
   })
 
   const data = query.data
+  const dataKey = useMemo(() => (data ? JSON.stringify(data) : null), [data])
+
+  // Sync the whitelist list independently. Skipping only while the pairs are
+  // dirty keeps unsaved pair edits; it must not gate the form fields.
   useEffect(() => {
     if (!data) return
-    form.reset({
-      enabled: data.enabled,
-      interval_hours: data.interval_hours as 12 | 24,
-      concurrency: data.concurrency as 1 | 2,
-    })
     const normalized = normalizePairs(data.whitelist)
     baselineRef.current = {
       enabled: data.enabled,
@@ -287,7 +293,23 @@ export function ChannelFingerprintSection() {
       whitelist: normalized,
     }
     setPairs((current) => (pairsDirty ? current : normalized))
-  }, [data, form, pairsDirty])
+    // pairsDirty flips when a pair is added or removed; re-running then is a
+    // no-op for clean state and must not reset the form fields.
+  }, [data, pairsDirty])
+
+  // Reset the form only when the server document actually changes and the
+  // administrator has no unsaved switch/interval edits. A background refetch
+  // returning the same document, or the pairsDirty flip above, leaves the
+  // form untouched.
+  useEffect(() => {
+    if (!data || dataKey === null) return
+    if (form.formState.isDirty) return
+    form.reset({
+      enabled: data.enabled,
+      interval_hours: data.interval_hours as 12 | 24,
+      concurrency: data.concurrency as 1 | 2,
+    })
+  }, [data, dataKey, form])
 
   const mutation = useMutation({
     mutationFn: (settings: ChannelFingerprintSettings) =>
@@ -304,6 +326,11 @@ export function ChannelFingerprintSection() {
       }
       setPairs(normalized)
       setPairsDirty(false)
+      form.reset({
+        enabled: saved.enabled,
+        interval_hours: saved.interval_hours as 12 | 24,
+        concurrency: saved.concurrency as 1 | 2,
+      })
     },
     onError: (error) => handleServerError(error),
   })
@@ -539,9 +566,11 @@ export function ChannelFingerprintSection() {
                       <span className='min-w-0 flex-1 truncate text-sm'>
                         <span className='font-medium'>
                           {name ??
-                            t('Deleted channel #{{id}}', {
-                              id: pair.channel_id,
-                            })}
+                            (whitelistLookupDone
+                              ? t('Deleted channel #{{id}}', {
+                                  id: pair.channel_id,
+                                })
+                              : `#${pair.channel_id}`)}
                         </span>
                         <span className='text-muted-foreground'>{' · '}</span>
                         <span className='font-mono text-xs break-all'>

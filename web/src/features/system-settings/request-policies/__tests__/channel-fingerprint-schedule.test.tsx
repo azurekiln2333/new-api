@@ -335,6 +335,106 @@ it('rejects pairs already in the whitelist', async () => {
   ).toBeInTheDocument()
 })
 
+it('keeps unsaved form fields when a pair is added, then saves them', async () => {
+  const stored = { current: settingsData([]) }
+  stored.current.enabled = false
+  stored.current.interval_hours = 24
+  const { put } = mockApis(stored)
+  const user = userEvent.setup()
+  await renderSection()
+  const enableSwitch = await screen.findByRole('switch', {
+    name: 'Scheduled fingerprint checks',
+  })
+  expect(enableSwitch).not.toBeChecked()
+
+  // Flip the switch and change the interval without saving.
+  await act(async () => {
+    await user.click(enableSwitch)
+  })
+  expect(enableSwitch).toBeChecked()
+  await act(async () => {
+    await user.click(screen.getByRole('combobox', { name: 'Interval (hours)' }))
+  })
+  await act(async () => {
+    await user.click(await screen.findByRole('option', { name: /^12$/ }))
+  })
+  expect(
+    screen.getByRole('combobox', { name: 'Interval (hours)' })
+  ).toHaveTextContent('12')
+
+  // Adding a pair flips pairsDirty; the form fields must survive.
+  await pickChannel(user, 'OpenAI main')
+  await act(async () => {
+    await user.click(screen.getByLabelText('Models'))
+  })
+  await act(async () => {
+    await user.click(await screen.findByRole('option', { name: 'gpt-4o' }))
+  })
+  await act(async () => {
+    await user.click(
+      screen.getByText('Add pair').closest('button') as HTMLButtonElement
+    )
+  })
+  expect(await screen.findByText('gpt-4o')).toBeInTheDocument()
+  expect(enableSwitch).toBeChecked()
+  expect(
+    screen.getByRole('combobox', { name: 'Interval (hours)' })
+  ).toHaveTextContent('12')
+
+  // Saving submits the new switch and interval values, not the server ones.
+  await act(async () => {
+    await user.click(
+      screen.getByRole('button', { name: 'Save fingerprint settings' })
+    )
+  })
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/option/channel_fingerprints',
+      expect.objectContaining({
+        enabled: true,
+        interval_hours: 12,
+        whitelist: [{ channel_id: 3, model_name: 'gpt-4o' }],
+      })
+    )
+  )
+})
+
+it('shows #ID for a pair whose channel lookup is still pending', async () => {
+  const stored = {
+    current: settingsData([{ channel_id: 42, model_name: 'pending-model' }]),
+  }
+  // Hang the whitelist channel lookup so it never resolves.
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/option/channel_fingerprints') {
+      return { data: { success: true, data: stored.current } }
+    }
+    return new Promise(() => {})
+  })
+  await renderSection()
+  expect(await screen.findByText('#42')).toBeInTheDocument()
+  expect(screen.getByText('pending-model')).toBeInTheDocument()
+  expect(screen.queryByText(/Deleted channel/)).not.toBeInTheDocument()
+})
+
+it('shows #ID for a pair whose channel lookup failed', async () => {
+  const stored = {
+    current: settingsData([{ channel_id: 42, model_name: 'failed-model' }]),
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/option/channel_fingerprints') {
+      return { data: { success: true, data: stored.current } }
+    }
+    if (url === '/api/channel/options') {
+      throw new Error('network down')
+    }
+    return { data: { success: true, data: {} } }
+  })
+  await renderSection()
+  expect(await screen.findByText('#42')).toBeInTheDocument()
+  expect(screen.getByText('failed-model')).toBeInTheDocument()
+  expect(screen.queryByText(/Deleted channel/)).not.toBeInTheDocument()
+})
+
 it('keeps unsaved whitelist edits when the settings query refetches', async () => {
   const stored = { current: settingsData([]) }
   stored.current.enabled = false
