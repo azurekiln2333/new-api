@@ -516,6 +516,7 @@ func migrateDB() error {
 		&AccountCNB{},
 		&AccountProxyEscrow{},
 		&CPAAccountMetadata{},
+		&CPACredentialUsageSnapshot{},
 		&CPASource{},
 		&ChannelCapacityPolicy{},
 		&ChannelCapacityParticipant{},

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -76,10 +77,12 @@ func accountBody(c *gin.Context, target any) bool {
 	return true
 }
 
+// accountMutationAudit persists authorization intent before every account
+// mutation. The live root browser session alone authorizes the action; the
+// durable event records who authorized it and stops the write if it cannot be
+// recorded. Credential values, request bodies, names, upstream bodies and raw
+// errors are never audit parameters.
 func accountMutationAudit(c *gin.Context, action string, ids []int) bool {
-	// Persist authorization intent before a credential-bearing mutation. The
-	// root middleware still records the final result; a crash between the
-	// business commit and that result cannot erase who authorized the action.
 	err := model.RecordAuditLogDurable(c, model.AuditLog{
 		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
 		Category: model.AuditCategorySecurity, Action: "account.authorization", AuthMethod: "session", Status: http.StatusOK, Success: true,
@@ -94,6 +97,9 @@ func accountMutationAudit(c *gin.Context, action string, ids []int) bool {
 	return true
 }
 
+// accountProof keeps the single-use proof for the actions that display or
+// download clear credentials. Every other account mutation relies on the live
+// root session and the durable audit recorded by accountMutationAudit.
 func accountProof(c *gin.Context, action string, ids []int) bool {
 	context, err := common.Marshal(service.AccountManageContext{Action: action, IDs: ids})
 	if err != nil {
@@ -103,16 +109,13 @@ func accountProof(c *gin.Context, action string, ids []int) bool {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) == nil {
 		return false
 	}
-	if action == "export" || action == "export-credentials" {
-		// Export records its disclosure audit after building the attachment but
-		// before sending any clear credentials.
-		return true
-	}
-	return accountMutationAudit(c, action, ids)
+	// Export records its disclosure audit after building the attachment but
+	// before sending any clear credentials.
+	return true
 }
 
-// Persist only action/actor/target counts. Credential values, request bodies,
-// names, upstream bodies and raw errors are never audit parameters.
+// accountAudit records the result of a read-only or disclosure action. The
+// root middleware fallback may retry it.
 func accountAudit(c *gin.Context, action string, count int) bool {
 	err := model.RecordAuditLogDurable(c, model.AuditLog{
 		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
@@ -206,6 +209,7 @@ func CreateAccount(c *gin.Context) {
 		accountError(c, err)
 		return
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	accountResponse(c, account)
 }
 
@@ -226,6 +230,7 @@ func UpdateAccount(c *gin.Context) {
 		accountError(c, err)
 		return
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	accountResponse(c, account)
 }
 
@@ -247,7 +252,7 @@ func DeleteAccount(c *gin.Context) {
 		return
 	}
 	id, ok := accountID(c)
-	if !ok || !accountProof(c, "delete", []int{id}) {
+	if !ok || !accountMutationAudit(c, "delete", []int{id}) {
 		return
 	}
 	count, err := model.DeleteAccounts(c.Request.Context(), []int{id})
@@ -289,7 +294,7 @@ func accountBatch(c *gin.Context) (*accountBatchRequest, bool) {
 
 func BatchDeleteAccounts(c *gin.Context) {
 	input, ok := accountBatch(c)
-	if !ok || !accountProof(c, "delete", input.IDs) {
+	if !ok || !accountMutationAudit(c, "delete", input.IDs) {
 		return
 	}
 	count, err := model.DeleteAccounts(c.Request.Context(), input.IDs)
@@ -313,6 +318,68 @@ func BatchClearAccountErrors(c *gin.Context) {
 	common.ApiSuccess(c, count)
 }
 
+func BatchUpdateAccounts(c *gin.Context) {
+	if !accountSession(c) {
+		return
+	}
+	var fields map[string]common.RawMessage
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	if common.DecodeJsonBody(c.Request.Body, &fields) != nil || fields == nil {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for key := range fields {
+		if key != "ids" && key != "patch" {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	var ids []int
+	if common.Unmarshal(fields["ids"], &ids) != nil || len(ids) == 0 || len(ids) > 100 {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for _, id := range ids {
+		if id <= 0 {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	patchFields := fields["patch"]
+	if common.GetJsonType(patchFields) != "object" {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	var keys map[string]common.RawMessage
+	if common.Unmarshal(patchFields, &keys) != nil || keys == nil || len(keys) == 0 {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for key := range keys {
+		if !slices.Contains([]string{"status", "priority", "weight", "concurrency", "rate_multiplier", "proxy_id"}, key) {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	var patch model.AccountPatch
+	if common.Unmarshal(patchFields, &patch) != nil || patch.Validate() != nil {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	if !accountMutationAudit(c, "update", ids) {
+		return
+	}
+	results, err := model.BatchUpdateAccounts(c.Request.Context(), ids, patch)
+	if err != nil {
+		accountError(c, err)
+		return
+	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
+	common.ApiSuccess(c, results)
+}
+
 func BatchUpdateAccountCredentials(c *gin.Context) {
 	input, ok := accountBatch(c)
 	if !ok {
@@ -334,6 +401,7 @@ func BatchUpdateAccountCredentials(c *gin.Context) {
 		}
 		results = append(results, gin.H{"id": id, "success": err == nil, "message": message})
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	common.ApiSuccess(c, results)
 }
 
@@ -357,25 +425,144 @@ func RefreshAccountUsage(c *gin.Context) {
 // Generation/connectivity tests join the future account-pool relay child.
 func TestAccount(c *gin.Context) { RefreshAccountUsage(c) }
 
+// cpaUsageTarget is one CPA credential in a batch usage refresh request.
+type cpaUsageTarget struct {
+	SourceID  int    `json:"source_id"`
+	AuthIndex string `json:"auth_index"`
+}
+
 func BatchRefreshAccountUsage(c *gin.Context) {
-	input, ok := accountBatch(c)
-	if !ok {
+	if !accountSession(c) {
 		return
 	}
-	results := make([]gin.H, 0, len(input.IDs))
-	for _, id := range input.IDs {
-		if c.Request.Context().Err() != nil {
-			accountError(c, model.ErrAccountStorage)
+	var fields map[string]common.RawMessage
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	if common.DecodeJsonBody(c.Request.Body, &fields) != nil {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for key := range fields {
+		if key != "ids" && key != "cpa" {
+			accountError(c, model.ErrAccountInvalid)
 			return
+		}
+	}
+	var ids []int
+	if raw, present := fields["ids"]; present {
+		if common.Unmarshal(raw, &ids) != nil {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	var cpaItems []cpaUsageTarget
+
+	if raw, present := fields["cpa"]; present {
+		if common.Unmarshal(raw, &cpaItems) != nil {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	if len(ids) == 0 && len(cpaItems) == 0 || len(ids) > 100 || len(cpaItems) > 100 {
+		accountError(c, model.ErrAccountInvalid)
+		return
+	}
+	for _, id := range ids {
+		if id <= 0 {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	for _, item := range cpaItems {
+		if item.SourceID <= 0 || item.AuthIndex == "" || len(item.AuthIndex) > 128 || strings.ContainsAny(item.AuthIndex, "/\\\x00\r\n") {
+			accountError(c, model.ErrAccountInvalid)
+			return
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) == 0 {
+		// A CPA-only request keeps the older array shape out of the response:
+		// the items form is the documented shape whenever CPA items are present.
+		common.ApiSuccess(c, gin.H{"items": refreshCPAUsageItems(c, cpaItems)})
+		return
+	}
+	local := refreshLocalAccountUsage(c, ids)
+	if len(cpaItems) == 0 {
+		// Legacy request and legacy response: the original array of results.
+		common.ApiSuccess(c, local)
+		return
+	}
+	items := make([]gin.H, 0, len(local)+len(cpaItems))
+	for _, item := range local {
+		item["kind"] = "local"
+		items = append(items, item)
+	}
+	items = append(items, refreshCPAUsageItems(c, cpaItems)...)
+	common.ApiSuccess(c, gin.H{"items": items})
+}
+
+func refreshLocalAccountUsage(c *gin.Context, ids []int) []gin.H {
+	results := make([]gin.H, 0, len(ids))
+	for _, id := range ids {
+		if c.Request.Context().Err() != nil {
+			results = append(results, gin.H{"id": id, "success": false, "message": "Failed to fetch account usage"})
+			continue
 		}
 		snapshot, err := (service.AccountUsageFetcher{}).Refresh(c.Request.Context(), id)
 		message := ""
 		if err != nil {
 			message = "Failed to fetch account usage"
 		}
-		results = append(results, gin.H{"id": id, "success": err == nil, "usage_snapshot": snapshot, "message": message})
+		results = append(results, gin.H{
+			"id": id, "success": err == nil, "usage_snapshot": snapshot, "message": message,
+		})
 	}
-	common.ApiSuccess(c, results)
+	return results
+}
+
+func refreshCPAUsageItems(c *gin.Context, targets []cpaUsageTarget) []gin.H {
+	items := make([]gin.H, 0, len(targets))
+	for _, target := range targets {
+		if err := c.Request.Context().Err(); err != nil {
+			// A navigated-away browser cancels the request; a slow upstream
+			// exhausts its deadline. The two read differently so the operator
+			// knows whether to retry.
+			code, class, message := "CPA_CANCELED", "canceled", "Refresh canceled"
+			if errors.Is(err, context.DeadlineExceeded) {
+				code, class, message = "CPA_TIMEOUT", "timeout", "Request timed out. Try again later."
+			}
+			items = append(items, gin.H{
+				"kind": "cpa", "source_id": target.SourceID, "auth_index": target.AuthIndex,
+				"success": false, "code": code, "error_class": class, "message": message,
+			})
+			continue
+		}
+		snapshot, err := service.DefaultCPAClient.RefreshCredentialUsageWithSnapshot(c.Request.Context(), target.SourceID, cpaSourceRevision(c, target.SourceID), target.AuthIndex, true)
+		if err != nil {
+			_, code, class, message := cpaErrorInfo(err)
+			items = append(items, gin.H{
+				"kind": "cpa", "source_id": target.SourceID, "auth_index": target.AuthIndex,
+				"success": false, "error_class": class, "code": code, "message": message,
+			})
+			continue
+		}
+		items = append(items, gin.H{
+			"kind": "cpa", "source_id": target.SourceID, "auth_index": target.AuthIndex,
+			"success": true, "usage_snapshot": snapshot, "message": "",
+		})
+	}
+	return items
+}
+
+// cpaSourceRevision resolves the source revision for one refresh. An unknown
+// source yields an empty revision, which the service rejects as a changed
+// setting instead of probing with stale state.
+func cpaSourceRevision(c *gin.Context, sourceID int) string {
+	source, err := model.GetCPASource(c.Request.Context(), sourceID)
+	if err != nil {
+		return ""
+	}
+	return source.Revision
 }
 
 func ImportAccounts(c *gin.Context) {
@@ -458,6 +645,7 @@ func ImportAccounts(c *gin.Context) {
 		// rows; the root middleware must not add a duplicate fallback event.
 		markAuditLogged(c)
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	if !accountAudit(c, "import", result.AccountCreated) {
 		return
 	}

@@ -329,10 +329,13 @@ for (const width of [1440, 375]) {
           })
           await expect(usedRow.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
           await expect(usedRow.getByRole('button', { name: 'Enable', exact: true })).toBeDisabled()
+          // Edit and Enable/Disable live on inline icon buttons; Download
+          // and Delete live in the row's overflow menu. Assert each action
+          // only at its real position.
           await usedRow.getByRole('button', { name: 'Open menu', exact: true }).click()
           const usedMenu = page.getByRole('menu')
-          await expect(usedMenu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeDisabled()
-          await expect(usedMenu.getByRole('menuitem', { name: 'Enable', exact: true })).toBeDisabled()
+          await expect(usedMenu.getByRole('menuitem', { name: 'Download', exact: true })).toBeEnabled()
+          await expect(usedMenu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeEnabled()
           await page.keyboard.press('Escape')
 
           const expired = fixture.codes[3]
@@ -348,9 +351,9 @@ for (const width of [1440, 375]) {
           await expect(expiredRow.getByTitle('Disabled', { exact: true })).toBeVisible()
           await page.mouse.move(0, 0)
           await expect(expiredRow).toHaveCSS('background-color', expiredColor)
+          await expect(expiredRow.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
           await expiredRow.getByRole('button', { name: 'Open menu', exact: true }).click()
           const expiredMenu = page.getByRole('menu')
-          await expect(expiredMenu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeEnabled()
           await expiredMenu.getByRole('menuitem', { name: 'Enable', exact: true }).click()
           await expect(expiredRow.getByTitle('Expired', { exact: true })).toBeVisible()
           await page.mouse.move(0, 0)
@@ -407,9 +410,6 @@ for (const width of [1440, 375]) {
           ).toBeEnabled()
           await row.getByRole('button', { name: 'Open menu' }).click()
           const menu = page.getByRole('menu')
-          await expect(
-            menu.getByRole('menuitem', { name: 'Edit' })
-          ).toBeEnabled()
           await expect(
             menu.getByRole('menuitem', { name: 'Enable' })
           ).toBeVisible()

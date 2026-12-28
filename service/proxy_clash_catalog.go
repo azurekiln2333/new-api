@@ -44,6 +44,23 @@ type ClashNodeCatalogEntry struct {
 	UnsupportedReason string   `json:"unsupported_reason,omitempty"`
 	Groups            []string `json:"groups"`
 	MihomoEnabled     bool     `json:"mihomo_enabled"`
+	// DialerProxy names the node or group this node chains through.
+	DialerProxy string `json:"dialer_proxy,omitempty"`
+	Provider    string `json:"provider,omitempty"`
+}
+
+// ClashProviderCatalogEntry describes one proxy-provider to the console.
+type ClashProviderCatalogEntry struct {
+	Name           string `json:"name"`
+	Type           string `json:"type"`
+	OverrideDialer string `json:"override_dialer_proxy,omitempty"`
+	Filter         string `json:"filter,omitempty"`
+	ExcludeFilter  string `json:"exclude_filter,omitempty"`
+	// NeedUpload marks file providers, whose file has to be imported by hand.
+	NeedUpload bool `json:"need_upload"`
+	// Nodes counts what the provider added; Skipped says why it added nothing.
+	Nodes   int    `json:"nodes"`
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // ClashGroupCatalogEntry is one proxy-group with its resolved membership kind:
@@ -55,14 +72,16 @@ type ClashGroupCatalogEntry struct {
 	Members  []string `json:"members"`
 	Groups   []string `json:"groups"`
 	Builtins []string `json:"builtins"`
+	Use      []string `json:"use,omitempty"`
 	// HasCycle marks a group that reaches itself through nested group
 	// references. Such a group is reported, never expanded into listeners.
 	HasCycle bool `json:"has_cycle"`
 }
 
 type ClashSubscriptionCatalog struct {
-	Nodes  []ClashNodeCatalogEntry  `json:"nodes"`
-	Groups []ClashGroupCatalogEntry `json:"groups"`
+	Nodes     []ClashNodeCatalogEntry     `json:"nodes"`
+	Groups    []ClashGroupCatalogEntry    `json:"groups"`
+	Providers []ClashProviderCatalogEntry `json:"providers,omitempty"`
 }
 
 // BuildClashSubscriptionCatalog projects a parsed subscription. It is pure: no
@@ -85,13 +104,13 @@ func ClashMihomoSettingsEnabled(ctx context.Context) bool {
 // BuildClashSubscriptionCatalogWithMihomo projects the subscription and marks
 // supported nodes as mihomo_enabled only when the sidecar is configured.
 func BuildClashSubscriptionCatalogWithMihomo(subscription *ClashSubscription, mihomoEnabled bool) *ClashSubscriptionCatalog {
-	catalog := &ClashSubscriptionCatalog{Nodes: make([]ClashNodeCatalogEntry, 0), Groups: make([]ClashGroupCatalogEntry, 0)}
+	catalog := &ClashSubscriptionCatalog{Nodes: make([]ClashNodeCatalogEntry, 0), Groups: make([]ClashGroupCatalogEntry, 0), Providers: make([]ClashProviderCatalogEntry, 0)}
 	if subscription == nil {
 		return catalog
 	}
 	groupOf := make(map[string][]string)
 	for _, group := range subscription.Groups {
-		for _, member := range group.Proxies {
+		for _, member := range group.config.Members {
 			groupOf[member] = append(groupOf[member], group.Name)
 		}
 	}
@@ -103,7 +122,13 @@ func BuildClashSubscriptionCatalogWithMihomo(subscription *ClashSubscription, mi
 		catalog.Nodes = append(catalog.Nodes, ClashNodeCatalogEntry{
 			Name: node.Name, Type: node.Type, Supported: node.Supported, UnsupportedReason: node.UnsupportedReason,
 			Groups: groups, MihomoEnabled: node.Supported && mihomoEnabled,
+			DialerProxy: subscription.dialers[node.Name], Provider: subscription.NodeProvider[node.Name],
 		})
+	}
+	for _, provider := range subscription.Providers {
+		catalog.Providers = append(catalog.Providers, ClashProviderCatalogEntry{Name: provider.Name, Type: provider.Type,
+			OverrideDialer: provider.OverrideDialer, Filter: provider.Filter, ExcludeFilter: provider.ExcludeFilter,
+			NeedUpload: provider.NeedUpload, Nodes: provider.Nodes, Skipped: provider.Skipped})
 	}
 	groupNames := make(map[string]bool, len(subscription.Groups))
 	for _, group := range subscription.Groups {
@@ -112,10 +137,13 @@ func BuildClashSubscriptionCatalogWithMihomo(subscription *ClashSubscription, mi
 	for _, group := range subscription.Groups {
 		entry := ClashGroupCatalogEntry{Name: group.Name, Type: group.Type, Kind: "other",
 			Members: []string{}, Groups: []string{}, Builtins: []string{}}
+		if len(group.Use) > 0 {
+			entry.Use = append([]string{}, group.Use...)
+		}
 		if clashGroupKinds[strings.ToLower(group.Type)] {
 			entry.Kind = strings.ToLower(group.Type)
 		}
-		for _, member := range group.Proxies {
+		for _, member := range group.config.Members {
 			switch {
 			case clashBuiltinTargets[member]:
 				entry.Builtins = append(entry.Builtins, member)

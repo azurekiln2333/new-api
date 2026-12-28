@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
+import { proxyTab } from './helpers/proxies'
 
 interface EgressProbeEndpoint {
   id: string
@@ -82,7 +83,7 @@ async function readLocalEndpoint(page: Page): Promise<EgressProbeEndpoint> {
 }
 
 async function openEgressTab(page: Page): Promise<void> {
-  await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+  await proxyTab(page, 'IP / Egress').click()
   await expect(
     page
       .getByRole('button', { name: 'Create region group', exact: true })

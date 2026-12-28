@@ -43,6 +43,7 @@ import {
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { useProxyDisplayLabel } from '@/features/proxies/hooks/use-proxy-display-label'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { saveAccount } from '../api'
@@ -88,6 +89,7 @@ export function AccountsMutateDrawer(props: {
   const { t } = useTranslation()
   const client = useQueryClient()
   const scope = useAccountRequestScope()
+  const accountProxyLabel = useProxyDisplayLabel(props.account?.proxy_id)
   const [step, setStep] = useState(props.account ? 2 : 0)
   const [advanced, setAdvanced] = useState(false)
   const seedSiteAccount = props.account?.platform
@@ -534,7 +536,9 @@ export function AccountsMutateDrawer(props: {
                               ? [
                                   {
                                     value: String(props.account.proxy_id),
-                                    label: `#${props.account.proxy_id}`,
+                                    label:
+                                      accountProxyLabel.label ||
+                                      `#${props.account.proxy_id}`,
                                   },
                                 ]
                               : []),

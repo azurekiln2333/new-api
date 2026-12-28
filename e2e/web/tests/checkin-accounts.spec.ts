@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page } from '@playwright/test'
 
+import { addCredential } from './helpers/accounts'
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
@@ -119,9 +120,7 @@ function updatedGatewayExport(prefix: string, site: string): string {
 }
 
 async function openImportDialog(page: Page): Promise<Locator> {
-  await page
-    .getByRole('button', { name: 'Import accounts', exact: true })
-    .click()
+  await addCredential(page, 'Import accounts')
   const dialog = page.getByRole('dialog', {
     name: 'Import accounts',
     exact: true,
@@ -506,9 +505,7 @@ for (const width of [1440, 390]) {
       await expect(typed.details).toHaveCount(0)
       // Manual New API and Sub2API site accounts from the accounts page.
       await page.goto('/accounts')
-      await page
-        .getByRole('button', { name: 'Create account', exact: true })
-        .click()
+      await addCredential(page, 'Local account')
       let create = page.getByRole('dialog', {
         name: 'Create account',
         exact: true,
@@ -555,9 +552,7 @@ for (const width of [1440, 390]) {
         .click()
       await expect(create).toHaveCount(0)
 
-      await page
-        .getByRole('button', { name: 'Create account', exact: true })
-        .click()
+      await addCredential(page, 'Local account')
       create = page.getByRole('dialog', {
         name: 'Create account',
         exact: true,

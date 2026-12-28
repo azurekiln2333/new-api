@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 
 import { MultiSelect, type Option } from '@/components/multi-select'
 import { formatNumber } from '@/lib/format'
+import { SHOWN_IN_PLACE } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -97,6 +98,8 @@ export interface EgressCatalogState {
   groups: EgressGroup[]
   isLoading: boolean
   isError: boolean
+  /** Why the endpoints or the groups could not be loaded. */
+  error: Error | null
   /** True once both catalogs loaded a complete directory. Only then may a
    * saved ref be judged missing or an empty directory be shown as empty. */
   loaded: boolean
@@ -183,6 +186,7 @@ export function useEgressCatalog(
     refetchIntervalInBackground: false,
     retry: false,
     refetchOnWindowFocus: false,
+    meta: SHOWN_IN_PLACE,
   })
   const groups = useQuery({
     queryKey: ['egress-catalog', identity?.[1] ?? 'anonymous', 'groups'],
@@ -196,12 +200,14 @@ export function useEgressCatalog(
     staleTime: 30_000,
     retry: false,
     refetchOnWindowFocus: false,
+    meta: SHOWN_IN_PLACE,
   })
   return {
     endpoints: active ? (endpoints.data?.items ?? []) : [],
     groups: active ? (groups.data?.items ?? []) : [],
     isLoading: active && (endpoints.isPending || groups.isPending),
     isError: active && (endpoints.isError || groups.isError),
+    error: active ? (endpoints.error ?? groups.error) : null,
     loaded:
       active &&
       endpoints.status === 'success' &&

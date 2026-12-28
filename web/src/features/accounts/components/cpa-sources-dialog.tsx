@@ -1,11 +1,13 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { FlaskConical, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useId, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { RowIconActions } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { PasswordInput } from '@/components/password-input'
 import { StatusBadge } from '@/components/status-badge'
@@ -22,8 +24,10 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { cn } from '@/lib/utils'
 
 import {
   createCpaSource,
@@ -84,6 +88,8 @@ type CpaSourceFormValues = {
 export interface CpaSourcesDialogProps {
   sources: CpaSource[]
   initialSourceId?: number
+  /** Opens on the form for a new source instead of the list. */
+  initialAdding?: boolean
   onSourceRecovered: (source: CpaSource) => void
   onClose: () => void
 }
@@ -99,7 +105,9 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
       null)
     : null
   const [mode, setMode] = useState<'list' | 'form'>(
-    initialEditing || props.sources.length === 0 ? 'form' : 'list'
+    initialEditing || props.initialAdding || props.sources.length === 0
+      ? 'form'
+      : 'list'
   )
   const [editing, setEditing] = useState<CpaSource | null>(initialEditing)
   const [deleteTarget, setDeleteTarget] = useState<CpaSource | null>(null)
@@ -196,28 +204,9 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
           ...(values.clear_key ? { clear_key: true } : {}),
           ...(editing ? { revision: editing.revision } : {}),
         }
-        let proof: string | undefined
-        if (values.management_key || values.clear_key) {
-          const token = await accounts.authorizeOperation(
-            {
-              scope: 'cpa.settings.update',
-              context: {
-                base_url: payload.base_url,
-                revision: editing
-                  ? `source:${editing.id}:${editing.revision}`
-                  : 'source:create',
-                key_action: values.clear_key ? 'clear' : 'replace',
-              },
-            },
-            undefined,
-            owner.signal
-          )
-          if (!token || !owner.isCurrent()) return null
-          proof = token
-        }
         const saved = editing
-          ? await updateCpaSource(editing.id, payload, owner.signal, proof)
-          : await createCpaSource(payload, owner.signal, proof)
+          ? await updateCpaSource(editing.id, payload, owner.signal)
+          : await createCpaSource(payload, owner.signal)
         return { saved, owner }
       } finally {
         owner.finish()
@@ -367,6 +356,7 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
                 {t('Close')}
               </Button>
               <Button disabled={busy} onClick={openAddForm}>
+                <Plus aria-hidden='true' />
                 {t('Add CPA source')}
               </Button>
             </>
@@ -408,7 +398,7 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
       >
         {mode === 'list' ? (
           <div className='space-y-3'>
-            {testFeedback && (
+            {testFeedback && !testFeedback.sourceId && (
               <Alert
                 variant={
                   testFeedback.kind === 'error' ? 'destructive' : 'default'
@@ -453,36 +443,71 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
                         <p className='text-muted-foreground truncate text-xs'>
                           {source.base_url}
                         </p>
+                        {testFeedback?.sourceId === source.id && (
+                          <p
+                            role={
+                              testFeedback.kind === 'error' ? 'alert' : 'status'
+                            }
+                            className={cn(
+                              'text-xs break-words',
+                              testFeedback.kind === 'error'
+                                ? 'text-destructive'
+                                : 'text-emerald-700 dark:text-emerald-300'
+                            )}
+                          >
+                            {testFeedback.message}
+                          </p>
+                        )}
                       </div>
-                      <div className='flex shrink-0 flex-wrap gap-1.5'>
-                        <Button
-                          size='sm'
-                          variant='outline'
-                          disabled={busy || !source.key_configured}
-                          onClick={() => {
-                            setTestFeedback(null)
-                            testMutation.mutate({ id: source.id })
-                          }}
-                        >
-                          {t('Test')}
-                        </Button>
-                        <Button
-                          size='sm'
-                          variant='outline'
-                          disabled={busy}
-                          onClick={() => openEditForm(source)}
-                        >
-                          {t('Edit')}
-                        </Button>
-                        <Button
-                          size='sm'
-                          variant='ghost'
-                          disabled={busy}
-                          onClick={() => setDeleteTarget(source)}
-                        >
-                          {t('Delete')}
-                        </Button>
-                      </div>
+                      <RowIconActions
+                        className='ml-0 shrink-0'
+                        menuLabel={t('More actions for {{name}}', {
+                          name: source.name,
+                        })}
+                        actions={[
+                          {
+                            id: 'test',
+                            label: t('Test {{name}}', { name: source.name }),
+                            icon:
+                              testMutation.isPending &&
+                              testMutation.variables?.id === source.id ? (
+                                <Spinner aria-hidden='true' />
+                              ) : (
+                                <FlaskConical
+                                  className='size-4'
+                                  aria-hidden='true'
+                                />
+                              ),
+                            disabled: busy || !source.key_configured,
+                            disabledHint: source.key_configured
+                              ? undefined
+                              : t('Management key is required.'),
+                            onSelect: () => {
+                              setTestFeedback(null)
+                              testMutation.mutate({ id: source.id })
+                            },
+                          },
+                          {
+                            id: 'edit',
+                            label: t('Edit {{name}}', { name: source.name }),
+                            icon: (
+                              <Pencil className='size-4' aria-hidden='true' />
+                            ),
+                            disabled: busy,
+                            onSelect: () => openEditForm(source),
+                          },
+                          {
+                            id: 'delete',
+                            label: t('Delete {{name}}', { name: source.name }),
+                            icon: (
+                              <Trash2 className='size-4' aria-hidden='true' />
+                            ),
+                            destructive: true,
+                            disabled: busy,
+                            onSelect: () => setDeleteTarget(source),
+                          },
+                        ]}
+                      />
                     </div>
                   )
                 })}

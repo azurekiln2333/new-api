@@ -96,15 +96,6 @@ export function CodeManagementRowActions(props: {
       )}
       <DataTableRowActionMenu ariaLabel={props.labels.menu} modal={false}>
         <DropdownMenuGroup>
-          <DropdownMenuItem
-            disabled={props.editDisabled}
-            onClick={props.onEdit}
-          >
-            {props.labels.edit}
-            <DropdownMenuShortcut>
-              <Edit aria-hidden='true' />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
           {props.onToggle && (
             <DropdownMenuItem
               disabled={props.toggleDisabled}

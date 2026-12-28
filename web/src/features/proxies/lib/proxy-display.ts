@@ -19,30 +19,28 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ClusterNode, ProxyView } from '../types'
 
 /** A managed engine listener is a proxy row generated from an enabled node
- * subscription (`node_id` is set). Its stored name and host come from the
- * engine defaults and are never edited here, so the console shows them by
- * their neutral role instead of the stored defaults. The stored host stays
- * available where the real connection address is needed. User-created proxies
- * and subscription names are never rewritten. */
+ * subscription (`node_id` is set). It is an internal entry owned by the
+ * Subscriptions tab: the Proxies tab never lists it, and the places that show
+ * a bound channel or account name the subscription node instead. */
 export function isManagedEngineListener(
   proxy: Pick<ProxyView, 'node_id'>
 ): boolean {
   return proxy.node_id !== null && proxy.node_id !== undefined
 }
 
-/** Neutral listener name used for user-visible labels; the stored row name is
- * never echoed for generated listeners. */
+/** Name shown for a managed engine listener outside the Proxies tab: the
+ * exposed node name when the caller has it, otherwise the neutral role. */
 export function proxyDisplayTitle(
-  proxy: Pick<ProxyView, 'node_id' | 'name'>
+  proxy: Pick<ProxyView, 'node_id' | 'name'>,
+  nodeName?: string
 ): string {
-  return isManagedEngineListener(proxy)
-    ? `Engine listener #${proxy.node_id}`
-    : proxy.name
+  if (!isManagedEngineListener(proxy)) return proxy.name
+  if (nodeName) return nodeName
+  return `Engine listener #${proxy.node_id}`
 }
 
-/** Set the managed engine listener host for user-visible labels. The stored
- * value is returned unchanged: an instance behind a container network keeps
- * its real service host instead of being shown as loopback. */
+/** The stored host is returned unchanged: an instance behind a container
+ * network keeps its real service host instead of being shown as loopback. */
 export function engineHostLabel(host: string): string {
   return host
 }

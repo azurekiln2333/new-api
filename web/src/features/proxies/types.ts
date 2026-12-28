@@ -16,11 +16,8 @@ export type ProxyAction =
   | 'batch_delete'
   | 'import'
   | 'export'
-  | 'subscription_import'
-  | 'node_enable'
   | 'mihomo_settings'
   | 'egress_group_delete'
-  | 'mihomo_deploy'
 
 export interface ProxyView {
   id: number
@@ -116,6 +113,8 @@ export interface ProxyQuery {
   keyword?: string
   protocol?: string
   status?: string
+  /** Leaves out engine listeners; their nodes are managed as subscriptions. */
+  exclude_nodes?: true
 }
 export interface ProxyGroup {
   name: string
@@ -130,6 +129,13 @@ export interface ProxySubscription {
   groups: ProxyGroup[]
   last_fetched_at: number
 }
+export type ProxyEngineStatus =
+  | 'disabled'
+  | 'pending'
+  | 'ready'
+  | 'failed'
+  | 'unavailable'
+
 export interface ProxyNode {
   id: number
   name: string
@@ -142,6 +148,110 @@ export interface ProxyNode {
   sync_status: string
   sync_error?: string
   listener_port: number | null
+  group_ids?: string[]
+  group_names?: string[]
+  chain_next?: string
+  /** Source member names; only group rows carry them. */
+  members?: string[]
+  engine_status?: ProxyEngineStatus
+  engine_applied?: number
+  engine_total?: number
+  engine_reason?: string
+  /** The engine listener of a node that was enabled at least once. Tests and
+   * bindings go through it, so the fields below are missing without it. */
+  proxy_id?: number
+  bound_account_count?: number
+  last_checked_at?: number
+  last_probe_status?: string
+  last_latency_ms?: number | null
+  last_exit_ip?: string
+  last_country?: string
+  last_region?: string
+  last_city?: string
+}
+
+export interface ProxyNodeBatchResult {
+  succeeded: number
+  failed: number
+  items: ProxyNode[]
+  failures: { id: number; reason: string }[]
+}
+
+export interface ClashGroupPlanEntry {
+  name: string
+  source_name: string
+  type: string
+  kind: string
+  members: number
+  exists: boolean
+  renamed: boolean
+  selected: boolean
+  bound: boolean
+}
+
+export interface ClashUnsupportedGroup {
+  name: string
+  reason: string
+}
+
+export interface ClashNodeCatalogEntry {
+  name: string
+  type: string
+  supported: boolean
+  unsupported_reason?: string
+  groups: string[]
+  mihomo_enabled: boolean
+  dialer_proxy?: string
+  provider?: string
+}
+
+export interface ClashProviderCatalogEntry {
+  name: string
+  type: string
+  override_dialer_proxy?: string
+  filter?: string
+  exclude_filter?: string
+  need_upload: boolean
+  nodes: number
+  skipped?: string
+}
+
+export interface ClashGroupCatalogEntry {
+  name: string
+  type: string
+  kind: string
+  members: string[]
+  groups: string[]
+  builtins: string[]
+  use?: string[]
+  has_cycle: boolean
+}
+
+export interface ClashSubscriptionCatalog {
+  nodes: ClashNodeCatalogEntry[]
+  groups: ClashGroupCatalogEntry[]
+  providers?: ClashProviderCatalogEntry[]
+}
+
+export interface ClashGroupPreview {
+  nodes: number
+  unsupported: { name: string; type: string; reason?: string }[]
+  group_plan: ClashGroupPlanEntry[]
+  unsupported_groups: ClashUnsupportedGroup[]
+  catalog?: ClashSubscriptionCatalog
+}
+
+export interface ClashImportResult {
+  subscription_id: number
+  created: number
+  updated: number
+  unsupported: { name: string; type: string }[]
+  group_plan?: ClashGroupPlanEntry[]
+  groups_created?: number
+  groups_updated?: number
+  groups_skipped?: number
+  groups_bound?: number
+  unsupported_groups?: ClashUnsupportedGroup[]
 }
 export interface MihomoSettings {
   controller_url: string
@@ -149,12 +259,45 @@ export interface MihomoSettings {
   listen_host: string
   port_base: number
 }
+export interface ClusterLocalMihomoReason {
+  code: string
+  detail?: string
+  node?: string
+  port?: number
+  exit?: string
+}
 export interface ClusterNode {
   name: string
   domain: string
   online: boolean
-  status: 'disabled' | 'pending' | 'ready' | 'failed' | 'unavailable'
+  /** Master instances sort first (same rule as the system instances panel). */
+  is_master?: boolean
+  /** True for the instance that served this response. */
+  is_local?: boolean
+  status:
+    | 'disabled'
+    | 'pending'
+    | 'ready'
+    | 'failed'
+    | 'unavailable'
+    | 'unresponsive'
+
+  phase?: string
   applied: number
+  reason?: ClusterLocalMihomoReason
+  /** Nodes this instance could not apply; they stay unavailable here. */
+  skipped?: ClusterLocalMihomoReason[]
+}
+/** Overall row at the top of the subscription nodes tab. */
+export interface ClusterEngineSummary {
+  enabled: boolean
+  ready: number
+  total: number
+  pending: boolean
+  failed: number
+  failure?: ClusterLocalMihomoReason
+  /** True while the deployment request for the switch is in flight. */
+  deploying: boolean
 }
 export interface ProxyCluster {
   local_enabled: boolean
@@ -166,10 +309,5 @@ export interface ClashImportInput {
   url?: string
   data?: string
   subscription_id?: number
-}
-export interface ClashImportResult {
-  subscription_id: number
-  created: number
-  updated: number
-  unsupported: { name: string; type: string }[]
+  group_selection?: string[]
 }
