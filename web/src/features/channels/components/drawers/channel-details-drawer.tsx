@@ -102,6 +102,34 @@ function ChannelIdentity(props: { channel: Channel }) {
   )
 }
 
+/**
+ * Check-in slot in the details drawer. A configured site type renders the
+ * live panel; an empty one only deserves a hint when the channel points at a
+ * self-hosted upstream (custom base URL), because an official endpoint has
+ * nothing to check into.
+ */
+function ChannelCheckinSlot(props: { channel: Channel; open: boolean }) {
+  const { t } = useTranslation()
+  const siteType = props.channel.site_type
+  if (siteType === 'sub2api' || siteType === 'newapi') {
+    return <ChannelCheckinPanel channel={props.channel} open={props.open} />
+  }
+  if (!props.channel.base_url?.trim()) return null
+  return (
+    <section
+      aria-label={t('Channel check-in')}
+      className='min-w-0 space-y-3 rounded-lg border p-3'
+    >
+      <h3 className='text-sm font-medium'>{t('Channel check-in')}</h3>
+      <p className='text-muted-foreground text-sm'>
+        {t(
+          'Check-in is off while Site type is None. Edit the channel and set Site type to Sub2API or New API to enable it.'
+        )}
+      </p>
+    </section>
+  )
+}
+
 export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
   const { t } = useTranslation()
   const { sensitiveVisible, setCurrentRow } = useChannels()
@@ -234,27 +262,10 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                       })
                     }}
                   />
-                  {props.channel.site_type === 'none' ||
-                  !props.channel.site_type ? (
-                    <section
-                      aria-label={t('Channel check-in')}
-                      className='min-w-0 space-y-3 rounded-lg border p-3'
-                    >
-                      <h3 className='text-sm font-medium'>
-                        {t('Channel check-in')}
-                      </h3>
-                      <p className='text-muted-foreground text-sm'>
-                        {t(
-                          'Check-in is off while Site type is None. Edit the channel and set Site type to Sub2API or New API to enable it.'
-                        )}
-                      </p>
-                    </section>
-                  ) : (
-                    <ChannelCheckinPanel
-                      channel={props.channel}
-                      open={props.open}
-                    />
-                  )}
+                  <ChannelCheckinSlot
+                    channel={props.channel}
+                    open={props.open}
+                  />
                 </>
               ) : null}
               {body}

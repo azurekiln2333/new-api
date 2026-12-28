@@ -133,7 +133,7 @@ function mockVerificationAndSettings(scope = 'instance_dns.update') {
   })
 }
 
-test('shows the current instance public IPv4 and its discovery source from the instance directory', async () => {
+test('summarizes the online instances when every one has a public IPv4', async () => {
   useAuthStore.getState().auth.setBundle(authBundle())
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/system-info/cloudflare') {
@@ -148,14 +148,16 @@ test('shows the current instance public IPv4 and its discovery source from the i
             {
               node_name: 'worker-1',
               status: 'online',
-              info: { role: { is_master: false }, host: {} },
+              info: {
+                role: { is_master: false },
+                host: { public_ip: '203.0.113.8', ip_source: 'trace' },
+              },
             },
             {
               node_name: 'master-1',
               status: 'online',
               info: {
                 role: { is_master: true },
-                node: { name: 'master-1' },
                 host: { public_ip: '203.0.113.7', ip_source: 'env' },
               },
             },
@@ -167,26 +169,25 @@ test('shows the current instance public IPv4 and its discovery source from the i
   })
   render(<Harness />)
 
-  expect(await screen.findByText('Current instance public IPv4')).toBeVisible()
-  expect(screen.getByText('203.0.113.7')).toBeVisible()
   expect(
-    screen.getByText(
-      'INSTANCE_PUBLIC_IP is set and takes precedence over the discovery URL.'
-    )
+    await screen.findByText('All 2 online instances have a public IPv4.')
   ).toBeVisible()
+  // Working instances are summarized in one line, not listed per node.
+  expect(screen.queryByText('203.0.113.7')).not.toBeInTheDocument()
+  expect(screen.queryByText('master-1')).not.toBeInTheDocument()
 })
 
 test.each([
   {
     source: 'unavailable',
-    hint: 'No public IPv4 was discovered. Set INSTANCE_PUBLIC_IP on the instance, or fill the discovery URL below.',
+    hint: 'No public IPv4 was discovered. Set INSTANCE_PUBLIC_IP on the instance, or fill the discovery URL.',
   },
   {
     source: 'invalid_override',
     hint: 'INSTANCE_PUBLIC_IP is set but is not a valid IPv4 address. Fix that environment variable and restart the instance.',
   },
 ])(
-  'guides the operator when the source is $source',
+  'lists the problem instances with a fix hint when the source is $source',
   async ({ source, hint }) => {
     useAuthStore.getState().auth.setBundle(authBundle())
     vi.spyOn(api, 'get').mockImplementation(async (url) => {
@@ -200,10 +201,19 @@ test.each([
             message: '',
             data: [
               {
+                node_name: 'worker-1',
+                status: 'online',
+                info: {
+                  role: { is_master: false },
+                  host: { public_ip: '203.0.113.8', ip_source: 'trace' },
+                },
+              },
+              {
                 node_name: 'master-1',
                 status: 'online',
                 info: {
                   role: { is_master: true },
+                  node: { name: 'master-1' },
                   host: { public_ip: '', ip_source: source },
                 },
               },
@@ -215,7 +225,10 @@ test.each([
     })
     render(<Harness />)
 
-    expect(await screen.findByText(hint)).toBeVisible()
+    // The problem node is named with its fix; the working node is not listed.
+    expect(await screen.findByText('master-1')).toBeVisible()
+    expect(screen.getByText(hint)).toBeVisible()
+    expect(screen.queryByText('worker-1')).not.toBeInTheDocument()
   }
 )
 

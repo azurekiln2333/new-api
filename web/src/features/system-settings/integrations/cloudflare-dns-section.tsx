@@ -66,75 +66,68 @@ import {
   type CloudflareSettings,
   type InstanceProbeMode,
 } from '../../system-info/instance-dns-api'
-import { getInstanceName } from '../../system-info/lib/instance-order'
+import {
+  getInstanceName,
+  isInstanceOnline,
+  sortSystemInstances,
+} from '../../system-info/lib/instance-order'
+import { IP_SOURCE_TEXT } from '../../system-info/lib/ip-source'
 
 const CLOUDFLARE_QUERY_KEY = ['system-info', 'cloudflare'] as const
 const DEFAULT_TRACE_URL = 'https://1.1.1.1/cdn-cgi/trace'
 
 /**
- * Where the master node's public IPv4 came from. Rotation picks the address
- * it publishes from this value, so the settings page shows the live source
- * instead of making the operator guess whether INSTANCE_PUBLIC_IP took effect.
+ * Where every online instance's public IPv4 came from. Rotation publishes an
+ * address per online node, so the settings page flags the nodes whose source
+ * is missing or invalid instead of reporting only the master. Working sources
+ * stay one line; `unavailable` and `invalid_override` get a fix hint.
  */
 function PublicIpSource(props: {
   instances: Awaited<ReturnType<typeof listSystemInstances>>['data']
 }) {
   const { t } = useTranslation()
-  const instances = Array.isArray(props.instances) ? props.instances : []
-  if (instances.length === 0) return null
-  const master =
-    instances.find((instance) => instance.info?.role?.is_master === true) ??
-    instances[0]
-  const ip = master.info?.host?.public_ip?.trim() ?? ''
-  const source = master.info?.host?.ip_source?.trim() ?? ''
-  const needsFix = source === 'unavailable' || source === 'invalid_override'
+  const online = sortSystemInstances(
+    (Array.isArray(props.instances) ? props.instances : []).filter(
+      isInstanceOnline
+    )
+  )
+  if (online.length === 0) return null
+  const problems = online.filter((instance) => {
+    const source = instance.info?.host?.ip_source?.trim() ?? ''
+    return source === 'unavailable' || source === 'invalid_override'
+  })
   return (
     <div
       role='status'
       className='rounded-md border px-3 py-2 text-xs lg:col-span-2'
     >
-      <div className='flex flex-wrap items-baseline gap-x-2 gap-y-0.5'>
-        <span className='font-medium'>{t('Current instance public IPv4')}</span>
-        <span className='font-mono break-all'>{ip || '-'}</span>
-        <span className='text-muted-foreground'>
-          {t('Source: {{source}}', {
-            source: source ? t(source) : t('unavailable'),
+      {problems.length === 0 ? (
+        <p className='text-muted-foreground'>
+          {t('All {{count}} online instances have a public IPv4.', {
+            count: online.length,
           })}
-        </span>
-        <span className='text-muted-foreground'>
-          {t('Instance: {{name}}', { name: getInstanceName(master) })}
-        </span>
-      </div>
-      {source === 'unavailable' && (
-        <p className='text-muted-foreground mt-1'>
-          {t(
-            'No public IPv4 was discovered. Set INSTANCE_PUBLIC_IP on the instance, or fill the discovery URL below.'
-          )}
         </p>
-      )}
-      {source === 'invalid_override' && (
-        <p className='text-muted-foreground mt-1'>
-          {t(
-            'INSTANCE_PUBLIC_IP is set but is not a valid IPv4 address. Fix that environment variable and restart the instance.'
-          )}
-        </p>
-      )}
-      {source === 'env' && (
-        <p className='text-muted-foreground mt-1'>
-          {t(
-            'INSTANCE_PUBLIC_IP is set and takes precedence over the discovery URL.'
-          )}
-        </p>
-      )}
-      {source === 'trace' && (
-        <p className='text-muted-foreground mt-1'>
-          {t('Discovered through the trace URL below.')}
-        </p>
-      )}
-      {!needsFix && !source && (
-        <p className='text-muted-foreground mt-1'>
-          {t('The public IPv4 source has not been reported yet.')}
-        </p>
+      ) : (
+        <ul className='space-y-1.5'>
+          {problems.map((instance) => {
+            const source = instance.info?.host?.ip_source?.trim() ?? ''
+            return (
+              <li key={instance.node_name} className='space-y-0.5'>
+                <div className='flex flex-wrap items-baseline gap-x-2'>
+                  <span className='font-medium'>
+                    {getInstanceName(instance)}
+                  </span>
+                  <span className='text-muted-foreground'>
+                    {source ? t(source) : t('unavailable')}
+                  </span>
+                </div>
+                <p className='text-muted-foreground'>
+                  {t(IP_SOURCE_TEXT[source] ?? IP_SOURCE_TEXT.unavailable)}
+                </p>
+              </li>
+            )
+          })}
+        </ul>
       )}
     </div>
   )
