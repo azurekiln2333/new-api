@@ -337,7 +337,7 @@ test('heartbeat decides reachability first, then the domain state', () => {
       node({ instance_online: false }),
       ((key: string) => key) as never
     )
-  ).toBe('Stale')
+  ).toBe('Lost contact')
 })
 
 test('group online counts use the same heartbeat rule as the node list', () => {

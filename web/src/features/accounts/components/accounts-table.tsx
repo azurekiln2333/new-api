@@ -74,7 +74,6 @@ import {
   accountRowMarks,
   awaitsFirstUsage,
 } from '../lib/account-row'
-import { isNativeRateLimited } from '../lib/account-status'
 import {
   cpaRefreshFailure,
   type CpaRefreshFailure,
@@ -331,11 +330,10 @@ export function AccountsTable() {
   const pinnedFilter = filters.pinned ?? ''
   const visibilityFilter = filters.visibility ?? 'visible'
   const statusFilter = filters.status ?? ''
-  // Rate limiting is derived from active-account cooldown timestamps, which the
-  // credentials endpoint cannot match, so that option filters the page instead
-  // of the server query.
-  const rateLimitedOnly = statusFilter === 'rate_limited'
-  const serverStatusFilter = rateLimitedOnly ? '' : statusFilter
+  // Rate limiting is a derived condition (an active local account inside its
+  // cooldown window), which the server now matches like any other status, so
+  // the whole filtered set is counted and paged instead of only the page.
+  const serverStatusFilter = statusFilter
   const sortFilter = filters.sort ?? 'priority'
 
   const pageIndex = state.pagination.pageIndex
@@ -707,21 +705,9 @@ export function AccountsTable() {
   // URL navigation and a chip click can never disagree. "All" is the absence
   // of a status filter while showing visible rows (hidden rows stay excluded).
   // Rate limiting is a derived condition (an active local account inside its
-  // cooldown window), and the credentials endpoint only matches exact stored
-  // statuses. The status filter therefore narrows the current page instead of
-  // widening the backend query.
-  const displayedRows = useMemo(
-    () =>
-      rateLimitedOnly
-        ? unifiedRows.filter(
-            (row) =>
-              row.kind === 'native' &&
-              row.status === 'active' &&
-              isNativeRateLimited(row.account)
-          )
-        : unifiedRows,
-    [rateLimitedOnly, unifiedRows]
-  )
+  // cooldown window), which the server matches like any other status, so the
+  // rows already hold only the matching accounts.
+  const displayedRows = unifiedRows
 
   let activeStat: AccountStatKey = 'all'
   if (visibilityFilter === 'hidden') activeStat = 'hidden'
@@ -1790,7 +1776,7 @@ export function AccountsTable() {
                     moreFiltersActive={Boolean(
                       filters.type ||
                       pinnedFilter ||
-                      rateLimitedOnly ||
+                      statusFilter === 'rate_limited' ||
                       visibilityFilter === 'all'
                     )}
                     viewToggle={

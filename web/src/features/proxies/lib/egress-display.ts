@@ -286,7 +286,7 @@ export function egressReachText(
   endpoint: EgressEndpoint,
   t: TFunction
 ): string {
-  return egressInstanceOnline(endpoint) ? t('Online') : t('Stale')
+  return egressInstanceOnline(endpoint) ? t('Online') : t('Lost contact')
 }
 
 /** Region groups are shown as their names; an unknown member keeps its ID. */

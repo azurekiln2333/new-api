@@ -1853,3 +1853,78 @@ func TestAccountPoolUsageQuotaSampleAdapters(t *testing.T) {
 	assert.Equal(t, model.AccountQuotaNoChange, action, "expired prior samples do not authorize recovery")
 	assert.EqualValues(t, 1000, claude.QuotaSample(policyAccount).FetchedAt)
 }
+
+// The usage schedule pages the stale queue with a (usage_fetched_at, id)
+// cursor, so a page whose reads all fail never blocks the rows behind it, and
+// an on-demand refresh request is an existence check instead of a full list.
+func TestAccountPoolUsageRefreshCursorSkipsFailedPage(t *testing.T) {
+	accountPoolFixture(t)
+	withSystemTaskRegistry(t, accountUsageRefreshHandler{})
+	previousBatchSize := accountUsageRefreshBatchSize
+	accountUsageRefreshBatchSize = 2
+	t.Cleanup(func() { accountUsageRefreshBatchSize = previousBatchSize })
+	stale := time.Now().Add(-accountUsageRefreshCutoff - time.Minute).Unix()
+	create := func(name string, usageFetchedAt int64) *model.Account {
+		platform, kind := "anthropic", "oauth"
+		account, err := model.CreateAccount(t.Context(), model.AccountInput{
+			Name: &name, Platform: &platform, Type: &kind,
+			Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(strconv.Quote("synthetic-cursor-" + name))},
+		})
+		require.NoError(t, err)
+		require.NoError(t, model.DB.Model(&model.Account{}).Where("id = ?", account.Id).Update("usage_fetched_at", usageFetchedAt).Error)
+		return account
+	}
+	// Four stale accounts with distinct cursor values; the two of the first
+	// page fail, so only a cursor-based run reaches the second page.
+	create("first", stale-3)
+	create("second", stale-2)
+	create("third", stale-1)
+	create("fourth", stale)
+	requested := []string{}
+	handler := accountUsageRefreshHandler{fetcher: AccountUsageFetcher{Client: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+		name := strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer synthetic-cursor-")
+		requested = append(requested, name)
+		status, body := http.StatusOK, `{"five_hour":{"utilization":10}}`
+		if name == "first" || name == "second" {
+			status, body = http.StatusInternalServerError, `{}`
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	})}}}
+	task, err := model.CreateSystemTask(accountUsageRefreshTaskType, nil, nil)
+	require.NoError(t, err)
+	claimed, ok, err := model.ClaimSystemTask(task.ID, accountUsageRefreshTaskType, "usage-cursor-test", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	require.True(t, ok)
+	handler.Run(t.Context(), claimed, "usage-cursor-test")
+	assert.Equal(t, []string{"first", "second", "third", "fourth"}, requested)
+	finished, err := model.GetSystemTaskByTaskID(task.TaskID)
+	require.NoError(t, err)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+	assert.JSONEq(t, `{"refreshed":2,"failed":2}`, finished.Result)
+	// A failed first read stores the failure with its own time, so the row
+	// leaves the stale queue instead of pinning the cursor page.
+	failed, err := model.GetAccount(t.Context(), 1)
+	require.NoError(t, err)
+	assert.Equal(t, "first", failed.Name)
+	assert.Greater(t, failed.UsageFetchedAt, stale)
+	assert.Contains(t, failed.UsageSnapshot, `"error_class":"upstream"`)
+	staleRows, err := model.HasStaleUsageAccount(t.Context())
+	require.NoError(t, err)
+	assert.False(t, staleRows, "every account has been read once")
+}
+
+func TestAccountPoolUsageRefreshHasStaleUsageAccount(t *testing.T) {
+	accountPoolFixture(t)
+	stale, err := model.HasStaleUsageAccount(t.Context())
+	require.NoError(t, err)
+	assert.False(t, stale, "no account means nothing is due")
+	name, platform, kind := "due", "anthropic", "oauth"
+	_, err = model.CreateAccount(t.Context(), model.AccountInput{
+		Name: &name, Platform: &platform, Type: &kind,
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-has-stale"`)},
+	})
+	require.NoError(t, err)
+	stale, err = model.HasStaleUsageAccount(t.Context())
+	require.NoError(t, err)
+	assert.True(t, stale, "a new account has never been read and is due")
+}

@@ -156,7 +156,7 @@ export function AccountsToolbar(props: {
             options={[
               { value: 'active', label: t('Healthy') },
               { value: 'disabled', label: t('Disabled') },
-              { value: 'error', label: t('Error') },
+              { value: 'error', label: t('Abnormal') },
               { value: 'rate_limited', label: t('Rate limited') },
             ]}
             singleSelect

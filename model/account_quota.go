@@ -247,19 +247,44 @@ func ListQuotaPausedAccountIDs(ctx context.Context, afterID, limit int) ([]int, 
 	return ids, nil
 }
 
-// ListStaleUsageAccountIDs returns every active account whose usage was last
-// read before the given time, the longest unread first, so a new account leads.
-// Accounts behind a proxy stay out: their usage is never read around the proxy.
-func ListStaleUsageAccountIDs(ctx context.Context, before int64) ([]int, error) {
-	ids := []int{}
+// AccountStaleUsageCursor is one row of the stale-usage queue: its id and the
+// usage time that ordered it, so the background task pages with a
+// (usage_fetched_at, id) cursor instead of re-reading the whole table.
+type AccountStaleUsageCursor struct {
+	Id             int
+	UsageFetchedAt int64
+}
+
+// ListStaleUsageAccountIDs returns one bounded page of active accounts whose
+// usage was last read before the given time, the longest unread first, so a
+// new account leads. Rows strictly after the (afterFetchedAt, afterID) cursor
+// are returned, plus rows never read at all (usage_fetched_at = 0): a brand
+// new account sorts before any cursor, and a failed first read keeps a zero
+// usage time only when even the error could not be stored, which the next
+// page retries. Accounts behind a proxy stay out: their usage is never read
+// around the proxy.
+func ListStaleUsageAccountIDs(ctx context.Context, before, afterFetchedAt int64, afterID, limit int) ([]AccountStaleUsageCursor, error) {
+	rows := make([]AccountStaleUsageCursor, 0, min(max(limit, 1), 1000))
 	err := DB.WithContext(ctx).Model(&Account{}).
-		Where("status = ? AND proxy_id IS NULL AND usage_fetched_at < ? AND ((platform = ? AND type IN ?) OR (platform = ? AND type = ?) OR platform = ?)",
-			"active", before, "anthropic", []string{"oauth", "setup-token"}, "openai", "oauth", "cnb").
-		Order("usage_fetched_at asc, id asc").Pluck("id", &ids).Error
+		Select("id", "usage_fetched_at").
+		Where("status = ? AND proxy_id IS NULL AND usage_fetched_at < ? AND (usage_fetched_at = 0 OR usage_fetched_at > ? OR (usage_fetched_at = ? AND id > ?)) AND ((platform = ? AND type IN ?) OR (platform = ? AND type = ?) OR platform = ?)",
+			"active", before, max(afterFetchedAt, 0), max(afterFetchedAt, 0), max(afterID, 0), "anthropic", []string{"oauth", "setup-token"}, "openai", "oauth", "cnb").
+		Order("usage_fetched_at asc, id asc").Limit(min(max(limit, 1), 1000)).Find(&rows).Error
 	if err != nil {
 		return nil, ErrAccountStorage
 	}
-	return ids, nil
+	return rows, nil
+}
+
+// HasStaleUsageAccount reports whether any active account has never had its
+// usage read. It is the existence check behind queueing a refresh run now; a
+// full list would read ids it never uses.
+func HasStaleUsageAccount(ctx context.Context) (bool, error) {
+	rows, err := ListStaleUsageAccountIDs(ctx, 1, 0, 0, 1)
+	if err != nil {
+		return false, err
+	}
+	return len(rows) > 0, nil
 }
 
 // accountQuotaExpiredEvidence lists buckets whose stored observation reported an

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -1374,4 +1375,99 @@ func TestGatewayCheckinReimportKeepsStatusScheduleAndName(t *testing.T) {
 
 	// Clearing the password leaves a password account without its credential.
 	require.ErrorIs(t, PreflightAccountCheckinCredentials(t.Context(), &model.AccountInput{ClearCredentials: []string{AccountCredentialPassword}, Credentials: map[string]common.RawMessage{AccountCredentialAuthMode: raw("password")}}, account.Id), model.ErrAccountInvalid)
+}
+
+// sealedAccount carries an empty credential set so the management view of a
+// paged row can be built without a database.
+func sealedAccount(t *testing.T, id int, status string, rateLimitResetAt, tempUnschedulableUntil int64) *model.Account {
+	t.Helper()
+	sealed, err := common.SealSecret([]byte("{}"), "accounts/credentials/"+strconv.Itoa(id))
+	require.NoError(t, err)
+	return &model.Account{Id: id, Status: status, Credentials: sealed, Extra: "{}", RateLimitResetAt: rateLimitResetAt, TempUnschedulableUntil: tempUnschedulableUntil}
+}
+
+// A rate-limited account is abnormal, not normal: it sits inside a cooldown
+// and needs attention like a failed one. status=active lists only normal rows,
+// status=error lists every abnormal row including the cooldowns, and
+// status=rate_limited lists only the cooldowns. Every matching row is counted
+// and paged, not just the rows of the current page.
+func TestAccountCredentialRateLimitedFilter(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-crypto-secret-for-filter")
+	now := time.Now().Unix()
+	local := func(id int, status string, rateLimitResetAt, tempUnschedulableUntil int64) AccountCredentialRow {
+		return AccountCredentialRow{
+			Kind: "local", RowID: "local:" + strconv.Itoa(id), SourceKey: "local", SourceLabel: "Local",
+			Status: status,
+			local:  sealedAccount(t, id, status, rateLimitResetAt, tempUnschedulableUntil),
+		}
+	}
+	rows := []AccountCredentialRow{
+		local(1, "active", now+300, 0),   // in cooldown: abnormal
+		local(2, "active", 0, now+600),   // temp unschedulable: abnormal
+		local(3, "active", now-300, 0),   // cooldown over: normal
+		local(4, "active", 0, 0),         // never limited: normal
+		local(5, "disabled", now+300, 0), // disabled wins over the cooldown
+	}
+
+	// No chip: the two cooldown rows count as abnormal, not normal.
+	list, err := QueryAccountCredentialRows(t.Context(), rows, AccountCredentialQuery{Source: "all", Visibility: "visible", Sort: "priority", Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	assert.Equal(t, 5, list.Stats.All)
+	assert.Equal(t, 2, list.Stats.Abnormal, "both cooldown rows are abnormal")
+	assert.Equal(t, 2, list.Stats.Normal, "only the rows outside a cooldown stay normal")
+	assert.Equal(t, 1, list.Stats.Disabled)
+
+	// Each status chip opens exactly the rows its number counts.
+	statusCounts := map[string]int{
+		"active":       list.Stats.Normal,
+		"error":        list.Stats.Abnormal,
+		"disabled":     list.Stats.Disabled,
+		"rate_limited": 2,
+	}
+	for status, want := range statusCounts {
+		filtered, err := QueryAccountCredentialRows(t.Context(), rows, AccountCredentialQuery{Source: "all", Status: status, Visibility: "visible", Sort: "priority", Page: 1, PageSize: 20})
+		require.NoError(t, err, status)
+		assert.Len(t, filtered.Items, want, "status=%s opens the rows its chip counts", status)
+		assert.Equal(t, want, filtered.Total, "status=%s total matches the chip", status)
+	}
+
+	// status=active lists only normal rows; status=error adds the cooldowns.
+	activeIDs := statusIDs(t, rows, "active")
+	assert.ElementsMatch(t, []int{3, 4}, activeIDs)
+	errorIDs := statusIDs(t, rows, "error")
+	assert.ElementsMatch(t, []int{1, 2}, errorIDs)
+	rateLimitedIDs := statusIDs(t, rows, "rate_limited")
+	assert.ElementsMatch(t, []int{1, 2}, rateLimitedIDs)
+}
+
+func statusIDs(t *testing.T, rows []AccountCredentialRow, status string) []int {
+	t.Helper()
+	list, err := QueryAccountCredentialRows(t.Context(), rows, AccountCredentialQuery{Source: "all", Status: status, Visibility: "visible", Sort: "priority", Page: 1, PageSize: 100})
+	require.NoError(t, err)
+	ids := make([]int, 0, len(list.Items))
+	for _, item := range list.Items {
+		ids = append(ids, item.local.Id)
+	}
+	return ids
+}
+
+// Paging a rate-limited filter returns the rows of the requested page from
+// the full filtered set, never an empty page because the matches live on
+// another page.
+func TestAccountCredentialRateLimitedFilterPages(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-crypto-secret-for-filter")
+	now := time.Now().Unix()
+	rows := make([]AccountCredentialRow, 0, 25)
+	for i := range 25 {
+		rows = append(rows, AccountCredentialRow{
+			Kind: "local", RowID: "local:" + strconv.Itoa(i+1), SourceKey: "local", SourceLabel: "Local",
+			Status: "active",
+			local:  sealedAccount(t, i+1, "active", now+300, 0),
+		})
+	}
+	query := AccountCredentialQuery{Source: "all", Status: "rate_limited", Visibility: "visible", Sort: "created", Order: "asc", Page: 2, PageSize: 20}
+	list, err := QueryAccountCredentialRows(t.Context(), rows, query)
+	require.NoError(t, err)
+	assert.Equal(t, 25, list.Total)
+	require.Len(t, list.Items, 5, "page 2 holds the remaining five rate-limited rows")
 }

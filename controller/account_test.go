@@ -3,6 +3,7 @@ package controller
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -1074,4 +1075,38 @@ func TestAccountManagementImportExportSub2APIProxyPayload(t *testing.T) {
 	for _, secret := range []string{"synthetic-controller-proxy-primary-secret", "synthetic-controller-proxy-backup-secret", "synthetic-controller-proxy-access"} {
 		assert.NotContains(t, string(encodedAudits), secret)
 	}
+}
+
+// A canceled browser request and a timed-out one must not both read as
+// "Request failed": the row that was never started tells the operator whether
+// she navigated away or the upstream was slow.
+func TestRefreshCPAUsageItemsDistinguishesCancelFromTimeout(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	targets := []cpaUsageTarget{{SourceID: 1, AuthIndex: "one.json"}}
+
+	build := func(ctx context.Context) []gin.H {
+		request := httptest.NewRequestWithContext(ctx, "POST", "/api/account/batch/refresh-usage", nil)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = request
+		return refreshCPAUsageItems(c, targets)
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	items := build(canceled)
+	require.Len(t, items, 1)
+	assert.False(t, items[0]["success"].(bool))
+	assert.Equal(t, "CPA_CANCELED", items[0]["code"])
+	assert.Equal(t, "canceled", items[0]["error_class"])
+	assert.Equal(t, "Refresh canceled", items[0]["message"])
+
+	deadline, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	items = build(deadline)
+	require.Len(t, items, 1)
+	assert.False(t, items[0]["success"].(bool))
+	assert.Equal(t, "CPA_TIMEOUT", items[0]["code"])
+	assert.Equal(t, "timeout", items[0]["error_class"])
+	assert.Equal(t, "Request timed out. Try again later.", items[0]["message"])
 }

@@ -180,6 +180,12 @@ const (
 	accountUsageRefreshCutoff   = 25 * time.Minute
 )
 
+// accountUsageRefreshBatchSize bounds one page of the stale-usage queue. A
+// run pages with a (usage_fetched_at, id) cursor instead of re-reading the
+// whole table, so a page of persistent failures never blocks later rows. It
+// is a variable so tests can page through a small queue.
+var accountUsageRefreshBatchSize = 500
+
 type accountUsageRefreshResult struct {
 	Refreshed int `json:"refreshed"`
 	Failed    int `json:"failed"`
@@ -194,28 +200,51 @@ func (accountUsageRefreshHandler) Enabled() bool           { return true }
 func (accountUsageRefreshHandler) Interval() time.Duration { return accountUsageRefreshInterval }
 func (accountUsageRefreshHandler) NewPayload() any         { return nil }
 
-// Run reads each due account once, one at a time, and lists them again until
-// none is left, so an account added meanwhile does not wait for the next run.
-// It stops before the next run is due; accounts it did not reach lead that one.
+// Run reads each due account once, one at a time, paging the stale queue with
+// a (usage_fetched_at, id) cursor until none is left, so an account added
+// meanwhile does not wait for the next run and a page of failures never
+// reappears. It stops before the next run is due; accounts it did not reach
+// lead that one.
 func (handler accountUsageRefreshHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	runCtx, cancel := context.WithTimeout(ctx, accountUsageRefreshCutoff)
 	defer cancel()
 	cutoff := time.Now().Add(-accountUsageRefreshCutoff).Unix()
 	result := accountUsageRefreshResult{}
-	tried := map[int]bool{}
+	var cursorFetchedAt int64
+	var cursorID int
+	// A row that is still unread after its visit (only possible when even the
+	// failure could not be stored) keeps usage_fetched_at = 0 and would join
+	// every later page; it is visited once per run.
+	unreadVisited := map[int]bool{}
 	for {
-		ids, err := model.ListStaleUsageAccountIDs(runCtx, cutoff)
-		if err != nil && runCtx.Err() == nil {
-			failSystemTask(task, runnerID, err)
+		rows, err := model.ListStaleUsageAccountIDs(runCtx, cutoff, cursorFetchedAt, cursorID, accountUsageRefreshBatchSize)
+		if err != nil {
+			if runCtx.Err() == nil {
+				failSystemTask(task, runnerID, err)
+			}
 			return
 		}
-		ids = slices.DeleteFunc(ids, func(id int) bool { return tried[id] })
-		if len(ids) == 0 {
+		if len(rows) == 0 {
 			break
 		}
-		for _, id := range ids {
-			tried[id] = true
-			snapshot, err := handler.fetcher.Refresh(runCtx, id)
+		processed := 0
+		for _, row := range rows {
+			// The cursor advances past every examined row, failed ones included:
+			// a refusal keeps its own usage_fetched_at, and the cursor moves by
+			// the value the row had when the page was read. Never-read rows
+			// (usage_fetched_at = 0) sort before any cursor and join every page,
+			// so the cursor only moves forward.
+			if row.UsageFetchedAt > cursorFetchedAt || row.UsageFetchedAt == cursorFetchedAt && row.Id > cursorID {
+				cursorFetchedAt, cursorID = row.UsageFetchedAt, row.Id
+			}
+			if row.UsageFetchedAt == 0 {
+				if unreadVisited[row.Id] {
+					continue
+				}
+				unreadVisited[row.Id] = true
+			}
+			processed++
+			snapshot, err := handler.fetcher.Refresh(runCtx, row.Id)
 			if runCtx.Err() != nil {
 				break
 			}
@@ -224,6 +253,11 @@ func (handler accountUsageRefreshHandler) Run(ctx context.Context, task *model.S
 				continue
 			}
 			result.Refreshed++
+		}
+		// A page that only repeated unread rows already visited makes no
+		// progress; the run is done.
+		if processed == 0 || runCtx.Err() != nil {
+			break
 		}
 	}
 	if err := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, result, ""); err != nil {
@@ -235,8 +269,8 @@ func (handler accountUsageRefreshHandler) Run(ctx context.Context, task *model.S
 // read, so a new account or new credentials show usage without waiting for the
 // schedule. A run already under way finds the account itself.
 func RequestAccountUsageRefresh(ctx context.Context) {
-	ids, err := model.ListStaleUsageAccountIDs(ctx, 1)
-	if err == nil && len(ids) > 0 {
+	stale, err := model.HasStaleUsageAccount(ctx)
+	if err == nil && stale {
 		_, _, err = EnqueueSystemTask(accountUsageRefreshTaskType, nil)
 	}
 	if err != nil {
