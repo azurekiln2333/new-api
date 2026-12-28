@@ -60,8 +60,8 @@ jobs:
           path: |
             ~/.bun/install/cache
             web/node_modules
-          key: release-bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
-          restore-keys: release-bun-${{ runner.os }}-
+          key: release-bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: release-bun-${{ runner.os }}-${{ runner.arch }}-
       - name: Build Frontend
         env:
           CI: ""
@@ -141,7 +141,9 @@ jobs:
 
   macos:
     name: macOS Release
-    runs-on: macos-15-intel
+    # Apple Silicon runner: the build targets GOARCH=arm64, and macos-15
+    # runners are far easier to schedule than the macos-15-intel pool.
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -169,8 +171,8 @@ jobs:
           path: |
             ~/.bun/install/cache
             web/node_modules
-          key: release-bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
-          restore-keys: release-bun-${{ runner.os }}-
+          key: release-bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: release-bun-${{ runner.os }}-${{ runner.arch }}-
       - name: Build Frontend
         env:
           CI: ""
@@ -266,8 +268,8 @@ jobs:
           path: |
             ~/.bun/install/cache
             web/node_modules
-          key: release-bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
-          restore-keys: release-bun-${{ runner.os }}-
+          key: release-bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: release-bun-${{ runner.os }}-${{ runner.arch }}-
       - name: Build Frontend
         env:
           CI: ""
