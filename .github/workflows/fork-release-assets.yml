@@ -124,15 +124,18 @@ jobs:
     needs: [prepare, draft_release, release_binaries]
     # R58 gate: server uploads must finish before Electron touches the shared
     # draft; a published same-tag recovery skips uploads but still fills gaps.
-    # A cancelled release_binaries means a runner could not be scheduled
-    # (fail-fast is off and builds never cancel); Linux/Windows failures still
-    # report failure and block here.
+    # Do not gate on the release_binaries result: an unschedulable macOS runner
+    # reports cancelled, and GitHub may also report the whole run as failure
+    # ("job was not acquired by Runner ... after multiple attempts"). The real
+    # gate is the publish step's asset check, which fails unless every required
+    # Linux/Windows file is attached.
     if: >-
       !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.draft_release.result == 'success' &&
       (needs.release_binaries.result == 'success' ||
        needs.release_binaries.result == 'cancelled' ||
+       needs.release_binaries.result == 'failure' ||
        (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true'))
     permissions:
       contents: write
@@ -151,9 +154,11 @@ jobs:
       needs.prepare.result == 'success' &&
       needs.draft_release.result == 'success' &&
       (needs.electron_installers.result == 'success' ||
-       needs.electron_installers.result == 'cancelled') &&
+       needs.electron_installers.result == 'cancelled' ||
+       needs.electron_installers.result == 'failure') &&
       (needs.release_binaries.result == 'success' ||
        needs.release_binaries.result == 'cancelled' ||
+       needs.release_binaries.result == 'failure' ||
        (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -175,7 +180,11 @@ jobs:
           set -euo pipefail
           ASSETS=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           # Linux/Windows server binaries and Electron installers are required;
-          # a missing one still blocks the release.
+          # a missing one still blocks the release. This asset check, not the
+          # needs.*.result gates above, is what keeps a Linux/Windows failure
+          # from being published: those jobs report cancelled/failure when a
+          # runner cannot be scheduled or a step fails, and the workflow must
+          # still reach this step to prove the files are attached.
           for ASSET in "new-api-$CUSTOM_VERSION" "new-api-arm64-$CUSTOM_VERSION" \
             "new-api-$CUSTOM_VERSION.exe" \
             "usage-statistics-$CUSTOM_VERSION" "usage-statistics-arm64-$CUSTOM_VERSION" \
@@ -224,7 +233,7 @@ jobs:
             MISSING_MACOS+=('macOS desktop installer (unsigned x64 DMG/ZIP)')
           fi
           if [[ ${#MISSING_MACOS[@]} -gt 0 ]]; then
-            NOTE="macOS downloads are not attached to this release yet ($(IFS=', '; echo "${MISSING_MACOS[*]}")); rerun the release workflow to add them."
+            NOTE="macOS downloads are not attached to this release ($(IFS=', '; echo "${MISSING_MACOS[*]}")); the next release will include them."
             echo "::warning::$NOTE"
             # Only annotate a release this run publishes; a recovery run must
             # never rewrite an already-published release.

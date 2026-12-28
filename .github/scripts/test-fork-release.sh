@@ -30,6 +30,12 @@ gh() {
         done
         printf '%s\n' checksums-{linux,windows}.txt latest{,-linux}.yml checksums-electron-{windows,linux}.txt
         printf '%s\n' "New-API-App-$CUSTOM_VERSION-"{windows-x64-setup.exe,windows-x64-portable.exe,linux-x86_64.AppImage,linux-amd64.deb}
+      elif [[ $linux == missing ]]; then
+        for prefix in new-api usage-statistics; do
+          printf '%s\n' "$prefix-arm64-$CUSTOM_VERSION" "$prefix-macos-$CUSTOM_VERSION" "$prefix-$CUSTOM_VERSION.exe"
+        done
+        printf '%s\n' checksums-{linux,macos,windows}.txt latest{,-linux,-mac}.yml checksums-electron-{windows,linux,macos}.txt
+        printf '%s\n' "New-API-App-$CUSTOM_VERSION-"{windows-x64-setup.exe,windows-x64-portable.exe,linux-x86_64.AppImage,linux-amd64.deb,mac-x64.dmg,mac-x64.zip}
       else
         for prefix in new-api usage-statistics; do
           printf '%s\n' "$prefix-$CUSTOM_VERSION" "$prefix-arm64-$CUSTOM_VERSION" "$prefix-macos-$CUSTOM_VERSION" "$prefix-$CUSTOM_VERSION.exe"
@@ -53,7 +59,7 @@ gh() {
   esac
 }
 export -f gh
-export work image status latest macos
+export work image status latest macos linux
 run_publish() {
   : > "$work/calls"
   : > "$GITHUB_STEP_SUMMARY"
@@ -62,6 +68,7 @@ run_publish() {
   bash -euo pipefail -c "$body" > "$work/output"
 }
 macos=full
+linux=full
 image=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 status=404
 latest=older
@@ -101,6 +108,20 @@ if grep -Fq 'notes-file' "$work/calls"; then
   echo 'Full assets rewrote the release notes' >&2
   exit 1
 fi
+
+# A failed reusable job (runner never acquired) with every required
+# Linux/Windows file still publishes and becomes the downloads latest.
+# A missing Linux file blocks publication even when the job only "failed" on
+# the macOS runner.
+linux=missing
+if run_publish false; then
+  echo 'A missing Linux server binary was published' >&2
+  exit 1
+fi
+grep -Fq 'Missing release asset' "$work/output"
+linux=full
+run_publish false
+grep -Fq -- '--latest' "$work/calls"
 
 # A later change on main does not prove the release API will reject the image commit.
 preflight=$(sed -n '/^          git fetch .*refs\/heads\/main$/,/^          fi$/p' "$workflow")
