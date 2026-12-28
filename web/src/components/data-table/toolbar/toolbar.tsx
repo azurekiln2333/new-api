@@ -183,6 +183,9 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
     (isSearchComposing || searchDraft.baseValue === currentSearchValue)
       ? searchDraft
       : null
+  // The draft is over once the table holds another value. Kept, its text would
+  // return with the value it started from, as the browser's back button does.
+  if (searchDraft && !activeSearchDraft) setSearchDraft(null)
   const searchValue = activeSearchDraft?.value ?? currentSearchValue
   const searchDebounceMs = Math.max(0, props.searchDebounceMs ?? 0)
   const debouncedSearchValue = useDebounce(searchValue, searchDebounceMs)

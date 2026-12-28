@@ -19,24 +19,19 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { MoreHorizontal } from 'lucide-react'
+import { Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
   DataTablePage,
   DataTableBulkActions,
+  RowIconActions,
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { formatTimestampToDate } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -187,38 +182,37 @@ export function VendorsTable() {
       id: 'actions',
       header: t('Actions'),
       enableHiding: false,
-      size: 70,
+      size: 100,
       cell: ({ row }) => (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button variant='ghost' size='icon' aria-label={t('Open menu')} />
-            }
-          >
-            <MoreHorizontal className='size-4' />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align='end'>
-            <DropdownMenuItem
-              onClick={() => {
+        <RowIconActions
+          menuLabel={t('Open menu')}
+          actions={[
+            {
+              id: 'edit',
+              label: t('Edit'),
+              icon: <Pencil className='size-4' aria-hidden='true' />,
+              onSelect: () => {
                 setCurrentVendor(row.original)
                 setOpen('update-vendor')
-              }}
-            >
-              {t('Edit')}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              variant='destructive'
-              onClick={() =>
+              },
+            },
+            {
+              id: 'delete',
+              label: t('Delete'),
+              icon: (
+                <Trash2
+                  className='text-destructive size-4'
+                  aria-hidden='true'
+                />
+              ),
+              onSelect: () =>
                 setOperation({
                   action: 'delete',
                   vendor_ids: [row.original.id],
-                })
-              }
-            >
-              {t('Delete')}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+                }),
+            },
+          ]}
+        />
       ),
     },
   ]

@@ -17,6 +17,8 @@ import (
 
 // Subscription URLs often contain bearer tokens. Only the source kind and a
 // configured flag belong in management JSON; URL is an allocated-row envelope.
+// Groups is the display list. Providers records what each proxy-provider added
+// on the last import, never its URL or its nodes; those are sealed node rows.
 type ProxySubscription struct {
 	Id            int            `gorm:"primaryKey" json:"id"`
 	Name          string         `gorm:"type:varchar(100);not null" json:"name"`
@@ -25,16 +27,18 @@ type ProxySubscription struct {
 	LastFetchedAt int64          `json:"last_fetched_at"`
 	NodeCount     int            `json:"node_count"`
 	Groups        string         `gorm:"type:text" json:"-"`
+	Providers     string         `gorm:"type:text" json:"-"`
 	CreatedTime   int64          `json:"created_time"`
 	UpdatedTime   int64          `json:"updated_time"`
 	DeletedAt     gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 type ProxySubscriptionInput struct {
-	Name   string
-	Source string
-	URL    string
-	Groups string
+	Name      string
+	Source    string
+	URL       string
+	Groups    string
+	Providers string
 }
 
 func (subscription *ProxySubscription) OpenURL() ([]byte, error) {
@@ -89,6 +93,9 @@ func SaveProxySubscriptionTx(tx *gorm.DB, id int, input ProxySubscriptionInput) 
 	if input.Groups == "" {
 		input.Groups = "[]"
 	}
+	if len(input.Providers) > 40000 {
+		return nil, ErrProxyInvalid
+	}
 	var groups []common.RawMessage
 	if len(input.Groups) > 40000 || common.UnmarshalJsonStr(input.Groups, &groups) != nil || groups == nil {
 		return nil, ErrProxyInvalid
@@ -106,6 +113,7 @@ func SaveProxySubscriptionTx(tx *gorm.DB, id int, input ProxySubscriptionInput) 
 		}
 	}
 	subscription.Name, subscription.Source, subscription.Groups = input.Name, input.Source, input.Groups
+	subscription.Providers = input.Providers
 	subscription.UpdatedTime = time.Now().Unix()
 	if id == 0 && tx.Create(subscription).Error != nil {
 		return nil, ErrProxyStorage

@@ -224,22 +224,6 @@ export function egressFailureText(
   }
 }
 
-export function egressProbeStateText(
-  endpoint: EgressEndpoint,
-  t: TFunction
-): string {
-  switch (egressProbeState(endpoint)) {
-    case 'online':
-      return t('Online')
-    case 'syncing':
-      return t('Syncing')
-    case 'failed':
-      return t('Failed')
-    default:
-      return t('Not checked')
-  }
-}
-
 /**
  * Short second line under the status word, describing whether the standalone
  * domain can be used for forwarding. `none` means there is nothing extra to
@@ -286,7 +270,7 @@ export function egressReachText(
   endpoint: EgressEndpoint,
   t: TFunction
 ): string {
-  return egressInstanceOnline(endpoint) ? t('Online') : t('Stale')
+  return egressInstanceOnline(endpoint) ? t('Online') : t('Lost contact')
 }
 
 /** Region groups are shown as their names; an unknown member keeps its ID. */

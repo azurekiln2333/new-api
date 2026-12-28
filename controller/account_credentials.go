@@ -134,6 +134,7 @@ func ImportAccountCredentials(c *gin.Context) {
 		accountError(c, err)
 		return
 	}
+	service.RequestAccountUsageRefresh(c.Request.Context())
 	common.ApiSuccess(c, result)
 }
 

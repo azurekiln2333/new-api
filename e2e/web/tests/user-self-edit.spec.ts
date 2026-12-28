@@ -13,6 +13,7 @@ type SelfInfo = {
   username: string
   display_name: string
   group: string
+  remark?: string
   role: number
 }
 
@@ -40,6 +41,8 @@ for (const mobile of [false, true]) {
     const selfUsername = self.data?.username
     expect(selfId).toBeGreaterThan(0)
     const originalDisplayName = self.data?.display_name ?? ''
+    const originalGroup = self.data?.group ?? ''
+    const originalRemark = self.data?.remark ?? ''
     const renamed = `Root ${randomUUID().slice(0, 6)}`
 
     try {
@@ -55,10 +58,15 @@ for (const mobile of [false, true]) {
       await expect(selfRow).toBeVisible()
 
       // Root's own row exposes both the edit entry and the action menu; the
-      // destructive menu entries stay disabled.
+      // destructive entries stay disabled. Disable is an inline icon button
+      // (blocked because the root user cannot disable itself); the destructive
+      // menu entries stay disabled.
       await expect(
         selfRow.getByRole('button', { name: 'Edit', exact: true })
       ).toBeVisible()
+      await expect(
+        selfRow.getByRole('button', { name: 'Disable', exact: true })
+      ).toHaveAttribute('aria-disabled', 'true')
       await selfRow
         .getByRole('button', { name: 'Open menu', exact: true })
         .click()
@@ -66,9 +74,6 @@ for (const mobile of [false, true]) {
       await expect(
         menu.getByRole('menuitem', { name: 'Manage Bindings', exact: true })
       ).toBeVisible()
-      await expect(
-        menu.getByRole('menuitem', { name: 'Disable', exact: true })
-      ).toHaveAttribute('aria-disabled', 'true')
       await expect(
         menu.getByRole('menuitem', { name: 'Delete', exact: true })
       ).toHaveAttribute('aria-disabled', 'true')
@@ -145,16 +150,25 @@ for (const mobile of [false, true]) {
       expect((await passwordForgery.json()).success).toBe(false)
       await passwordForgery.dispose()
     } finally {
-      const current = await apiRequest<SelfInfo>(page, '/api/user/self')
-      if ((current.data?.display_name ?? '') !== originalDisplayName) {
-        await apiRequest(page, '/api/user/', {
-          method: 'PUT',
-          data: {
-            id: selfId,
-            username: selfUsername,
-            display_name: originalDisplayName,
-          },
-        })
+      // Restoring must never mask a failure from the try block, so a failed
+      // restore is logged instead of thrown. The restore resubmits the stored
+      // group and remark so it never clears them or revokes the session.
+      try {
+        const current = await apiRequest<SelfInfo>(page, '/api/user/self')
+        if ((current.data?.display_name ?? '') !== originalDisplayName) {
+          await apiRequest(page, '/api/user/', {
+            method: 'PUT',
+            data: {
+              id: selfId,
+              username: selfUsername,
+              display_name: originalDisplayName,
+              group: originalGroup,
+              remark: originalRemark,
+            },
+          })
+        }
+      } catch (error) {
+        console.warn('self-edit restore failed', error)
       }
     }
   })
@@ -266,7 +280,7 @@ test('a plain administrator edits only its display name and cannot touch peers o
     await expect(
       drawer.getByText('Rate Limiting', { exact: true })
     ).toHaveCount(0)
-    await page.screenshot({
+    await viewer.screenshot({
       path: 'test-results/user-self-edit-admin-drawer-1440.png',
       fullPage: true,
     })

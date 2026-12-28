@@ -1009,8 +1009,15 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	updates := map[string]any{
 		"username":     newUser.Username,
 		"display_name": newUser.DisplayName,
-		"group":        newUser.Group,
 		"remark":       newUser.Remark,
+	}
+	// A client that only edits the display name decodes group as the zero value.
+	// Writing that would clear the stored group, so an empty group is treated as
+	// "unchanged": the column is left alone and it never counts as an
+	// authentication-sensitive change that would revoke every session. Match the
+	// group guard in UpdateWithTx.
+	if newUser.Group != "" {
+		updates["group"] = newUser.Group
 	}
 	if updatePassword {
 		updates["password"] = newUser.Password
@@ -1020,7 +1027,8 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	if err = tx.First(&current, user.Id).Error; err != nil {
 		return err
 	}
-	authChanged := (updatePassword && current.Password != newUser.Password) || current.Group != newUser.Group
+	authChanged := (updatePassword && current.Password != newUser.Password) ||
+		(newUser.Group != "" && current.Group != newUser.Group)
 	if authChanged {
 		newUser.AuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
 		if err != nil {

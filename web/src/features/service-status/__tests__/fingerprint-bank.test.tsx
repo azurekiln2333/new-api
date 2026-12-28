@@ -666,10 +666,16 @@ it('disables the update button and explains the reason when FINGERPRINT_DATA_DIR
     name: 'Reference bank: Directory',
   })
   expect(bankButton).toBeEnabled()
-  expect(
-    screen.getByRole('button', { name: 'Update fingerprint bank' })
-  ).toBeDisabled()
-  expect(screen.getByText(reason)).toBeVisible()
+  const update = screen.getByRole('button', { name: 'Update fingerprint bank' })
+  expect(update).toBeDisabled()
+  const visibleReason = screen.getByText(reason)
+  expect(visibleReason).toBeVisible()
+  // The reason is a real visible line tied to the button, not hover-only text.
+  expect(visibleReason).toHaveAttribute('id')
+  expect(update).toHaveAttribute(
+    'aria-describedby',
+    visibleReason.getAttribute('id')
+  )
   expect(checkFingerprintBankUpdate).not.toHaveBeenCalled()
 })
 

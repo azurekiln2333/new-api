@@ -387,8 +387,11 @@ test.each([
     const row = await screen.findByRole('row', { name: /^9007199254740995 / })
     const trigger = bulk
       ? screen.getByRole('button', { name: label })
-      : within(row).getByRole('button', { name: label })
+      : within(row).getByRole('button', { name: 'Open menu' })
     await user.click(trigger)
+    if (!bulk) {
+      await user.click(await screen.findByRole('menuitem', { name: label }))
+    }
     let confirmation = await screen.findByRole('alertdialog', {
       name: 'Confirm Action',
     })
@@ -400,7 +403,12 @@ test.each([
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     )
     expect(post).toHaveBeenCalledTimes(1)
-    await user.click(trigger)
+    if (!bulk) {
+      await user.click(trigger)
+      await user.click(await screen.findByRole('menuitem', { name: label }))
+    } else {
+      await user.click(trigger)
+    }
     confirmation = await screen.findByRole('alertdialog', {
       name: 'Confirm Action',
     })
@@ -1369,7 +1377,8 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
     name: /Multi-Key Management/,
   })
   const row = await within(manage).findByRole('row', { name: /\b2\.\s*-/ })
-  await user.click(within(row).getByRole('button', { name: 'Delete' }))
+  await user.click(within(row).getByRole('button', { name: 'Open menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
   await user.click(await screen.findByRole('button', { name: 'Continue' }))
 
   await waitFor(() =>
@@ -3365,7 +3374,7 @@ test.each([
   )
 
   const quotaAction = await screen.findByRole('button', { name: 'Set Quota' })
-  expect(quotaAction).toBeDisabled()
+  expect(quotaAction).toHaveAttribute('aria-disabled', 'true')
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const bindAction = await screen.findByRole('menuitem', { name: 'Bind User' })

@@ -27,11 +27,19 @@ const PLATFORM_ICON_KEYS: Record<string, string> = {
   siliconflow: 'SiliconCloud',
   sub2api: 'Sub2API',
   sglang: 'SGLang',
+  kimi: 'Kimi',
+  antigravity: 'Antigravity',
+  vertex: 'VertexAI',
 }
 
 const PLATFORM_LABELS: Record<string, string> = {
   anthropic: 'Claude',
   openai: 'Codex',
+  kimi: 'Kimi',
+  antigravity: 'Antigravity',
+  gemini: 'Gemini',
+  vertex: 'Vertex AI',
+  xai: 'xAI',
   cnb: 'CNB',
   sub2api: 'Sub2API site',
   newapi: 'New API site',
@@ -66,10 +74,18 @@ export function formatPlatformLabel(platform: string): string {
   return PLATFORM_LABELS[canonical] ?? platform
 }
 
-/** Shared `ProviderBadge` icon key: `.Color` for dedicated logos, null for the first-letter fallback. */
+/**
+ * Icon keys whose `.Color` logo is drawn for a dark background only: Kimi's
+ * glyph is a white-filled letter, invisible on a light theme. These use the
+ * monochrome variant (`currentColor`) so they stay visible in both themes.
+ */
+const MONOCHROME_ICON_KEYS = new Set(['Kimi'])
+
+/** Shared `ProviderBadge` icon key: `.Color` for dedicated logos, monochrome for dark-only glyphs, null for the first-letter fallback. */
 export function platformIconKey(platform: string): string | null {
   const key = PLATFORM_ICON_KEYS[canonicalPlatform(platform)]
-  return key ? `${key}.Color` : null
+  if (!key) return null
+  return MONOCHROME_ICON_KEYS.has(key) ? key : `${key}.Color`
 }
 
 /** Platforms always offered in the toolbar filter, even before data loads. */

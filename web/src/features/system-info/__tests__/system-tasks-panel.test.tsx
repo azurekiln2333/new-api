@@ -192,6 +192,49 @@ it('filters history on the server and resets pagination without hiding active ta
   expect(screen.getByText('active-runner')).toBeVisible()
 })
 
+it('names the background tasks the server runs and lets history filter by them', async () => {
+  vi.spyOn(api, 'get').mockImplementation(
+    async (_url, config?: ApiRequestConfig) => {
+      if (config?.params?.scope === 'active') {
+        return {
+          data: {
+            success: true,
+            data: [
+              {
+                ...task,
+                task_id: 'usage',
+                type: 'account_usage_refresh',
+                status: 'running',
+                locked_by: 'usage-runner',
+              },
+            ],
+            total: 1,
+          },
+        }
+      }
+      return { data: { success: true, data: [], total: 0 } }
+    }
+  )
+  renderPanel()
+  const row = (await screen.findByText('usage-runner')).closest('tr')
+  expect(row).not.toBeNull()
+  expect(
+    within(row as HTMLElement).getByText('Account usage refresh')
+  ).toBeVisible()
+  const type = screen.getByRole('combobox', { name: 'Type' })
+  for (const [value, name] of [
+    ['account_usage_refresh', 'Account usage refresh'],
+    ['cpa_usage_refresh', 'CPA usage refresh'],
+    ['channel_checkin', 'Channel check-in'],
+    ['instance_dns', 'Instance DNS rotation'],
+  ]) {
+    expect(within(type).getByRole('option', { name })).toHaveAttribute(
+      'value',
+      value
+    )
+  }
+})
+
 it('keeps filters available and disables cleanup when history is empty', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: [], total: 0 },

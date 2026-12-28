@@ -163,7 +163,7 @@ func TestAdminResetPlanSubscriptionsResetsAllActiveUsers(t *testing.T) {
 	seedSubscriptionResetSub(t, &UserSubscription{Id: 9505, UserId: 403, PlanId: plan.Id, AmountTotal: 3000, AmountUsed: 1300, StartTime: now - 7200, EndTime: now - 1, Status: "active", LastResetTime: now - 3600, NextResetTime: now - 10})
 	seedSubscriptionResetSub(t, &UserSubscription{Id: 9506, UserId: 404, PlanId: plan.Id, AmountTotal: 3000, AmountUsed: 1400, StartTime: now - 3600, EndTime: activeEnd, Status: "cancelled", LastResetTime: now - 3600, NextResetTime: now + 10})
 
-	result, err := AdminResetPlanSubscriptions(plan.Id, true)
+	result, err := AdminResetPlanSubscriptionsForOperator(plan.Id, true, common.RoleRootUser, testManageTargetGuard)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -171,6 +171,7 @@ func TestAdminResetPlanSubscriptionsResetsAllActiveUsers(t *testing.T) {
 	assert.Equal(t, 3, result.ResetCount)
 	assert.Equal(t, 2, result.UserCount)
 	assert.Equal(t, []int{401, 402}, result.AffectedUserIds)
+	assert.Zero(t, result.SkippedUserCount)
 	for _, id := range []int{9502, 9503, 9504} {
 		sub := getSubscriptionResetSub(t, id)
 		assert.Zero(t, sub.AmountUsed)
@@ -827,12 +828,86 @@ func TestAdminResetPlanSubscriptionsNoMatchSucceeds(t *testing.T) {
 	}
 	seedSubscriptionResetPlan(t, plan)
 
-	result, err := AdminResetPlanSubscriptions(plan.Id, true)
+	result, err := AdminResetPlanSubscriptionsForOperator(plan.Id, true, common.RoleRootUser, testManageTargetGuard)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Zero(t, result.MatchedCount)
 	assert.Zero(t, result.ResetCount)
 	assert.Zero(t, result.UserCount)
+	assert.Zero(t, result.SkippedUserCount)
 	assert.Empty(t, result.AffectedUserIds)
+}
+
+// testManageTargetGuard mirrors the console hierarchy rule that
+// controller.canManageTargetRole enforces: a root operator manages every role,
+// a non-root administrator manages only strictly lower tiers.
+func testManageTargetGuard(operatorRole int, targetRole int) bool {
+	if operatorRole == common.RoleRootUser {
+		return true
+	}
+	return common.IsAdminRole(operatorRole) && operatorRole > targetRole
+}
+
+// A non-root operator's plan-wide reset skips peers and higher tiers and
+// reports how many users were skipped; root resets everyone.
+func TestAdminResetPlanSubscriptionsForOperatorSkipsUnmanagedTiers(t *testing.T) {
+	truncateTables(t)
+
+	now := GetDBTimestamp()
+	plan := &SubscriptionPlan{
+		Id:            9701,
+		Title:         "Tiered",
+		PriceAmount:   10,
+		DurationUnit:  SubscriptionDurationMonth,
+		DurationValue: 1,
+		TotalAmount:   1000,
+	}
+	seedSubscriptionResetPlan(t, plan)
+
+	commonUser := &User{Username: "reset-common", AffCode: "reset-common-aff", Password: "fixture", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default"}
+	peerAdmin := &User{Username: "reset-peer", AffCode: "reset-peer-aff", Password: "fixture", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, Group: "default"}
+	rootUser := &User{Username: "reset-root", AffCode: "reset-root-aff", Password: "fixture", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default"}
+	for _, user := range []*User{commonUser, peerAdmin, rootUser} {
+		require.NoError(t, DB.Create(user).Error)
+	}
+	activeEnd := now + 30*24*3600
+	seedSubscriptionResetSub(t, &UserSubscription{UserId: commonUser.Id, PlanId: plan.Id, AmountTotal: 1000, AmountUsed: 500, StartTime: now - 3600, EndTime: activeEnd, Status: "active"})
+	seedSubscriptionResetSub(t, &UserSubscription{UserId: peerAdmin.Id, PlanId: plan.Id, AmountTotal: 1000, AmountUsed: 600, StartTime: now - 3600, EndTime: activeEnd, Status: "active"})
+	seedSubscriptionResetSub(t, &UserSubscription{UserId: rootUser.Id, PlanId: plan.Id, AmountTotal: 1000, AmountUsed: 700, StartTime: now - 3600, EndTime: activeEnd, Status: "active"})
+
+	t.Run("admin operator skips peers and root", func(t *testing.T) {
+		result, err := AdminResetPlanSubscriptionsForOperator(plan.Id, true, common.RoleAdminUser, testManageTargetGuard)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		assert.Equal(t, 3, result.MatchedCount)
+		assert.Equal(t, 1, result.ResetCount)
+		assert.Equal(t, 1, result.UserCount)
+		assert.Equal(t, []int{commonUser.Id}, result.AffectedUserIds)
+		assert.Equal(t, 2, result.SkippedUserCount)
+
+		var commonSub, peerSub, rootSub UserSubscription
+		require.NoError(t, DB.Where("user_id = ?", commonUser.Id).First(&commonSub).Error)
+		require.NoError(t, DB.Where("user_id = ?", peerAdmin.Id).First(&peerSub).Error)
+		require.NoError(t, DB.Where("user_id = ?", rootUser.Id).First(&rootSub).Error)
+		assert.Zero(t, commonSub.AmountUsed)
+		assert.EqualValues(t, 600, peerSub.AmountUsed, "a peer admin's subscription stays untouched")
+		assert.EqualValues(t, 700, rootSub.AmountUsed, "a root user's subscription stays untouched")
+	})
+
+	t.Run("root operator resets everyone", func(t *testing.T) {
+		result, err := AdminResetPlanSubscriptionsForOperator(plan.Id, true, common.RoleRootUser, testManageTargetGuard)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		assert.Equal(t, 3, result.MatchedCount)
+		assert.Equal(t, 3, result.ResetCount)
+		assert.Equal(t, 3, result.UserCount)
+		assert.Equal(t, 0, result.SkippedUserCount)
+
+		var peerSub, rootSub UserSubscription
+		require.NoError(t, DB.Where("user_id = ?", peerAdmin.Id).First(&peerSub).Error)
+		require.NoError(t, DB.Where("user_id = ?", rootUser.Id).First(&rootSub).Error)
+		assert.Zero(t, peerSub.AmountUsed)
+		assert.Zero(t, rootSub.AmountUsed)
+	})
 }

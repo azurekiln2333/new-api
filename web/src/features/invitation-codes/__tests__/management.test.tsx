@@ -628,7 +628,8 @@ it.each([false, true])(
     menu.focus()
     await user.keyboard('{Enter}')
     expect(await screen.findByRole('menu')).toBeVisible()
-    await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    await user.keyboard('{Escape}')
+    await user.click(within(row).getByRole('button', { name: 'Edit' }))
     expect(
       await screen.findByRole('dialog', { name: 'Edit invitation code' })
     ).toBeVisible()
@@ -756,13 +757,12 @@ it('keeps long invitation names and row actions compact while preserving keyboar
     within(menu)
       .getAllByRole('menuitem')
       .map((action) => action.textContent)
-  ).toEqual(['Edit', 'Disable', 'Download', 'Delete'])
+  ).toEqual(['Disable', 'Download', 'Delete'])
   await user.keyboard('{Escape}')
   await waitFor(() => expect(trigger).toHaveFocus())
   expect(trigger).toHaveAttribute('aria-expanded', 'false')
 
-  await user.click(trigger)
-  await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+  await user.click(within(actionsCell).getByRole('button', { name: 'Edit' }))
   const editor = await screen.findByRole('dialog', {
     name: 'Edit invitation code',
   })
@@ -810,12 +810,9 @@ it.each([
     )
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
     expect(
-      await screen.findByRole('menuitem', { name: 'Edit' })
+      await screen.findByRole('menuitem', { name: action })
     ).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByRole('menuitem', { name: action })).toHaveAttribute(
-      'aria-disabled',
-      'true'
-    )
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled()
 
     get.mockResolvedValue({
       data: {
@@ -1078,13 +1075,13 @@ it.each([false, true])(
     await user.click(within(row).getByRole('button', { name: 'Open menu' }))
     const menu = await screen.findByRole('menu')
     expect(
-      within(menu).getByRole('menuitem', { name: 'Edit' })
-    ).not.toHaveAttribute('aria-disabled', 'true')
+      within(menu).queryByRole('menuitem', { name: 'Edit' })
+    ).not.toBeInTheDocument()
     expect(
       within(menu)
         .getAllByRole('menuitem')
         .map((action) => action.textContent)
-    ).toEqual(['Edit', 'Enable', 'Download', 'Delete'])
+    ).toEqual(['Enable', 'Download', 'Delete'])
     await user.keyboard('{Escape}')
     expect(
       screen.queryByRole('dialog', { name: 'Invitation code details' })
@@ -1306,7 +1303,7 @@ it.each([false, true])(
       within(menu).queryByRole('menuitem', { name: 'Enable' }) ??
       within(menu).getByRole('menuitem', { name: 'Disable' })
     expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
-    await user.click(within(menu).getByRole('menuitem', { name: 'Edit' }))
+    await user.click(within(row).getByRole('button', { name: 'Edit' }))
     const dialog = await screen.findByRole('dialog', {
       name: 'Edit invitation code',
     })
@@ -1342,12 +1339,11 @@ it.each([false, true])(
       .setup()
       .click(screen.getByRole('button', { name: 'Open menu' }))
     expect(
-      await screen.findByRole('menuitem', { name: 'Edit' })
+      await screen.findByRole('menuitem', { name: 'Enable' })
     ).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByRole('menuitem', { name: 'Enable' })).toHaveAttribute(
-      'aria-disabled',
-      'true'
-    )
+    expect(
+      screen.queryByRole('menuitem', { name: 'Edit' })
+    ).not.toBeInTheDocument()
     expect(
       screen.getByRole('menuitem', { name: 'Download' })
     ).not.toHaveAttribute('aria-disabled', 'true')

@@ -104,6 +104,7 @@ func (handler *AccountOAuthHandler) Complete(c *gin.Context) {
 		return
 	}
 	if result.Status == model.AccountOAuthSucceeded {
+		service.RequestAccountUsageRefresh(c.Request.Context())
 		common.SetContextKey(c, constant.ContextKeyAuditLogged, true)
 	}
 	common.ApiSuccess(c, result)

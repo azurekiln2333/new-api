@@ -443,3 +443,44 @@ test('the client 4 KiB excerpt bound stays byte-exact and never splits a rune', 
   expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(4096)
   expect(body).not.toContain('\uFFFD')
 })
+
+// R65 keyboard contract: the result cell itself opens the details sheet, so a
+// keyboard user must reach the same dialog with Tab focus and Enter, with no
+// separate Details button anywhere in the row.
+test('the result cell opens the details sheet from the keyboard without a separate details button', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: true,
+    message: '',
+    time: 0.012,
+    upstream_status: 200,
+    response_body: '{"result":"ok"}',
+  }
+  render(<DialogHarness channel={channel()} />)
+
+  await probeDefaultModel(user)
+  await screen.findByTestId('channel-test-result-model-a')
+  const row = await resultRow()
+
+  // No standalone details action exists in the row.
+  expect(
+    within(row).queryByRole('button', { name: /^Details$/ })
+  ).not.toBeInTheDocument()
+  expect(
+    within(row).queryByRole('button', { name: 'View details' })
+  ).not.toBeInTheDocument()
+
+  // The cell trigger is focusable and Enter opens the existing details sheet.
+  const trigger = screen.getByRole('button', {
+    name: 'Response details: model-a',
+  })
+  trigger.focus()
+  expect(trigger).toHaveFocus()
+  await user.keyboard('{Enter}')
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
+  expect(
+    within(details).getByTestId('channel-test-response-body')
+  ).toHaveTextContent('{"result":"ok"}')
+})

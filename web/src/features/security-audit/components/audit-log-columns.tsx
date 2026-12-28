@@ -17,12 +17,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
+import { FileText } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { TruncatedCell } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { formatTimestamp } from '@/lib/format'
 
 import { categoryLabel } from '../lib/labels'
@@ -134,15 +140,22 @@ export function useAuditColumns(
         size: 76,
         enableHiding: false,
         cell: ({ row }) => (
-          <Button
-            type='button'
-            variant='ghost'
-            size='sm'
-            className='h-7 px-2'
-            onClick={() => onOpenDetail(row.original.event_id)}
-          >
-            {t('Details')}
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon-sm'
+                  aria-label={t('Details')}
+                  onClick={() => onOpenDetail(row.original.event_id)}
+                >
+                  <FileText className='size-4' aria-hidden='true' />
+                </Button>
+              }
+            />
+            <TooltipContent>{t('Details')}</TooltipContent>
+          </Tooltip>
         ),
         meta: { label: t('Details') },
       },

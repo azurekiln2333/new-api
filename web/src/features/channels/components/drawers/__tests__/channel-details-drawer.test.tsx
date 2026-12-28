@@ -2775,7 +2775,40 @@ describe('ChannelDetailsDrawer', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
-  it('does not show the panel for an unset or disabled site type', async () => {
+  it('explains how to turn check-in on for a self-hosted channel with a none site type', async () => {
+    const get = mockDetailApi(usageWithModels, () => channel, checkinSummary())
+    renderDrawer({
+      channel: {
+        ...channel,
+        site_type: 'none',
+        base_url: 'https://self-hosted.example',
+      },
+    })
+    await screen.findByRole('region', { name: 'Model usage' })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      within(panel).getByText(
+        'Check-in is off while Site type is None. Edit the channel and set Site type to Sub2API or New API to enable it.'
+      )
+    ).toBeVisible()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check in' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check status' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('combobox', { name: 'Select an account' })
+    ).not.toBeInTheDocument()
+    expect(get).not.toHaveBeenCalledWith(
+      '/api/channel/7/checkin',
+      expect.anything()
+    )
+  })
+
+  it('does not flag an official channel with a none site type and no custom base URL', async () => {
     const get = mockDetailApi(usageWithModels, () => channel, checkinSummary())
     renderDrawer({ channel: { ...channel, site_type: 'none' } })
     await screen.findByRole('region', { name: 'Model usage' })
@@ -3281,7 +3314,7 @@ describe('ChannelDetailsDrawer', () => {
     ).toHaveLength(2)
   })
 
-  it('settles to unavailable instead of waiting forever when no sample arrives', async () => {
+  it('settles to an en-dash numerator instead of waiting forever when no sample arrives', async () => {
     mockDetailApi(usageWithModels)
     renderDrawer({
       channel,
@@ -3297,7 +3330,10 @@ describe('ChannelDetailsDrawer', () => {
       name: 'Concurrency',
     })
     const current = concurrency.querySelector('[data-concurrency-current]')
-    expect(current).toHaveTextContent('Unavailable')
+    // R60: a settled-but-missing sample shows an en-dash, never an Unavailable
+    // text badge or the loading ellipsis.
+    expect(current).toHaveTextContent('–')
+    expect(current).not.toHaveTextContent('Unavailable')
     expect(within(concurrency).queryByText('…')).not.toBeInTheDocument()
   })
 
@@ -3365,7 +3401,7 @@ describe('ChannelDetailsDrawer', () => {
     expect(within(concurrency).getByText('Instance')).toBeVisible()
   })
 
-  it('shows an unavailable sample and stale warning instead of a false zero', async () => {
+  it('shows a never-sampled numerator in blue-violet with the stale reason instead of a false zero', async () => {
     mockDetailApi(usageWithModels)
     renderDrawer({
       channel,
@@ -3389,7 +3425,11 @@ describe('ChannelDetailsDrawer', () => {
       name: 'Concurrency',
     })
     const current = concurrency.querySelector('[data-concurrency-current]')
-    expect(current).toHaveTextContent('Unavailable')
+    // R60: the en-dash numerator keeps the known cap and the blue-violet
+    // colour; the reason text stays, and no Unavailable badge or false zero
+    // appears.
+    expect(current).toHaveTextContent('– / 8')
+    expect(current).not.toHaveTextContent('Unavailable')
     expect(
       within(concurrency).getByText(
         'Last known sample; the latest refresh failed'
@@ -3399,12 +3439,17 @@ describe('ChannelDetailsDrawer', () => {
   })
 
   it.each([
-    { current: 5, limit: 8, label: '5 / 8' },
-    { current: 4, limit: null, label: '4 / ∞' },
-    { current: null, limit: 8, label: 'Unavailable' },
+    { current: 5, limit: 8, label: '5 / 8', accessible: '5 / 8: Stale' },
+    { current: 4, limit: null, label: '4 / ∞', accessible: '4 / ∞: Stale' },
+    {
+      current: null,
+      limit: 8,
+      label: '– / 8',
+      accessible: 'Concurrency: – / 8: No live sample has been read yet',
+    },
   ])(
-    'an overdue $label reading keeps warning colour and an accessible name without inline Stale',
-    async ({ current, limit, label }) => {
+    'an overdue $label reading keeps digits-only with an accessible name and no inline Stale',
+    async ({ current, limit, label, accessible }) => {
       mockDetailApi(usageWithModels)
       renderDrawer({
         channel,
@@ -3431,12 +3476,15 @@ describe('ChannelDetailsDrawer', () => {
         '[data-concurrency-current]'
       )
       const reading = within(currentCell as HTMLElement).getByLabelText(
-        `${label}: Stale`
+        accessible
       )
       expect(reading).toHaveTextContent(label)
-      expect(reading).toHaveClass('text-warning')
-      expect(reading).toHaveAttribute('title', 'Stale')
+      // R60: the degraded state is blue-violet, never the old warning amber.
+      expect(reading).toHaveClass('text-chart-4')
       expect(within(concurrency).queryByText('Stale')).not.toBeInTheDocument()
+      expect(
+        within(concurrency).queryByText('Unavailable')
+      ).not.toBeInTheDocument()
       expect(
         within(concurrency).queryByText(
           'Last known sample; the latest refresh failed'

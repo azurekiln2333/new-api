@@ -20,6 +20,7 @@ import type { TFunction } from 'i18next'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -326,6 +327,18 @@ export function EgressGroupMutateDialog(props: EgressGroupMutateDialogProps) {
       }
     >
       <div className='flex flex-col gap-4'>
+        {props.group && (
+          <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+            {t('ID')}
+            <span className='text-foreground font-mono'>{props.group.id}</span>
+            <CopyButton
+              value={props.group.id}
+              className='size-6'
+              iconClassName='size-3.5'
+              aria-label={t('Copy group ID')}
+            />
+          </p>
+        )}
         <div className='space-y-1.5'>
           <Label htmlFor='egress-group-name'>{t('Name')}</Label>
           <Input

@@ -17,13 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  ArrowUpRight,
-  Cpu,
-  ListOrdered,
-  ShieldCheck,
-  ShieldOff,
-} from 'lucide-react'
+import { ArrowUpRight, Cpu, ListOrdered, ShieldCheck } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -56,6 +50,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { unbanAuditUser } from '../api'
 import type { ApiEnvelope } from '../types'
 import { EmptyPanel } from './audit-primitives'
+import { AuditRiskSettingsCard } from './audit-risk-settings-card'
 
 /**
  * The rule and reviewer plugins the security center relies on. Their settings
@@ -87,6 +82,9 @@ export interface RiskControlRuntime {
     enabled: boolean
     threshold: number
     window_seconds: number
+  }
+  prehash: {
+    min_length: number
   }
   suspicion: {
     window_seconds: number
@@ -157,6 +155,8 @@ function isRiskControlRuntime(value: unknown): value is RiskControlRuntime {
     !isBoolean(autoBan.enabled) ||
     !isNonNegativeInteger(autoBan.threshold) ||
     !isNonNegativeInteger(autoBan.window_seconds) ||
+    !isRecord(value.prehash) ||
+    !isNonNegativeInteger(value.prehash.min_length) ||
     !isNonNegativeInteger(suspicion.window_seconds) ||
     !isBoolean(retention.record_non_hits) ||
     !isNonNegativeInteger(retention.hit_retention_days) ||
@@ -223,11 +223,10 @@ async function readRiskControlRuntime(
 }
 
 /**
- * Risk control: read-only status of the existing request-processing plugin
- * instances plus the server-reported C3/C6 runtime. Nothing here edits a rule
- * or reviewer: the center links to the page that already owns that
- * configuration, so there is one rule editor. The unban entry is visible to
- * root only and never sends a request until the audited endpoint exists.
+ * Risk control: status of the request-processing plugin instances plus the
+ * server-reported C3/C6 runtime, and the one settings form for the auto-ban
+ * and prehash admission policy. Rule and reviewer configuration stays on the
+ * Request processing page; the unban entry stays a root-only step-up action.
  */
 export function AuditRiskControlTab() {
   const { t, i18n } = useTranslation()
@@ -250,27 +249,6 @@ export function AuditRiskControlTab() {
   })
 
   const runtime = runtimeQuery.data
-  let banWindow = ''
-  if (runtime) {
-    const seconds = runtime.auto_ban.window_seconds
-    const windowUnits = [
-      { seconds: 86400, unit: 'day' },
-      { seconds: 3600, unit: 'hour' },
-      { seconds: 60, unit: 'minute' },
-      { seconds: 1, unit: 'second' },
-    ] as const
-    const exactUnit = windowUnits.find(
-      (candidate) => seconds > 0 && seconds % candidate.seconds === 0
-    )
-    // Unit inflection is not ordinary number formatting: Intl supplies the
-    // exact duration and locale's plural form without rounding a partial day.
-    banWindow = new Intl.NumberFormat(locale, {
-      style: 'unit',
-      unit: exactUnit?.unit ?? 'second',
-      unitDisplay: 'long',
-      maximumFractionDigits: 0,
-    }).format(seconds / (exactUnit?.seconds ?? 1))
-  }
   const relevant = (instancesQuery.data ?? []).filter((instance) =>
     (RISK_CONTROL_PLUGINS as readonly string[]).includes(instance.plugin)
   )
@@ -477,46 +455,15 @@ export function AuditRiskControlTab() {
           </RuntimePanelState>
         </section>
 
-        <section
-          role='region'
-          aria-label={t('Automatic ban')}
-          className='bg-card rounded-xl border p-3 sm:p-4'
-        >
-          <h3 className='flex items-center gap-1.5 text-sm font-semibold'>
-            <ShieldOff className='size-4' />
-            {t('Automatic ban')}
-          </h3>
-          <RuntimePanelState label={t('Automatic ban')} query={runtimeQuery}>
-            {runtime && (
-              <>
-                <div className='mt-2 flex flex-wrap items-center gap-1.5'>
-                  <StatusBadge
-                    label={runtime.auto_ban.enabled ? t('Enabled') : t('Off')}
-                    variant={runtime.auto_ban.enabled ? 'danger' : 'neutral'}
-                    copyable={false}
-                  />
-                  {runtime.auto_ban.enabled && (
-                    <span className='text-muted-foreground text-xs'>
-                      {t('{{count}} confirmed violations within {{window}}', {
-                        count: formatNumber(runtime.auto_ban.threshold, locale),
-                        window: banWindow,
-                      })}
-                    </span>
-                  )}
-                </div>
-                <p className='text-muted-foreground mt-2 text-xs'>
-                  {runtime.auto_ban.enabled
-                    ? t(
-                        'Only confirmed violations count toward the threshold; suspicion alone never bans an account.'
-                      )
-                    : t(
-                        'Automatic ban is off until an operator enables it. Only confirmed violations count toward the threshold; suspicion alone never bans an account.'
-                      )}
-                </p>
-              </>
-            )}
-          </RuntimePanelState>
-        </section>
+        <AuditRiskSettingsCard
+          runtime={runtime}
+          query={runtimeQuery}
+          onSaved={() =>
+            queryClient.invalidateQueries({
+              queryKey: ['security-audit-risk-control'],
+            })
+          }
+        />
       </div>
 
       <SuspicionPanel runtime={runtime} locale={locale} query={runtimeQuery} />

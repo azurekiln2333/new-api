@@ -11,27 +11,13 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
+import {
+  adaptWireBucket,
+  usageErrorMessage,
+  type AccountQuotaBucket,
+} from '../lib/usage-summary'
 import type { AccountQuotaWireBucket } from '../quota-types'
 import type { AccountUsage } from '../types'
-
-// A presentation contract, not a claim that every provider's HTTP adapter is
-// shipped. Adapters supply native quantities; this view never converts credits
-// into gateway money or aggregates buckets with different units.
-export interface AccountQuotaBucket {
-  id: string
-  label: string
-  unit: string
-  status: 'ready' | 'unfetched' | 'error'
-  kind?: AccountQuotaWireBucket['kind']
-  wireState?: AccountQuotaWireBucket['state']
-  utilization?: number | null
-  total?: number | null
-  used?: number | null
-  remaining?: number | null
-  frozen?: number | null
-  reset_at?: string | number
-  expires_at?: string | number
-}
 
 export type AccountUsagePresentation = AccountUsage & {
   quota_buckets?: AccountQuotaWireBucket[]
@@ -59,7 +45,7 @@ function formatReset(resetAt: string | number | undefined): string {
       return formatTimestampToDate(timestamp, 'milliseconds')
     }
   }
-  return '-'
+  return ''
 }
 
 function validQuantity(value: number | null | undefined): value is number {
@@ -77,27 +63,6 @@ function formatQuantity(value: number, locale: string | undefined): string {
     Math.max(0, decimalPlaces - exponent)
   )
   return new Intl.NumberFormat(locale, { maximumFractionDigits }).format(value)
-}
-
-function adaptWireBucket(bucket: AccountQuotaWireBucket): AccountQuotaBucket {
-  // Unknown/unlimited are explicit states, not a guessed numeric balance.
-  // Partial retains each actually returned quantity without completing totals.
-  const quantitative = bucket.state === 'known' || bucket.state === 'partial'
-  return {
-    id: bucket.id,
-    label: bucket.label,
-    unit: bucket.unit,
-    kind: bucket.kind,
-    wireState: bucket.state,
-    status: bucket.state === 'unknown' ? 'unfetched' : 'ready',
-    utilization: quantitative ? bucket.utilization : undefined,
-    total: quantitative ? bucket.total : undefined,
-    used: quantitative ? bucket.used : undefined,
-    remaining: quantitative ? bucket.remaining : undefined,
-    frozen: quantitative ? bucket.frozen : undefined,
-    reset_at: bucket.reset_at ?? undefined,
-    expires_at: bucket.expires_at ?? undefined,
-  }
 }
 
 function rollingUsageBuckets(
@@ -141,44 +106,6 @@ function rollingUsageBuckets(
     }
   }
   return buckets
-}
-
-function usageMessage(rawMessage: string): string {
-  const text = rawMessage.trim()
-  if (!text) return text
-  // An upstream body may be wrapped by the HTTP client into a single line
-  // like `Request failed with status code 429: {...}`. Reduce any embedded
-  // JSON object to its message fragment so the cell shows a short sentence.
-  const jsonStart = text.indexOf('{')
-  const candidate = jsonStart >= 0 ? text.slice(jsonStart) : text
-  if (jsonStart >= 0) {
-    try {
-      const parsed = JSON.parse(candidate) as {
-        error?: { message?: unknown; type?: unknown } | string
-        message?: unknown
-      }
-      if (typeof parsed.error === 'string' && parsed.error.trim()) {
-        return parsed.error.trim()
-      }
-      if (parsed.error && typeof parsed.error === 'object') {
-        if (
-          typeof parsed.error.message === 'string' &&
-          parsed.error.message.trim()
-        ) {
-          return parsed.error.message.trim()
-        }
-        if (typeof parsed.error.type === 'string' && parsed.error.type.trim()) {
-          return parsed.error.type.trim()
-        }
-      }
-      if (typeof parsed.message === 'string' && parsed.message.trim()) {
-        return parsed.message.trim()
-      }
-    } catch {
-      // Not JSON: fall through below.
-    }
-  }
-  return text.replaceAll(/\s+/g, ' ').trim()
 }
 
 function QuotaBucket(props: { bucket: AccountQuotaBucket }) {
@@ -249,7 +176,7 @@ function QuotaBucket(props: { bucket: AccountQuotaBucket }) {
   ) {
     percent = bucket.utilization
   }
-  let percentText = '-'
+  let percentText = ''
   if (percent !== null) {
     percentText = `${formatNumber(percent, locale)}%`
     if (bucket.wireState === 'partial') {
@@ -263,13 +190,16 @@ function QuotaBucket(props: { bucket: AccountQuotaBucket }) {
     { key: 'used', label: t('Used'), value: bucket.used },
     { key: 'total', label: t('Total'), value: bucket.total },
     { key: 'frozen', label: t('Frozen'), value: bucket.frozen },
-  ]
+  ].filter((field) => validQuantity(field.value))
+  const reported = percentage ? percent !== null : fields.length > 0
+  const reset = formatReset(bucket.reset_at)
+  const expiry = formatReset(bucket.expires_at)
 
   return (
     <div role='group' aria-label={label} className='min-w-0 space-y-1'>
       <div className='flex min-w-0 flex-wrap justify-between gap-x-2'>
         <span className='min-w-0 truncate'>{label}</span>
-        {percentage && bucket.status === 'ready' && !unlimited && (
+        {percentText && (
           <span className='shrink-0 tabular-nums'>{percentText}</span>
         )}
       </div>
@@ -295,6 +225,11 @@ function QuotaBucket(props: { bucket: AccountQuotaBucket }) {
       )}
       {bucket.status === 'ready' && !unlimited && (
         <>
+          {!reported && (
+            <p className='text-muted-foreground break-words'>
+              {t('Quota is unknown')}
+            </p>
+          )}
           {percent !== null && bucket.wireState !== 'partial' && (
             <Progress
               value={Math.min(100, Math.max(0, percent))}
@@ -306,31 +241,26 @@ function QuotaBucket(props: { bucket: AccountQuotaBucket }) {
               }
             />
           )}
-          {!percentage && (
+          {!percentage && fields.length > 0 && (
             <dl className='grid grid-cols-[auto_1fr] gap-x-2 gap-y-1'>
-              {fields.map((field) => {
-                const formatted = validQuantity(field.value)
-                  ? `${formatQuantity(field.value, locale)} ${unit}`
-                  : '-'
-                return (
-                  <div key={field.key} className='contents'>
-                    <dt className='text-muted-foreground'>{field.label}</dt>
-                    <dd className='text-end break-words tabular-nums'>
-                      {formatted}
-                    </dd>
-                  </div>
-                )
-              })}
+              {fields.map((field) => (
+                <div key={field.key} className='contents'>
+                  <dt className='text-muted-foreground'>{field.label}</dt>
+                  <dd className='text-end break-words tabular-nums'>
+                    {`${formatQuantity(field.value ?? 0, locale)} ${unit}`}
+                  </dd>
+                </div>
+              ))}
             </dl>
           )}
-          {(percentage || bucket.reset_at !== undefined) && (
+          {reset && (
             <p className='text-muted-foreground break-words'>
-              {t('Reset at:')} {formatReset(bucket.reset_at)}
+              {t('Reset at:')} {reset}
             </p>
           )}
-          {bucket.expires_at !== undefined && (
+          {expiry && (
             <p className='text-muted-foreground break-words'>
-              {t('Expires')} {formatReset(bucket.expires_at)}
+              {t('Expires at')} {expiry}
             </p>
           )}
         </>
@@ -353,7 +283,7 @@ export function AccountUsageDisplay(props: AccountUsageDisplayProps) {
   // Known gateway sentences are localized and never split into JSON; an
   // upstream body is reduced to a short readable sentence for the inline row
   // and its original text stays in the tooltip.
-  const shown = rawMessage ? usageMessage(rawMessage) : ''
+  const shown = usageErrorMessage(rawMessage)
   const message = shown ? t(shown) : undefined
   // The tooltip carries the original upstream text when the inline summary
   // differs from it; a known gateway sentence is shown localized as-is.

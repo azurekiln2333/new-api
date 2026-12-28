@@ -229,7 +229,7 @@ export function AuditPrehashTab() {
         </p>
         {isRoot && (
           <div className='mt-3 flex flex-wrap items-end gap-2'>
-            <label className='min-w-0 flex-1 space-y-1 text-xs'>
+            <label className='w-full min-w-0 space-y-1 text-xs sm:w-auto sm:flex-1'>
               <span className='text-muted-foreground block font-medium'>
                 {t('Message text')}
               </span>
@@ -238,10 +238,10 @@ export function AuditPrehashTab() {
                 value={admitText}
                 onChange={(event) => setAdmitText(event.target.value)}
                 placeholder={t('Enter the confirmed violation text')}
-                className='h-8 min-w-40 text-sm'
+                className='h-8 text-sm'
               />
             </label>
-            <label className='space-y-1 text-xs'>
+            <label className='w-full space-y-1 text-xs sm:w-32'>
               <span className='text-muted-foreground block font-medium'>
                 {t('Category')}
               </span>
@@ -249,7 +249,7 @@ export function AuditPrehashTab() {
                 aria-label={t('Category')}
                 value={admitCategory}
                 onChange={(event) => setAdmitCategory(event.target.value)}
-                className='h-8 w-32 text-sm'
+                className='h-8 text-sm'
               />
             </label>
             <Button

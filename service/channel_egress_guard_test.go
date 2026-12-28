@@ -102,6 +102,7 @@ var nodeEgressUngovernedClients = map[string]string{
 	"service/cpa_client.go||&http.Client{":                            "CPA pool control plane client, not a channel upstream request",
 	"service/cpa_client.go||&net.Dialer{":                             "CPA pool control plane client dialer, not a channel upstream",
 	"service/download.go|DoWorkerRequest|GetHttpClient()":             "release artifact download from the project's own worker",
+	"service/worker_probe.go|ProbeWorkerConnection|GetHttpClient()":    "worker connection probe to the site's own worker, not a channel upstream",
 	"service/edgeworker/client.go|httpClient|&http.Client{":           "edge worker control plane client",
 	"service/instance_health.go|watchInstanceAddress|&net.Dialer{":    "cluster instance health probe",
 	"service/instance_health.go|watchInstanceAddress|&http.Client{":   "cluster instance health probe",

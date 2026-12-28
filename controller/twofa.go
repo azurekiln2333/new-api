@@ -197,6 +197,12 @@ func AdminDisable2FA(c *gin.Context) {
 		common.ApiErrorT(c, "No permission to change the 2FA settings of users at the same or higher level")
 		return
 	}
+	if userId == c.GetInt("id") {
+		// An administrator resets its own two-factor authentication from
+		// Security & Access, never through the management endpoint, including root.
+		common.ApiErrorT(c, "Manage your own two-factor authentication in Security & Access")
+		return
+	}
 	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserTwoFADisable, service.AdminUserContext{UserID: userId})
 	if authorization == nil {
 		return

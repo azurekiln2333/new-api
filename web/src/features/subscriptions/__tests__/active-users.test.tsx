@@ -336,6 +336,61 @@ describe('effective subscription users table', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('disables cancel for rows owned by same-or-higher-tier users and keeps lower tiers cancellable', async () => {
+    const tieredRows: EffectiveSubscriptionUser[] = [
+      {
+        ...rows[0],
+        subscription_id: 401,
+        username: 'peer-admin',
+        role: ROLE.ADMIN,
+      },
+      {
+        ...rows[0],
+        subscription_id: 402,
+        username: 'root-user',
+        role: ROLE.SUPER_ADMIN,
+      },
+      {
+        ...rows[0],
+        subscription_id: 403,
+        username: 'common-user',
+        role: ROLE.USER,
+      },
+    ]
+    vi.mocked(api.get).mockImplementation(async (url) => {
+      if (url === '/api/subscription/admin/plans') {
+        return { data: { success: true, data: [] } }
+      }
+      if (url !== '/api/subscription/admin/active-users') {
+        throw new Error(`Unexpected GET ${url}`)
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            items: tieredRows,
+            total: tieredRows.length,
+            page: 1,
+            page_size: 20,
+          },
+        },
+      }
+    })
+    renderWithClient(<ActiveUsersTable />)
+    await screen.findByText('peer-admin')
+    // Blocked rows stay focusable (aria-disabled) so their tooltip explains the
+    // denial; lower tiers keep a native-enabled button.
+    expect(
+      screen.getByRole('button', { name: 'Cancel subscription of peer-admin' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.getByRole('button', { name: 'Cancel subscription of root-user' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.getByRole('button', { name: 'Cancel subscription of common-user' })
+    ).toBeEnabled()
+  })
+
   it('shows one row for every returned subscription and its user/plan dates', async () => {
     renderWithClient(<ActiveUsersTable />)
 

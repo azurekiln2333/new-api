@@ -752,13 +752,25 @@ func GetUserModels(c *gin.Context) {
 	})
 }
 
+// updateUserRequest wraps the editable user fields so the handler can tell an
+// omitted field apart from an explicitly empty one. Group, remark and display
+// name stay as pointers: a missing group must not clear the stored group, while
+// an explicit empty remark or display name is a real clear.
+type updateUserRequest struct {
+	model.User
+	Group       *string `json:"group"`
+	Remark      *string `json:"remark"`
+	DisplayName *string `json:"display_name"`
+}
+
 func UpdateUser(c *gin.Context) {
-	var updatedUser model.User
-	err := common.DecodeJson(c.Request.Body, &updatedUser)
-	if err != nil || updatedUser.Id == 0 {
+	var request updateUserRequest
+	err := common.DecodeJson(c.Request.Body, &request)
+	if err != nil || request.Id == 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	updatedUser := request.User
 	updatedUser.Username = strings.TrimSpace(updatedUser.Username)
 	if updatedUser.Username == "" {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -772,6 +784,24 @@ func UpdateUser(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	// A call that only edits the display name omits the group and remark fields;
+	// those keep their stored values. An explicitly empty group is treated as
+	// unchanged, while an explicitly empty remark or display name is a real clear.
+	if request.Group == nil || *request.Group == "" {
+		updatedUser.Group = originUser.Group
+	} else {
+		updatedUser.Group = *request.Group
+	}
+	if request.Remark == nil {
+		updatedUser.Remark = originUser.Remark
+	} else {
+		updatedUser.Remark = *request.Remark
+	}
+	if request.DisplayName == nil {
+		updatedUser.DisplayName = originUser.DisplayName
+	} else {
+		updatedUser.DisplayName = *request.DisplayName
 	}
 	if updatedUser.Role != common.RoleGuestUser && common.NormalizeRole(updatedUser.Role) != common.NormalizeRole(originUser.Role) {
 		common.ApiErrorT(c, "Invalid parameters")

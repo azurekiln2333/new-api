@@ -319,6 +319,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/proxy/egress/groups":              accessTokenSessionRule,
 	"PUT /api/proxy/egress/groups/:id":           accessTokenSessionRule,
 	"DELETE /api/proxy/egress/groups/:id":        accessTokenSessionRule,
+	"POST /api/proxy/egress/groups/:id/select":   accessTokenSessionRule,
 	"POST /api/proxy/egress/endpoints/:id/test":  accessTokenSessionRule,
 	"PUT /api/proxy/egress/endpoints/:id/domain": accessTokenSessionRule,
 	"GET /api/proxy/cluster":                     accessTokenSessionRule,
@@ -341,6 +342,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/proxy/export":                     accessTokenSessionRule,
 	"POST /api/proxy/subscriptions/import":       accessTokenSessionRule,
 	"POST /api/proxy/nodes/:id/enable":           accessTokenSessionRule,
+	"POST /api/proxy/nodes/batch-enable":         accessTokenSessionRule,
 	"PUT /api/proxy/mihomo":                      accessTokenSessionRule,
 	"POST /api/proxy/mihomo/sync":                accessTokenSessionRule,
 

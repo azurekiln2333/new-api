@@ -79,6 +79,23 @@ export type ConfirmPaymentComplianceResponse = {
   }
 }
 
+export type WorkerConnectionTestStatus =
+  | 'not_configured'
+  | 'unreachable'
+  | 'timeout'
+  | 'unauthorized'
+  | 'target_failed'
+  | 'success'
+
+export type WorkerConnectionTestResponse = {
+  success: boolean
+  message: string
+  data?: {
+    status: WorkerConnectionTestStatus
+    latency_ms: number
+  }
+}
+
 export type SystemTaskStatus = 'pending' | 'running' | 'succeeded' | 'failed'
 
 export type SystemTask<

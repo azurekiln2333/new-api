@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useContext } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge } from '@/components/status-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -41,27 +40,17 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const reading = useChannelConcurrencyReading(props.channelId)
 
-  const unavailable = (
-    <StatusBadge
-      label={t('Unavailable')}
-      variant={reading?.stale ? 'warning' : 'neutral'}
-      size='sm'
-      copyable={false}
-      showDot={false}
-      aria-label={
-        reading?.stale ? `${t('Unavailable')}: ${t('Stale')}` : undefined
-      }
-      title={reading?.stale ? t('Stale') : t('Unavailable')}
-      data-concurrency-stale={reading?.stale || undefined}
-    />
-  )
+  // R60: an unread sample shows an en-dash numerator in blue-violet against its
+  // still-known denominator, never an "Unavailable" text badge.
+  const dash = <span className='text-chart-4'>–</span>
+  const staleColor = (stale: boolean) => (stale ? 'text-chart-4' : undefined)
 
   const keys = useChannelConcurrencyKeyReadings(props.channelId)
   let sharedValue: React.ReactNode
   if (!reading) {
-    sharedValue = context.isPending ? '…' : unavailable
+    sharedValue = context.isPending ? '…' : dash
   } else if (keys.shared === null || keys.shared === undefined) {
-    sharedValue = unavailable
+    sharedValue = dash
   } else {
     sharedValue = formatNumber(keys.shared, locale)
   }
@@ -69,17 +58,28 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
   let currentValue: React.ReactNode
   if (!reading) {
     // Only the first sample of this set may be unknown-but-loading. Once the
-    // refresh has settled, a missing sample means it could not be read, so it
-    // must say unavailable instead of waiting forever.
+    // refresh has settled, a missing sample shows an en-dash, not a text badge.
     currentValue = context.isPending ? (
       <span className='text-muted-foreground' aria-busy='true'>
         …
       </span>
     ) : (
-      unavailable
+      dash
     )
   } else if (reading.current === null) {
-    currentValue = unavailable
+    const limit =
+      reading.limit === null ? '∞' : formatNumber(reading.limit, locale)
+    currentValue = (
+      <span
+        className='text-chart-4 font-mono text-sm tabular-nums'
+        aria-label={`${t('Concurrency')}: – / ${limit}: ${t('No live sample has been read yet')}`}
+        title={t('No live sample has been read yet')}
+        data-concurrency-stale
+      >
+        –{' / '}
+        {limit}
+      </span>
+    )
   } else {
     const current = formatNumber(reading.current, locale)
     const limit =
@@ -88,7 +88,7 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
       <span
         className={cn(
           'font-mono text-sm tabular-nums',
-          reading.stale && 'text-warning'
+          staleColor(reading.stale)
         )}
         aria-label={
           reading.stale ? `${current} / ${limit}: ${t('Stale')}` : undefined
@@ -98,7 +98,7 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
       >
         {current}
         <span
-          className={reading.stale ? 'text-warning' : 'text-muted-foreground'}
+          className={reading.stale ? 'text-chart-4' : 'text-muted-foreground'}
         >
           {' / '}
           {limit}
@@ -151,7 +151,7 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
           <dd
             className={cn(
               'font-mono text-sm tabular-nums',
-              reading?.stale && 'text-warning'
+              staleColor(reading?.stale ?? false)
             )}
             data-concurrency-shared
           >

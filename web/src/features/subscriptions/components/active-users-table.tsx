@@ -24,7 +24,7 @@ import type {
   RowSelectionState,
 } from '@tanstack/react-table'
 import { Ban } from 'lucide-react'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -32,13 +32,16 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   DataTableBulkActions,
   DataTablePage,
+  RowIconButton,
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { TableId } from '@/components/table-id'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { canManageUserTarget } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
 import {
   createServerError,
   getServerErrorMessage,
@@ -167,6 +170,15 @@ function ActiveUsersHost(props: {
     meta: { errorToast: false },
   })
   const page = query.data
+  // The server applies the same rule: a non-root administrator cancels only
+  // strictly lower tiers, while root also covers its own row. Memoized so the
+  // columns below do not rebuild on every render.
+  const canCancelRow = useCallback(
+    (row: EffectiveSubscriptionUser) =>
+      canManageUserTarget(props.role, row.role) ||
+      (row.user_id === props.userID && props.role === ROLE.SUPER_ADMIN),
+    [props.role, props.userID]
+  )
   const planOptions = useMemo(() => {
     const known = new Map<number, string>()
     for (const record of plans.data ?? []) {
@@ -274,7 +286,7 @@ function ActiveUsersHost(props: {
           <Checkbox
             checked={row.getIsSelected()}
             onCheckedChange={(value) => row.toggleSelected(!!value)}
-            disabled={cancelling}
+            disabled={cancelling || !canCancelRow(row.original)}
             aria-label={t('Select row {{number}}', { number: row.index + 1 })}
           />
         ),
@@ -348,23 +360,32 @@ function ActiveUsersHost(props: {
         header: t('Actions'),
         enableSorting: false,
         enableHiding: false,
-        cell: ({ row }) => (
-          <Button
-            variant='outline'
-            size='sm'
-            disabled={cancelling}
-            onClick={() => setCancelTargets([row.original])}
-            aria-label={t('Cancel subscription of {{name}}', {
-              name: row.original.username || `#${row.original.user_id}`,
-            })}
-          >
-            <Ban className='h-4 w-4' aria-hidden='true' />
-            {t('Cancel')}
-          </Button>
-        ),
+        cell: ({ row }) => {
+          const manageable = canCancelRow(row.original)
+          const label = t('Cancel subscription of {{name}}', {
+            name: row.original.username || `#${row.original.user_id}`,
+          })
+          const blocked = cancelling || !manageable
+          return (
+            <RowIconButton
+              label={label}
+              tooltip={
+                !manageable
+                  ? t(
+                      'You can only manage subscriptions of users below your own administrator level'
+                    )
+                  : label
+              }
+              blocked={blocked}
+              destructive
+              icon={<Ban className='size-4' aria-hidden='true' />}
+              onSelect={() => setCancelTargets([row.original])}
+            />
+          )
+        },
       },
     ],
-    [cancelling, t]
+    [cancelling, canCancelRow, t]
   )
 
   const { table } = useDataTable({
@@ -372,7 +393,7 @@ function ActiveUsersHost(props: {
     columns,
     totalCount: page?.total ?? 0,
     getRowId: (row) => String(row.subscription_id),
-    enableRowSelection: !cancelling,
+    enableRowSelection: (row) => !cancelling && canCancelRow(row.original),
     rowSelection,
     onRowSelectionChange: (update) => {
       if (!submitting.current) {
@@ -495,6 +516,7 @@ function ActiveUsersHost(props: {
                   table
                     .getFilteredSelectedRowModel()
                     .rows.map((row) => row.original)
+                    .filter(canCancelRow)
                 )
               }
             >

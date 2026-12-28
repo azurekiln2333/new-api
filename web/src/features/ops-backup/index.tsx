@@ -137,6 +137,15 @@ function backupErrorLabel(code: string, translate: (key: string) => string) {
   return key ? translate(key) : translate('Operation failed')
 }
 
+// The server reports a running maintenance operation only by its fixed reason
+// code; the UI maps each code to a translated sentence so the page never shows
+// the raw `backup_create`-style identifier.
+const ACTIVE_OPERATION_REASON_LABELS: Record<string, string> = {
+  backup_create: 'A backup is being created',
+  backup_restore: 'A backup is being restored',
+  backup_cleanup: 'Expired backups are being cleaned up',
+}
+
 /**
  * Backup and restore console. Every action is a root-only browser action that
  * consumes a fresh proof bound to the exact archive id (or day value); the
@@ -156,6 +165,10 @@ export function OpsBackupPage() {
     queryFn: ({ signal }) => listOpsBackups(signal),
     enabled: isRoot,
     retry: false,
+    // While a maintenance operation runs, re-read the status every 5 seconds
+    // so the notice disappears as soon as the operation ends.
+    refetchInterval: (queryState) =>
+      queryState.state.data?.active_operation ? 5000 : false,
   })
 
   const [retention, setRetention] = useState('')
@@ -523,9 +536,11 @@ export function OpsBackupPage() {
                   </div>
                   {query.data.active_operation && (
                     <p className='text-muted-foreground mt-2 text-xs'>
-                      {t('A maintenance operation is running: {{reason}}', {
-                        reason: query.data.active_operation.reason,
-                      })}
+                      {t(
+                        ACTIVE_OPERATION_REASON_LABELS[
+                          query.data.active_operation.reason
+                        ] ?? 'A maintenance operation is running'
+                      )}
                     </p>
                   )}
                 </section>

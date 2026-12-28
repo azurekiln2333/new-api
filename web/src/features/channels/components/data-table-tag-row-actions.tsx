@@ -18,21 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
-import { Power, PowerOff, Pencil, Edit } from 'lucide-react'
+import { Power, PowerOff, Pencil, Tag } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
-import { Button } from '@/components/ui/button'
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-} from '@/components/ui/dropdown-menu'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+import { RowIconActions } from '@/components/data-table'
 
 import { handleEnableTagChannels, handleDisableTagChannels } from '../lib'
 import type { Channel } from '../types'
@@ -69,50 +58,35 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
   }
 
   return (
-    <div className='-ml-1.5 flex items-center gap-1'>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              onClick={handleEditTag}
-              aria-label={t('Edit Tag')}
-            />
-          }
-        >
-          <Edit />
-        </TooltipTrigger>
-        <TooltipContent>{t('Edit Tag')}</TooltipContent>
-      </Tooltip>
-
-      <DataTableRowActionMenu ariaLabel={t('Open menu')}>
-        {/* Batch Edit */}
-        <DropdownMenuItem onClick={handleBatchEdit}>
-          {t('Batch Edit')}
-          <DropdownMenuShortcut>
-            <Pencil size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-
-        <DropdownMenuSeparator />
-
-        {/* Enable All */}
-        <DropdownMenuItem onClick={handleEnableAll}>
-          {t('Enable All')}
-          <DropdownMenuShortcut>
-            <Power size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-
-        {/* Disable All */}
-        <DropdownMenuItem onClick={handleDisableAll}>
-          {t('Disable All')}
-          <DropdownMenuShortcut>
-            <PowerOff size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-      </DataTableRowActionMenu>
-    </div>
+    <RowIconActions
+      menuLabel={t('Open menu')}
+      maxInline={2}
+      actions={[
+        {
+          id: 'edit-tag',
+          label: t('Edit Tag'),
+          icon: <Tag className='size-4' aria-hidden='true' />,
+          onSelect: handleEditTag,
+        },
+        {
+          id: 'batch-edit',
+          label: t('Batch Edit'),
+          icon: <Pencil className='size-4' aria-hidden='true' />,
+          onSelect: handleBatchEdit,
+        },
+        {
+          id: 'enable-all',
+          label: t('Enable All'),
+          icon: <Power className='size-4' aria-hidden='true' />,
+          onSelect: handleEnableAll,
+        },
+        {
+          id: 'disable-all',
+          label: t('Disable All'),
+          icon: <PowerOff className='size-4' aria-hidden='true' />,
+          onSelect: handleDisableAll,
+        },
+      ]}
+    />
   )
 }

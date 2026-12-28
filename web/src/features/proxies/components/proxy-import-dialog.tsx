@@ -124,7 +124,7 @@ export function ProxyImportDialog(props: {
       contentClassName='sm:max-w-xl'
     >
       <form onSubmit={(event) => void submit(event)} className='space-y-4'>
-        <fieldset disabled={busy} className='space-y-4'>
+        <fieldset disabled={busy} className='min-w-0 space-y-4'>
           <div className='space-y-2'>
             <Label htmlFor='proxy-import-file'>{t('Proxy bundle file')}</Label>
             <Input

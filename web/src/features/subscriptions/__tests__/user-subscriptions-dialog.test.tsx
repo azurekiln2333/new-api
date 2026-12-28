@@ -216,6 +216,22 @@ async function choosePlan(
   )
 }
 
+test('a non-root administrator cannot manage a same-or-higher-tier user', async () => {
+  render(
+    <UserSubscriptionsDialog
+      open
+      onOpenChange={() => undefined}
+      user={{ id: 7, username: 'root-target', role: ROLE.SUPER_ADMIN }}
+    />
+  )
+  expect(
+    await screen.findByRole('button', { name: 'Add subscription' })
+  ).toBeDisabled()
+  expect(
+    screen.getByRole('combobox', { name: 'Select subscription plan' })
+  ).toBeDisabled()
+})
+
 test.each([false, true])(
   'granting a subscription with deduction=%s sends only the explicit admin choice',
   async (deductBalance) => {

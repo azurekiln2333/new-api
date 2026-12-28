@@ -362,6 +362,44 @@ func resolveDeductBalance(value *bool) bool {
 	return value != nil && *value
 }
 
+// canManageSubscriptionTarget applies the same hierarchy rule as quota and
+// rate-limit management: a non-root administrator must not grant, reset,
+// cancel or delete a subscription for its own row, a peer or a higher tier.
+// Root keeps every target including itself. The role is read unscoped so a
+// soft-deleted owner stays resolvable and root can still cancel or delete its
+// subscriptions. It replies and reports false when the target is invalid or
+// out of reach; on true the caller proceeds.
+func canManageSubscriptionTarget(c *gin.Context, userId int) bool {
+	var row struct {
+		Role int
+	}
+	if err := model.DB.Unscoped().Model(&model.User{}).Select("role").Where("id = ?", userId).First(&row).Error; err != nil {
+		common.ApiErrorT(c, "Invalid user ID")
+		return false
+	}
+	if !canManageTargetRole(c.GetInt("role"), row.Role) {
+		common.ApiErrorT(c, "No permission to access users of same or higher level")
+		return false
+	}
+	return true
+}
+
+// loadSubscriptionOwnerId resolves the owner user id of a user subscription
+// and applies the hierarchy rule, so a subscription id can never reach an
+// account the operator may not manage. It returns the owner id for auditing
+// when allowed.
+func loadSubscriptionOwnerId(c *gin.Context, subId int) (int, bool) {
+	var owner model.UserSubscription
+	if err := model.DB.Select("user_id").First(&owner, subId).Error; err != nil {
+		common.ApiErrorT(c, "Invalid subscription ID")
+		return 0, false
+	}
+	if !canManageSubscriptionTarget(c, owner.UserId) {
+		return 0, false
+	}
+	return owner.UserId, true
+}
+
 func AdminBindSubscription(c *gin.Context) {
 	if !requirePaymentCompliance(c) {
 		return
@@ -372,12 +410,16 @@ func AdminBindSubscription(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if !canManageSubscriptionTarget(c, req.UserId) {
+		return
+	}
 	if !resolveDeductBalance(req.DeductBalance) {
 		msg, err := model.AdminBindSubscription(req.UserId, req.PlanId, "")
 		if err != nil {
 			common.ApiError(c, err)
 			return
 		}
+		auditAdminSubscriptionGrant(c, req.UserId, req.PlanId, false, 0)
 		subscriptionChangeSuccess(c, msg)
 		return
 	}
@@ -386,17 +428,19 @@ func AdminBindSubscription(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	auditAdminSubscriptionGrant(c, req.UserId, req.PlanId, result.ChargedQuota)
+	auditAdminSubscriptionGrant(c, req.UserId, req.PlanId, true, result.ChargedQuota)
 	subscriptionChangeSuccess(c, result.Notice)
 }
 
-// auditAdminSubscriptionGrant records the admin's choice to charge the grant to
-// the user's wallet balance, together with the quota actually debited.
-func auditAdminSubscriptionGrant(c *gin.Context, userId int, planId int, chargedQuota int) {
+// auditAdminSubscriptionGrant records an administrative subscription grant:
+// the operator, the target user, the plan and whether the user's wallet was
+// charged. Free grants are audited too because they change the target's
+// quota and group exactly like a paid one.
+func auditAdminSubscriptionGrant(c *gin.Context, userId int, planId int, deductBalance bool, chargedQuota int) {
 	recordManageAuditFor(c, userId, "subscription.admin_grant", map[string]any{
 		"target_user_id": userId,
 		"plan_id":        planId,
-		"deduct_balance": true,
+		"deduct_balance": deductBalance,
 		"charged_quota":  chargedQuota,
 	})
 }
@@ -536,12 +580,16 @@ func AdminCreateUserSubscription(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if !canManageSubscriptionTarget(c, userId) {
+		return
+	}
 	if !resolveDeductBalance(req.DeductBalance) {
 		msg, err := model.AdminBindSubscription(userId, req.PlanId, "")
 		if err != nil {
 			common.ApiError(c, err)
 			return
 		}
+		auditAdminSubscriptionGrant(c, userId, req.PlanId, false, 0)
 		subscriptionChangeSuccess(c, msg)
 		return
 	}
@@ -550,7 +598,7 @@ func AdminCreateUserSubscription(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	auditAdminSubscriptionGrant(c, userId, req.PlanId, result.ChargedQuota)
+	auditAdminSubscriptionGrant(c, userId, req.PlanId, true, result.ChargedQuota)
 	subscriptionChangeSuccess(c, result.Notice)
 }
 
@@ -567,6 +615,9 @@ func AdminResetUserSubscriptionsByPlan(c *gin.Context) {
 	}
 	if req.PlanId <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if !canManageSubscriptionTarget(c, userId) {
 		return
 	}
 	advanceResetTime := resolveAdvanceResetTime(req.AdvanceResetTime)
@@ -599,19 +650,20 @@ func AdminResetPlanSubscriptions(c *gin.Context) {
 		return
 	}
 	advanceResetTime := resolveAdvanceResetTime(req.AdvanceResetTime)
-	result, err := model.AdminResetPlanSubscriptions(planId, advanceResetTime)
+	result, err := model.AdminResetPlanSubscriptionsForOperator(planId, advanceResetTime, c.GetInt("role"), canManageTargetRole)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	recordSubscriptionResetUserLogs(c, result, auditOperatorInfo(c))
-	common.SysLog(common.LogText("admin reset subscription plan %d quota: reset_count=%d user_count=%d advance_reset_time=%t",
-		result.PlanId, result.ResetCount, result.UserCount, result.AdvanceResetTime))
+	common.SysLog(common.LogText("admin reset subscription plan %d quota: reset_count=%d user_count=%d skipped_user_count=%d advance_reset_time=%t",
+		result.PlanId, result.ResetCount, result.UserCount, result.SkippedUserCount, result.AdvanceResetTime))
 	recordManageAudit(c, "subscription.plan_reset", map[string]any{
 		"plan_id":            result.PlanId,
 		"plan_title":         result.PlanTitle,
 		"reset_count":        result.ResetCount,
 		"user_count":         result.UserCount,
+		"skipped_user_count": result.SkippedUserCount,
 		"advance_reset_time": result.AdvanceResetTime,
 	})
 	common.ApiSuccess(c, result)
@@ -624,11 +676,19 @@ func AdminInvalidateUserSubscription(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid subscription ID")
 		return
 	}
+	ownerId, ok := loadSubscriptionOwnerId(c, subId)
+	if !ok {
+		return
+	}
 	msg, err := model.AdminInvalidateUserSubscription(subId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	recordManageAuditFor(c, ownerId, "subscription.user_invalidate", map[string]any{
+		"target_user_id":  ownerId,
+		"subscription_id": subId,
+	})
 	subscriptionChangeSuccess(c, msg)
 }
 
@@ -639,10 +699,18 @@ func AdminDeleteUserSubscription(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid subscription ID")
 		return
 	}
+	ownerId, ok := loadSubscriptionOwnerId(c, subId)
+	if !ok {
+		return
+	}
 	msg, err := model.AdminDeleteUserSubscription(subId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	recordManageAuditFor(c, ownerId, "subscription.user_delete", map[string]any{
+		"target_user_id":  ownerId,
+		"subscription_id": subId,
+	})
 	subscriptionChangeSuccess(c, msg)
 }
