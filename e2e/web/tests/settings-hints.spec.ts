@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Route } from '@playwright/test'
 
 import { loginAsRoot } from './helpers/auth'
 
@@ -14,35 +14,14 @@ import { loginAsRoot } from './helpers/auth'
 const disabledReason =
   'FINGERPRINT_DATA_DIR is set, so the reference bank is read from that directory'
 
-function policyStub(relayApiEnabled: boolean) {
-  return JSON.stringify({
-    success: true,
-    data: {
-      relay_api_enabled: relayApiEnabled,
-      relay_api_disabled_message: '',
-      stream_timeout: 30,
-      stream_retry_count: 2,
-      non_stream_retry_count: 1,
-      internal_retry_count: 2,
-      auto_disable: { enabled: false, error_threshold: 0, keywords: '' },
-      auto_enable: { enabled: false, test_model: '' },
-      test_all: {
-        enabled: false,
-        cron: '0 */6 * * *',
-        test_all_groups: false,
-        groups: [],
-        min_channels_per_group: 0,
-        test_model: '',
-        concurrency: 4,
-      },
-      upstream_error_custom_rules: [],
-      auto_ban_enabled: false,
-      retry_cooldown_seconds: 60,
-      channel_test_model: '',
-      channel_test_concurrency: 4,
-      routing: { weights: {}, fail_group: [] },
-    },
-  })
+/** Rewrites one flag on the real request_policy response. */
+async function fulfillPolicy(route: Route, relayApiEnabled: boolean) {
+  const response = await route.fetch()
+  const body = (await response.json()) as {
+    data: { relay_api_enabled: boolean }
+  }
+  body.data.relay_api_enabled = relayApiEnabled
+  await route.fulfill({ response, json: body })
 }
 
 for (const viewport of [
@@ -61,11 +40,7 @@ for (const viewport of [
           await route.continue()
           return
         }
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: policyStub(false),
-        })
+        await fulfillPolicy(route, false)
       })
 
       await page.goto('/system-settings/request-policies/health')
@@ -91,10 +66,13 @@ for (const viewport of [
         viewport.width + 1
       )
 
-      await testInfo.attach(`channel-health-external-api-off-${viewport.width}`, {
-        body: await page.screenshot({ fullPage: true }),
-        contentType: 'image/png',
-      })
+      await testInfo.attach(
+        `channel-health-external-api-off-${viewport.width}`,
+        {
+          body: await page.screenshot({ fullPage: true }),
+          contentType: 'image/png',
+        }
+      )
 
       // Turning the external API on hides the hint.
       await page.route('**/api/option/request_policy', async (route) => {
@@ -102,11 +80,7 @@ for (const viewport of [
           await route.continue()
           return
         }
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: policyStub(true),
-        })
+        await fulfillPolicy(route, true)
       })
       await page.reload()
       await expect(
@@ -122,23 +96,20 @@ for (const viewport of [
       await page.route('**/api/option/fingerprint_bank**', async (route) => {
         const request = route.request()
         const pathname = new URL(request.url()).pathname
-        if (pathname === '/api/option/fingerprint_bank' && request.method() === 'GET') {
-          await route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              success: true,
-              data: {
-                source: 'directory',
-                built_at: '2026-12-22T02:55:47Z',
-                model_count: 80,
-                bank_sha256: 'c'.repeat(64),
-                detector_sha256: 'd'.repeat(64),
-                directory_override: true,
-                disabled_reason: disabledReason,
-              },
-            }),
-          })
+        if (
+          pathname === '/api/option/fingerprint_bank' &&
+          request.method() === 'GET'
+        ) {
+          const response = await route.fetch()
+          const body = (await response.json()) as {
+            data: {
+              directory_override: boolean
+              disabled_reason?: string
+            }
+          }
+          body.data.directory_override = true
+          body.data.disabled_reason = disabledReason
+          await route.fulfill({ response, json: body })
           return
         }
         await route.fulfill({
@@ -170,10 +141,13 @@ for (const viewport of [
         viewport.width + 1
       )
 
-      await testInfo.attach(`fingerprint-bank-directory-pinned-${viewport.width}`, {
-        body: await page.screenshot({ fullPage: true }),
-        contentType: 'image/png',
-      })
+      await testInfo.attach(
+        `fingerprint-bank-directory-pinned-${viewport.width}`,
+        {
+          body: await page.screenshot({ fullPage: true }),
+          contentType: 'image/png',
+        }
+      )
     })
   })
 }
