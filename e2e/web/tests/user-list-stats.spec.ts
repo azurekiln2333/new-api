@@ -102,9 +102,8 @@ for (const mobile of [false, true]) {
       if (!mobile) {
         const bannedRow = page.getByRole('row').filter({ hasText: banned.username })
         for (const action of ['Enable', 'Disable']) {
-          await bannedRow.getByRole('button', { name: 'Open menu', exact: true }).click()
           const saved = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/user/manage' && response.request().method() === 'POST')
-          await page.getByRole('menuitem', { name: action, exact: true }).click()
+          await bannedRow.getByRole('button', { name: action, exact: true }).click()
           const response = await saved
           expect(response.status()).toBe(200)
           expect((await response.json()).success).toBe(true)

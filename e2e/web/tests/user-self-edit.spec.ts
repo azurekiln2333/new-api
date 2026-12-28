@@ -55,10 +55,15 @@ for (const mobile of [false, true]) {
       await expect(selfRow).toBeVisible()
 
       // Root's own row exposes both the edit entry and the action menu; the
-      // destructive menu entries stay disabled.
+      // destructive entries stay disabled. Disable is an inline icon button
+      // (blocked because the root user cannot disable itself); the destructive
+      // menu entries stay disabled.
       await expect(
         selfRow.getByRole('button', { name: 'Edit', exact: true })
       ).toBeVisible()
+      await expect(
+        selfRow.getByRole('button', { name: 'Disable', exact: true })
+      ).toHaveAttribute('aria-disabled', 'true')
       await selfRow
         .getByRole('button', { name: 'Open menu', exact: true })
         .click()
@@ -66,9 +71,6 @@ for (const mobile of [false, true]) {
       await expect(
         menu.getByRole('menuitem', { name: 'Manage Bindings', exact: true })
       ).toBeVisible()
-      await expect(
-        menu.getByRole('menuitem', { name: 'Disable', exact: true })
-      ).toHaveAttribute('aria-disabled', 'true')
       await expect(
         menu.getByRole('menuitem', { name: 'Delete', exact: true })
       ).toHaveAttribute('aria-disabled', 'true')
