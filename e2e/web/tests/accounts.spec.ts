@@ -80,7 +80,7 @@ for (const width of [1440, 390]) {
       await page.addInitScript((mode) => { localStorage.setItem('theme', mode) }, theme)
       await page.emulateMedia({ colorScheme: theme })
       await loginAsRoot(page)
-      const suffix = `${width}-${theme}`
+      const suffix = `crud-${width}-${theme}`
       const name = `e2e-account-${suffix}`
       const importedName = `e2e-import-${suffix}`
       const codexName = `e2e-codex-${suffix}`
@@ -101,7 +101,7 @@ for (const width of [1440, 390]) {
       })
       const ids: number[] = []
       try {
-        await page.goto(`/accounts?filter=${encodeURIComponent('e2e-')}`)
+        await page.goto(`/accounts?filter=${encodeURIComponent(suffix)}`)
         await expect(page.getByRole('heading', { name: 'Accounts', exact: true })).toBeVisible()
         await addCredential(page, 'Local account')
         const drawer = page.getByRole('dialog', { name: 'Create account', exact: true })
