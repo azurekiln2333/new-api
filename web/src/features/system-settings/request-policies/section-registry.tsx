@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createSectionRegistry } from '../utils/section-registry'
+import { ChannelFingerprintSection } from './channel-fingerprint-section'
 import { ChannelHealthSection } from './channel-health-section'
 import { CustomRulesSection } from './custom-rules-section'
 import type { RequestPolicySettings } from './defaults'
@@ -51,6 +52,11 @@ const POLICY_SECTIONS = [
     build: (settings: RequestPolicySettings) => (
       <ChannelHealthSection defaultValues={settings} />
     ),
+  },
+  {
+    id: 'fingerprints',
+    titleKey: 'Channel fingerprints',
+    build: () => <ChannelFingerprintSection />,
   },
 ] as const
 
