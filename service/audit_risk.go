@@ -284,6 +284,13 @@ type RiskControlAutoBan struct {
 	WindowSeconds int  `json:"window_seconds"`
 }
 
+// RiskControlPrehash is the configured C4 admission floor: the minimum rune
+// length a confirmed message must reach before the automatic rule admits its
+// digest to the global list.
+type RiskControlPrehash struct {
+	MinLength int `json:"min_length"`
+}
+
 // RiskControlSuspicion is the window and the accounts still inside it.
 type RiskControlSuspicion struct {
 	WindowSeconds int                      `json:"window_seconds"`
@@ -307,6 +314,7 @@ type RiskControlRuntime struct {
 	CPUUsage        float64               `json:"cpu_usage"`
 	CPUThreshold    float64               `json:"cpu_threshold"`
 	AutoBan         RiskControlAutoBan    `json:"auto_ban"`
+	Prehash         RiskControlPrehash    `json:"prehash"`
 	Suspicion       RiskControlSuspicion  `json:"suspicion"`
 	Banned          []model.BannedAccount `json:"banned"`
 	RecordRetention RiskControlRetention  `json:"record_retention"`
@@ -322,6 +330,7 @@ func RiskControlRuntimeSnapshot(ctx context.Context, scheduler *ReviewScheduler)
 		CPUThreshold: float64(cpuThreshold),
 		AutoBan: RiskControlAutoBan{Enabled: policy.AutoBanEnabled, Threshold: policy.AutoBanThreshold,
 			WindowSeconds: policy.AutoBanWindowSeconds},
+		Prehash:   RiskControlPrehash{MinLength: policy.PrehashMinLength},
 		Suspicion: RiskControlSuspicion{WindowSeconds: policy.AutoBanWindowSeconds, Accounts: []model.SuspicionAccount{}},
 		Banned:    []model.BannedAccount{},
 		RecordRetention: RiskControlRetention{
