@@ -92,6 +92,7 @@
     "Not detected: set INSTANCE_PUBLIC_IP or check the public IPv4 discovery URL": "検出できません：INSTANCE_PUBLIC_IP を設定するか、パブリック IPv4 の検出 URL を確認してください",
     "Only these exact pairs are probed. Add up to {{max}} pairs.": "これらの正確なペアのみがプローブされます。最大 {{max}} ペアまで追加できます。",
     "No domain. Cannot forward.": "ドメインがないため転送できません。",
+    "No live sample has been read yet": "ライブサンプルはまだ読み取られていません",
     "node": "ノード",
     "Not enabled yet": "まだ有効化されていません",
     "Nothing to do: the account is used again once its quota resets.": "対応は不要です。クォータがリセットされると自動的に再び使用されます。",

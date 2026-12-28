@@ -92,6 +92,7 @@
     "Not detected: set INSTANCE_PUBLIC_IP or check the public IPv4 discovery URL": "Non détecté : définissez INSTANCE_PUBLIC_IP ou vérifiez l’URL de découverte de l’IPv4 public",
     "Only these exact pairs are probed. Add up to {{max}} pairs.": "Seules ces paires exactes sont sondées. Ajoutez jusqu'à {{max}} paires.",
     "No domain. Cannot forward.": "Aucun domaine. Transfert impossible.",
+    "No live sample has been read yet": "Aucun échantillon en direct n'a encore été lu",
     "node": "nœud",
     "Not enabled yet": "Pas encore activé",
     "Nothing to do: the account is used again once its quota resets.": "Rien à faire : le compte sera de nouveau utilisé dès que son quota sera réinitialisé.",

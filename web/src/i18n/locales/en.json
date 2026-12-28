@@ -92,6 +92,7 @@
     "Not detected: set INSTANCE_PUBLIC_IP or check the public IPv4 discovery URL": "Not detected: set INSTANCE_PUBLIC_IP or check the public IPv4 discovery URL",
     "Only these exact pairs are probed. Add up to {{max}} pairs.": "Only these exact pairs are probed. Add up to {{max}} pairs.",
     "No domain. Cannot forward.": "No domain. Cannot forward.",
+    "No live sample has been read yet": "No live sample has been read yet",
     "node": "node",
     "Not enabled yet": "Not enabled yet",
     "Nothing to do: the account is used again once its quota resets.": "Nothing to do: the account is used again once its quota resets.",

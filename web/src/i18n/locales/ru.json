@@ -92,6 +92,7 @@
     "Not detected: set INSTANCE_PUBLIC_IP or check the public IPv4 discovery URL": "Не определён: задайте INSTANCE_PUBLIC_IP или проверьте URL обнаружения публичного IPv4",
     "Only these exact pairs are probed. Add up to {{max}} pairs.": "Проверяются только эти точные пары. Добавьте до {{max}} пар.",
     "No domain. Cannot forward.": "Нет домена. Пересылка невозможна.",
+    "No live sample has been read yet": "Оперативная выборка ещё не считана",
     "node": "узел",
     "Not enabled yet": "Ещё не включено",
     "Nothing to do: the account is used again once its quota resets.": "Ничего делать не нужно: учётная запись снова будет использоваться после сброса квоты.",

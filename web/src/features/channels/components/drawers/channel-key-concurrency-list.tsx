@@ -89,11 +89,20 @@ export function ChannelKeyConcurrencyList(props: { channelId: number }) {
                 </span>
               ) : (
                 <span
-                  className='font-mono text-xs tabular-nums'
+                  className={
+                    row.current === null
+                      ? 'text-chart-4 font-mono text-xs tabular-nums'
+                      : 'font-mono text-xs tabular-nums'
+                  }
+                  title={
+                    row.current === null
+                      ? t('No live sample has been read yet')
+                      : undefined
+                  }
                   data-key-concurrency-value={row.id}
                 >
                   {row.current === null
-                    ? t('Unknown')
+                    ? '–'
                     : formatNumber(row.current, locale)}
                   {' / '}
                   {formatLimit(row)}

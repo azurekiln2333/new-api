@@ -451,7 +451,7 @@ test('shows the live count of an unlimited channel without inventing a cap', () 
   expect(screen.getByText('7 / ∞')).toBeVisible()
 })
 
-test('shows unavailable, never zero, when the sample could not be read', () => {
+test('shows the en-dash numerator, never zero, when the sample could not be read', () => {
   renderCell(
     {
       ...settled,
@@ -460,12 +460,15 @@ test('shows unavailable, never zero, when the sample could not be read', () => {
     { channelId: 1 }
   )
 
-  expect(screen.getByText('Unavailable')).toBeVisible()
+  // R60: a never-sampled channel keeps its known cap and never shows a text
+  // badge or an invented zero.
+  expect(screen.getByText('–/10')).toBeVisible()
+  expect(screen.queryByText('Unavailable')).not.toBeInTheDocument()
   expect(screen.queryByText('0/10')).not.toBeInTheDocument()
 })
 
 test.each([false, true])(
-  'keeps an unavailable stale count accessible without inline Stale, refreshFailed=%s',
+  'keeps a never-sampled stale count accessible without inline text, refreshFailed=%s',
   (refreshFailed) => {
     renderCell(
       {
@@ -477,16 +480,12 @@ test.each([false, true])(
       { channelId: 1 }
     )
 
-    expect(screen.getByText('Unavailable')).toBeVisible()
-    const reading = screen.getByLabelText('Unavailable: Stale')
-    expect(reading).toHaveClass('text-warning')
-    expect(reading).toHaveAttribute('title', 'Unavailable: Stale')
+    // R60: the digits stay the only inline content; the blue-violet colour and
+    // the accessible name carry the never-sampled/stale state.
+    expect(screen.getByText('–/10')).toBeVisible()
     expect(screen.queryByText('Stale')).not.toBeInTheDocument()
-    if (refreshFailed) {
-      expect(screen.getByText('Refresh failed')).toBeVisible()
-    } else {
-      expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
-    }
+    expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument()
     expect(screen.queryByText('0/10')).not.toBeInTheDocument()
   }
 )
@@ -519,7 +518,7 @@ test('shows a pending placeholder before the first sample arrives', () => {
   expect(screen.getByText('…')).toBeVisible()
 })
 
-test('keeps the last count and reports a failed refresh separately', () => {
+test('keeps the last count without a separate text badge on a failed refresh', () => {
   renderCell(
     {
       entriesById: { 1: entry({ current: 3, limit: 10 }) },
@@ -530,8 +529,10 @@ test('keeps the last count and reports a failed refresh separately', () => {
     { channelId: 1 }
   )
 
+  // R60: the last digits stay, turn blue-violet, and no "Refresh failed" text
+  // appears next to them.
   expect(screen.getByText('3/10')).toBeVisible()
-  expect(screen.getByText('Refresh failed')).toBeVisible()
+  expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
   expect(document.querySelector('[data-concurrency-stale]')).toBeInTheDocument()
 })
 
@@ -539,7 +540,7 @@ test.each([
   { limit: 10, label: '3/10' },
   { limit: null, label: '3 / ∞' },
 ])(
-  'an overdue $label reading uses warning colour and accessible Stale instead of inline text',
+  'an overdue $label reading stays digits-only with an accessible explanation',
   async ({ limit, label }) => {
     renderCell(
       {
@@ -557,8 +558,8 @@ test.each([
     expect(
       screen.queryByText('Last known sample; the latest refresh failed')
     ).not.toBeInTheDocument()
-    const reading = screen.getByLabelText(`${label}: Stale`)
-    expect(reading).toHaveClass('text-warning')
+    // R60: the reason lives in the accessible name and tooltip, not inline.
+    const reading = screen.getByLabelText(`Concurrency: ${label}: Stale`)
     expect(reading).toHaveAttribute('data-concurrency-stale')
     await userEvent.setup().hover(reading)
     await waitFor(() => {
@@ -643,10 +644,10 @@ test('details keep an unavailable Key sample unknown while its configured limit 
   const rows = document.querySelectorAll('[data-key-concurrency-row]')
   expect(
     rows[0].querySelector('[data-key-concurrency-value]')?.textContent
-  ).toBe('Unknown / 10')
+  ).toBe('– / 10')
   expect(
     rows[1].querySelector('[data-key-concurrency-value]')?.textContent
-  ).toBe('Unknown / 4')
+  ).toBe('– / 4')
   expect(
     document.querySelector('[data-concurrency-shared]')?.textContent
   ).not.toBe('0')
@@ -688,8 +689,8 @@ test('details show an uncapped Key as unlimited in both a known and an unknown s
       name: 'unavailable sample',
       current: null as number | null,
       shared: null as number | null,
-      expectedSharedKey: 'Unknown / ∞',
-      expectedUnlimitedKey: 'Unknown / ∞',
+      expectedSharedKey: '– / ∞',
+      expectedUnlimitedKey: '– / ∞',
     },
     {
       name: 'available sample',
@@ -744,4 +745,139 @@ test('details show an uncapped Key as unlimited in both a known and an unknown s
       `${scenario.name}: an explicit-zero Key is uncapped`
     ).toBe(scenario.expectedUnlimitedKey)
   }
+})
+
+// ============================================================================
+// R60 number-only contract
+//
+// The card, table and Key rows show only `current/limit` digits. A fresh
+// reading keeps the normal colour; a stale or failed refresh keeps the last
+// digits but switches them to blue-violet, with the reason only in the
+// tooltip/aria-label. A never-sampled channel shows an en-dash numerator
+// against its known limit in the same blue-violet, never an "Unavailable"
+// text badge, and no "Refresh failed"/"Stale" inline label ever appears.
+// ============================================================================
+
+const VIOLET_CLASS = 'text-chart-4'
+
+// The coloured digits live on the StatusBadge trigger; Base UI re-stamps the
+// wrapper as the tooltip trigger, so the badge is the tooltip-trigger span
+// that wraps the truncated label text node.
+function concurrencyBadge(label: string): HTMLElement {
+  const digits = screen.getByText(label)
+  const badge = digits.closest('[data-slot="tooltip-trigger"]')
+  if (!(badge instanceof HTMLElement)) {
+    throw new Error(`no status badge wraps the ${label} digits`)
+  }
+  return badge
+}
+
+test.each([
+  { limit: 10, label: '3/10' },
+  { limit: null, label: '3 / ∞' },
+])(
+  'R60: a stale $label keeps the digits in blue-violet with no inline text label, refreshFailed=%s',
+  async ({ limit, label }) => {
+    renderCell(
+      {
+        entriesById: { 1: entry({ current: 3, limit }) },
+        isPending: false,
+        stale: true,
+        refreshFailed: false,
+      },
+      { channelId: 1 }
+    )
+
+    const badge = concurrencyBadge(label)
+    expect(badge).toBeVisible()
+    expect(badge).toHaveClass(VIOLET_CLASS)
+    // No inline status text next to the digits.
+    expect(screen.queryByText('Stale')).not.toBeInTheDocument()
+    expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Last known sample; the latest refresh failed')
+    ).not.toBeInTheDocument()
+    // The reason survives in the tooltip and accessible name.
+    expect(badge).toHaveAttribute('data-concurrency-stale')
+    await userEvent.setup().hover(badge)
+    await waitFor(() => {
+      const tooltip = document.querySelector('[data-slot="tooltip-content"]')
+      expect(tooltip).toBeVisible()
+      expect(tooltip).toHaveTextContent('Last updated')
+      expect(tooltip).toHaveTextContent('Current requests: 3')
+    })
+  }
+)
+
+test.each([
+  { limit: 10, label: '3/10' },
+  { limit: null, label: '3 / ∞' },
+])(
+  'R60: a failed refresh keeps the $label digits in blue-violet without a separate badge',
+  ({ limit, label }) => {
+    renderCell(
+      {
+        entriesById: { 1: entry({ current: 3, limit }) },
+        isPending: false,
+        stale: true,
+        refreshFailed: true,
+      },
+      { channelId: 1 }
+    )
+
+    const badge = concurrencyBadge(label)
+    expect(badge).toBeVisible()
+    expect(badge).toHaveClass(VIOLET_CLASS)
+    expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+    expect(screen.queryByText('Stale')).not.toBeInTheDocument()
+  }
+)
+
+test.each([
+  { limit: 10, expected: '–/10' },
+  { limit: null, expected: '– / ∞' },
+])(
+  'R60: a never-sampled channel shows $expected in blue-violet, never Unavailable',
+  ({ limit, expected }) => {
+    renderCell(
+      {
+        entriesById: { 1: entry({ current: null, limit }) },
+        isPending: false,
+        stale: false,
+        refreshFailed: false,
+      },
+      { channelId: 1 }
+    )
+
+    const badge = concurrencyBadge(expected)
+    expect(badge).toBeVisible()
+    expect(badge).toHaveClass(VIOLET_CLASS)
+    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument()
+    expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+    expect(screen.queryByText('Stale')).not.toBeInTheDocument()
+    expect(screen.queryByText('0/10')).not.toBeInTheDocument()
+  }
+)
+
+test('R60: a fresh reading keeps the normal colour and no stale marker', () => {
+  renderCell(
+    { ...settled, entriesById: { 1: entry({ current: 3, limit: 10 }) } },
+    { channelId: 1 }
+  )
+
+  const badge = concurrencyBadge('3/10')
+  expect(badge).toBeVisible()
+  expect(badge).not.toHaveClass(VIOLET_CLASS)
+  expect(badge).not.toHaveAttribute('data-concurrency-stale')
+})
+
+test('R60: the pending placeholder stays the ellipsis', () => {
+  renderCell(
+    { entriesById: {}, isPending: true, stale: false, refreshFailed: false },
+    { channelId: 1 }
+  )
+
+  expect(screen.getByText('…')).toBeVisible()
+  expect(screen.queryByText('Unavailable')).not.toBeInTheDocument()
 })
