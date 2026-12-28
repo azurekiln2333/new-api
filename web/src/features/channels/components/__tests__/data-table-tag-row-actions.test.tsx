@@ -74,35 +74,35 @@ afterEach(() => {
 })
 
 describe('channel tag row actions', () => {
-  it('keeps edit tag and batch edit as inline icon buttons', () => {
+  it('keeps edit tag, batch edit and enable all as inline icon buttons', () => {
     renderActions('prod')
 
     expect(screen.getByRole('button', { name: 'Edit Tag' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Batch Edit' })).toBeEnabled()
-    // The remaining group-wide actions stay in the menu.
+    expect(screen.getByRole('button', { name: 'Enable All' })).toBeEnabled()
+    // The destructive group-wide action stays in the menu.
     expect(screen.getByRole('button', { name: 'Open menu' })).toBeEnabled()
-    expect(
-      screen.queryByRole('button', { name: 'Enable All' })
-    ).not.toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Disable All' })
     ).not.toBeInTheDocument()
   })
 
-  it('keeps enable all and disable all in the menu', async () => {
+  it('keeps disable all in the menu', async () => {
     const user = userEvent.setup()
     renderActions('prod')
 
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
     expect(
-      await screen.findByRole('menuitem', { name: 'Enable All' })
+      await screen.findByRole('menuitem', { name: 'Disable All' })
     ).toBeEnabled()
-    expect(screen.getByRole('menuitem', { name: 'Disable All' })).toBeEnabled()
     expect(
       screen.queryByRole('menuitem', { name: 'Edit Tag' })
     ).not.toBeInTheDocument()
     expect(
       screen.queryByRole('menuitem', { name: 'Batch Edit' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('menuitem', { name: 'Enable All' })
     ).not.toBeInTheDocument()
   })
 

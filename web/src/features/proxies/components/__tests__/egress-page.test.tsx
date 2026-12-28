@@ -337,7 +337,7 @@ test('heartbeat decides reachability first, then the domain state', () => {
       node({ instance_online: false }),
       ((key: string) => key) as never
     )
-  ).toBe('Stale')
+  ).toBe('Lost contact')
 })
 
 test('group online counts use the same heartbeat rule as the node list', () => {
@@ -740,6 +740,7 @@ test('with thirty nodes the last row is laid out below the fold, not clipped', (
 })
 
 test('region groups render as a responsive card grid below the node table', async () => {
+  const user = userEvent.setup()
   mockCatalog()
   render(
     <QueryClientProvider client={client()}>
@@ -756,8 +757,11 @@ test('region groups render as a responsive card grid below the node table', asyn
   expect(
     screen.getByRole('button', { name: 'Edit group Hong Kong' })
   ).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Actions for Hong Kong' })
+  )
   expect(
-    screen.getByRole('button', { name: 'Delete group Hong Kong' })
+    await screen.findByRole('menuitem', { name: 'Delete group Hong Kong' })
   ).toBeVisible()
 })
 
@@ -779,6 +783,37 @@ test('region group cards keep the available node count and bound channel count',
   ).toBeVisible()
   expect(
     within(card as HTMLElement).getByText('4 channels bound')
+  ).toBeVisible()
+})
+
+test('a region group card says each count once and keeps its id in the edit dialog', async () => {
+  const user = userEvent.setup()
+  mockCatalog(undefined, [
+    group,
+    { ...group, id: '8', name: 'Tokyo', endpoint_ids: [], eligible_count: 0 },
+  ])
+  render(
+    <QueryClientProvider client={client()}>
+      <ProxySessionContext.Provider value={session()}>
+        <EgressManagement />
+      </ProxySessionContext.Provider>
+    </QueryClientProvider>
+  )
+  const card = (await screen.findByText('Hong Kong')).closest('article')
+  expect(card).not.toBeNull()
+  expect(within(card as HTMLElement).queryByText('#7')).toBeNull()
+  expect(within(card as HTMLElement).queryByText('Members')).toBeNull()
+  expect(within(card as HTMLElement).queryByText('Online')).toBeNull()
+  // A group without members shows nothing in their place.
+  const empty = screen.getByText('Tokyo').closest('article') as HTMLElement
+  expect(within(empty).getByText('0 / 0 nodes available')).toBeVisible()
+  expect(within(empty).queryByText('-')).toBeNull()
+
+  await user.click(screen.getByRole('button', { name: 'Edit group Hong Kong' }))
+  const edit = await screen.findByRole('dialog', { name: 'Edit region group' })
+  expect(within(edit).getByText('7')).toBeVisible()
+  expect(
+    within(edit).getByRole('button', { name: 'Copy group ID' })
   ).toBeVisible()
 })
 
@@ -933,17 +968,15 @@ test('creating and editing a group never asks for a step-up proof', async () => 
     expect.objectContaining({ expected_revision: 3, name: 'Renamed' }),
     expect.objectContaining({ singleUseAuthorization: false })
   )
-  // Create and update are session-scoped; only delete keeps its proof.
   expect(proxySession.authorize).not.toHaveBeenCalled()
 })
 
-test('deleting a group still requires its single-use proof', async () => {
+test('deleting a group never asks for a step-up proof', async () => {
   const user = userEvent.setup()
   mockCatalog()
   const proxySession = session()
   const authorize = vi.mocked(proxySession.authorize)
   authorize.mockResolvedValue({
-    proof: 'proof-delete',
     request: { signal: controller.signal, finish: () => undefined },
   })
   vi.spyOn(api, 'delete').mockResolvedValue({
@@ -957,7 +990,10 @@ test('deleting a group still requires its single-use proof', async () => {
     </QueryClientProvider>
   )
   await user.click(
-    await screen.findByRole('button', { name: 'Delete group Hong Kong' })
+    await screen.findByRole('button', { name: 'Actions for Hong Kong' })
+  )
+  await user.click(
+    await screen.findByRole('menuitem', { name: 'Delete group Hong Kong' })
   )
   const dialog = await screen.findByRole('alertdialog')
   await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
@@ -966,9 +1002,6 @@ test('deleting a group still requires its single-use proof', async () => {
   )
   expect(api.delete).toHaveBeenCalledWith(
     '/api/proxy/egress/groups/7?expected_revision=3',
-    expect.objectContaining({
-      singleUseAuthorization: true,
-      headers: { 'X-Security-Proof': 'proof-delete' },
-    })
+    { signal: controller.signal, singleUseAuthorization: false }
   )
 })

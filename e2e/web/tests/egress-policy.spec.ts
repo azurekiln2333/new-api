@@ -5,8 +5,7 @@ import type { Locator, Page } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
-
-const rootPassword = process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!'
+import { proxyTab } from './helpers/proxies'
 
 // The egress catalog routes are owned by the T7 egress batch (PR #194) and are
 // not registered by this integration branch. The spec runs once that backend
@@ -66,87 +65,16 @@ async function waitForEgressEndpoint(page: Page): Promise<EgressEndpointView> {
   return endpoint
 }
 
-interface ProofContext {
-  action: string
-  ids: number[]
-}
-
-interface ProofRecord {
-  action?: string
-  ids?: number[]
-  proof: string
-}
-
-/**
- * The first interaction in a flow asks for the password; later actions reuse
- * the short session window and carry a fresh per-action proof without a
- * password dialog. Record every proof header sent to /api/verify and confirm
- * the expected action/ids before the click that triggers it.
- */
-function recordProxyProofs(page: Page): ProofRecord[] {
-  const recorded: ProofRecord[] = []
+/** Records every step-up request, so a flow can assert none was made. */
+function recordStepUps(page: Page): string[] {
+  const recorded: string[] = []
   page.on('request', (request) => {
-    const url = new URL(request.url())
-    if (url.pathname !== '/api/verify' || request.method() !== 'POST') return
-    const body = request.postDataJSON() as {
-      scope?: string
-      context?: ProofContext
+    const path = new URL(request.url()).pathname
+    if (path === '/api/verify' || request.headers()['x-security-proof']) {
+      recorded.push(`${request.method()} ${path}`)
     }
-    if (body.scope !== 'proxy.manage') return
-    recorded.push({
-      action: body.context?.action,
-      ids: body.context?.ids,
-      proof: request.headers()['x-security-proof'] ?? '',
-    })
   })
   return recorded
-}
-
-/**
- * The password path first checks verification methods, so the /api/verify POST
- * only happens after the admin interacts. Register the listener before filling
- * and clicking Verify, then assert the proof context on the captured request.
- */
-async function verifyProxyAction(
-  page: Page,
-  expected: ProofContext,
-  expectInteractive = true
-): Promise<void> {
-  const proof = page.waitForRequest(
-    (request) =>
-      new URL(request.url()).pathname === '/api/verify' &&
-      request.method() === 'POST'
-  )
-  const dialog = page.getByRole('dialog').filter({
-    has: page.getByLabel('Password', { exact: true }).and(page.locator('input')),
-  })
-  if (expectInteractive) {
-    await expect(dialog).toBeVisible()
-    await dialog
-      .getByLabel('Password', { exact: true })
-      .and(page.locator('input'))
-      .fill(rootPassword)
-    await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
-  } else {
-    // Session reuse returns a fresh per-action proof without another password.
-    await expect(dialog).toHaveCount(0)
-  }
-  const body = (await proof).postDataJSON() as {
-    scope: string
-    context: ProofContext
-  }
-  expect(body.scope).toBe('proxy.manage')
-  expect(body.context).toEqual(expected)
-  await expect(dialog).toHaveCount(0)
-}
-
-function expectFreshProofs(
-  recorded: ProofRecord[],
-  expected: ProofContext[]
-): void {
-  expect(recorded.map(({ action, ids }) => ({ action, ids }))).toEqual(expected)
-  expect(recorded.every((item) => item.proof.length > 0)).toBe(true)
-  expect(new Set(recorded.map((item) => item.proof)).size).toBe(expected.length)
 }
 
 async function chooseMode(editor: Locator, modeLabel: string): Promise<void> {
@@ -155,7 +83,7 @@ async function chooseMode(editor: Locator, modeLabel: string): Promise<void> {
 }
 
 /**
- * Region group create/update no longer use a step-up. Assert the browser
+ * Region group changes never use a step-up. Assert the browser
  * session alone authorizes the write: no verification dialog is shown and no
  * /api/verify request leaves the page.
  */
@@ -173,17 +101,23 @@ for (const width of [1440, 375]) {
     await page.setViewportSize({ width, height: 1000 })
     await loginAsRoot(page)
     const endpoint = await waitForEgressEndpoint(page)
-    const proofs = recordProxyProofs(page)
+    const stepUps = recordStepUps(page)
     const groupName = `synthetic-group-${width}-${randomUUID().slice(0, 6)}`
     await page.goto('/proxies')
-    await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+    await proxyTab(page, 'IP / Egress').click()
     const endpointRow = page
       .getByRole('row')
       .filter({ hasText: endpoint.source_key })
       .first()
     await expect(endpointRow).toBeVisible()
-    await page.getByRole('button', { name: 'Create region group', exact: true }).first().click()
-    const editor = page.getByRole('dialog', { name: 'Create region group', exact: true })
+    await page
+      .getByRole('button', { name: 'Create region group', exact: true })
+      .first()
+      .click()
+    const editor = page.getByRole('dialog', {
+      name: 'Create region group',
+      exact: true,
+    })
     await expect(editor).toBeVisible()
     await editor.getByLabel('Name', { exact: true }).fill(groupName)
     await editor
@@ -214,10 +148,15 @@ for (const width of [1440, 375]) {
     expect(group!.endpoint_ids).toContain(endpoint.id)
     expect(group!.revision).toBeGreaterThanOrEqual(1)
     await page.reload()
-    await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+    await proxyTab(page, 'IP / Egress').click()
     await expect(page.getByText(groupName, { exact: true })).toBeVisible()
-    await page.getByRole('button', { name: `Edit group ${groupName}`, exact: true }).click()
-    const edit = page.getByRole('dialog', { name: 'Edit region group', exact: true })
+    await page
+      .getByRole('button', { name: `Edit group ${groupName}`, exact: true })
+      .click()
+    const edit = page.getByRole('dialog', {
+      name: 'Edit region group',
+      exact: true,
+    })
     await expect(edit).toBeVisible()
     await edit.getByLabel('Name', { exact: true }).fill(`${groupName}-edited`)
     const updateResponse = page.waitForResponse(
@@ -230,40 +169,48 @@ for (const width of [1440, 375]) {
     await expectNoStepUp(page)
     expect((await updateResponse).ok()).toBe(true)
     await expect(edit).toHaveCount(0)
-    const proofsBeforeDelete = proofs.length
-    await expect(page.getByText(`${groupName}-edited`, { exact: true })).toBeVisible()
+    await expect(
+      page.getByText(`${groupName}-edited`, { exact: true })
+    ).toBeVisible()
     const updated = await apiRequest<{ items: EgressGroupView[] }>(
       page,
       '/api/proxy/egress/groups',
       { params: { p: 1, page_size: 100 } }
     )
-    expect(updated.data?.items.find((item) => item.id === group!.id)).toMatchObject({
+    expect(
+      updated.data?.items.find((item) => item.id === group!.id)
+    ).toMatchObject({
       name: `${groupName}-edited`,
       endpoint_ids: [endpoint.id],
       revision: group!.revision + 1,
     })
-    await page.getByRole('button', { name: `Delete group ${groupName}-edited`, exact: true }).click()
+    await page
+      .getByRole('button', {
+        name: `Actions for ${groupName}-edited`,
+        exact: true,
+      })
+      .click()
+    await page
+      .getByRole('menuitem', {
+        name: `Delete group ${groupName}-edited`,
+        exact: true,
+      })
+      .click()
     const confirm = page.getByRole('alertdialog')
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
-    await verifyProxyAction(
-      page,
-      {
-        action: 'egress_group_delete',
-        ids: [Number(group!.id)],
-      },
-      false
-    )
-    await expect(page.getByText(`${groupName}-edited`, { exact: true })).toHaveCount(0)
-    expect(proofs.length).toBeGreaterThan(proofsBeforeDelete)
-    expectFreshProofs(proofs, [
-      { action: 'egress_group_delete', ids: [Number(group!.id)] },
-    ])
+    await expectNoStepUp(page)
+    await expect(
+      page.getByText(`${groupName}-edited`, { exact: true })
+    ).toHaveCount(0)
+    expect(stepUps).toEqual([])
     const remaining = await apiRequest<{ items: EgressGroupView[] }>(
       page,
       '/api/proxy/egress/groups',
       { params: { p: 1, page_size: 100 } }
     )
-    expect(remaining.data?.items.some((item) => item.id === group!.id)).toBe(false)
+    expect(remaining.data?.items.some((item) => item.id === group!.id)).toBe(
+      false
+    )
   })
 
   test(`egress channel policy ${width}: save, reopen, invalid input blocks PUT`, async ({
@@ -310,7 +257,10 @@ async function runChannelPolicy(
   await expect(row).toBeVisible()
   const open = async (): Promise<Locator> => {
     await row.getByRole('button', { name: 'Edit', exact: true }).click()
-    const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true })
+    const editor = page.getByRole('dialog', {
+      name: 'Edit Channel',
+      exact: true,
+    })
     await editor.getByRole('tab', { name: /Other Settings/ }).click()
     await expect(
       editor.getByRole('combobox', { name: 'Egress node policy' })
@@ -320,7 +270,10 @@ async function runChannelPolicy(
   let editor = await open()
   await chooseMode(editor, 'Avoid selected nodes or groups')
   await editor
-    .getByRole('combobox', { name: 'Egress nodes or region groups', exact: true })
+    .getByRole('combobox', {
+      name: 'Egress nodes or region groups',
+      exact: true,
+    })
     .click()
   const candidate = page
     .getByRole('option', { name: new RegExp(endpoint.source_key) })
@@ -328,7 +281,9 @@ async function runChannelPolicy(
   await expect(candidate).toBeVisible()
   await candidate.click()
   await page.keyboard.press('Escape')
-  await editor.getByRole('button', { name: 'Update Channel', exact: true }).click()
+  await editor
+    .getByRole('button', { name: 'Update Channel', exact: true })
+    .click()
   await expect(editor).toHaveCount(0)
   const stored = await apiRequest<{ setting: string }>(
     page,
@@ -359,7 +314,9 @@ async function runChannelPolicy(
     if (request.method() === 'PUT') updateRequests.push(request.url())
   }
   page.on('request', onRequest)
-  await editor.getByRole('button', { name: 'Update Channel', exact: true }).click()
+  await editor
+    .getByRole('button', { name: 'Update Channel', exact: true })
+    .click()
   await expect(editor.getByRole('alert').first()).toContainText(
     'Select at least one egress node or group'
   )
@@ -367,8 +324,10 @@ async function runChannelPolicy(
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
   page.off('request', onRequest)
   await page.goto('/proxies')
-  await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
-  await expect(page.getByText(endpoint.source_key, { exact: true }).first()).toBeVisible()
+  await proxyTab(page, 'IP / Egress').click()
+  await expect(
+    page.getByText(endpoint.source_key, { exact: true }).first()
+  ).toBeVisible()
   const testResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname ===

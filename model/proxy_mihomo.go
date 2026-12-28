@@ -305,181 +305,252 @@ func UpdateProxyMihomoSettings(ctx context.Context, input ProxyMihomoSettingsInp
 	return settings, nil
 }
 
-func SetProxyNodeEnabled(ctx context.Context, id int, enabled bool) (*ProxyNode, error) {
-	if id <= 0 {
-		return nil, ErrProxyInvalid
+// SetProxyNodeEnabledBatch enables or disables a set of nodes in one request.
+// Each node is applied independently: one bad or unsupported node reports its
+// own failure reason without rolling back the rest of the batch. Every enabled
+// node that needs a listener keeps the same allocation and readiness rules as
+// the single-node path, and successful nodes register their mihomo_node egress
+// endpoint so a synced group can route to them.
+func SetProxyNodeEnabledBatch(ctx context.Context, ids []int, enabled bool) (created []ProxyNode, failed map[int]string) {
+	failed = map[int]string{}
+	created = make([]ProxyNode, 0, len(ids))
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			failed[id] = ErrProxyInvalid.Error()
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		node, err := SetProxyNodeEnabled(ctx, id, enabled)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = ErrProxyNodeNotFound
+		}
+		if err != nil {
+			failed[id] = err.Error()
+			continue
+		}
+		if enabled {
+			if _, _, regErr := RegisterEgressEndpoint(ctx, EgressEndpointKindMihomoNode, strconv.Itoa(node.Id)); regErr != nil {
+				failed[id] = regErr.Error()
+				continue
+			}
+		}
+		created = append(created, *node)
 	}
+	return created, failed
+}
+
+// NodeSourceSubscriptionID returns the subscription a node came from, or 0.
+func NodeSourceSubscriptionID(node *ProxyNode) int {
+	if node == nil {
+		return 0
+	}
+	return node.SubscriptionId
+}
+
+// SetProxyNodeEnabled toggles one node or group as an exit of its own. The
+// fronts it dials through stay as they are; the engine plan adds them.
+func SetProxyNodeEnabled(ctx context.Context, id int, enabled bool) (*ProxyNode, error) {
 	var node ProxyNode
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
-		if state.Lease != "" && state.LeaseUntil > time.Now().Unix() {
-			return ErrProxyMihomoBusy
-		}
-		state.Lease, state.LeaseUntil = "", 0
-		settings, err := loadProxyMihomoSettings(tx)
-		if err != nil {
-			return err
-		}
-		if enabled && !settings.Enabled() {
-			return ErrProxyMihomoDisabled
-		}
-		if err := lockForUpdate(tx).First(&node, id).Error; err != nil {
-			return err
-		}
-		if enabled && !node.Supported {
-			return ErrProxyInvalid
-		}
-		var managed Proxy
-		found := tx.Where("node_id = ?", id).First(&managed).Error
-		if found != nil && !errors.Is(found, gorm.ErrRecordNotFound) {
-			return ErrProxyStorage
-		}
-		if !enabled && found == nil {
-			var references int64
-			if tx.Model(&Proxy{}).Where("backup_proxy_id = ?", managed.Id).Count(&references).Error != nil {
-				return ErrProxyStorage
-			}
-			if references > 0 {
-				return ErrProxyInUse
-			}
-			if tx.Migrator().HasTable(&Account{}) {
-				if tx.Model(&Account{}).Where("proxy_id = ?", managed.Id).Count(&references).Error != nil {
-					return ErrProxyStorage
-				}
-				if references > 0 {
-					return ErrProxyInUse
-				}
-			}
-		}
-		if enabled && node.ListenerPort == nil {
-			var ports []int
-			// Retain allocations on retired nodes too: an old suspended client
-			// must never connect to a different node on a recycled port.
-			if tx.Unscoped().Model(&ProxyNode{}).Where("listener_port IS NOT NULL").Pluck("listener_port", &ports).Error != nil {
-				return ErrProxyStorage
-			}
-			used := make(map[int]bool, len(ports))
-			for _, port := range ports {
-				used[port] = true
-			}
-			for port := settings.PortBase; port <= 65535; port++ {
-				if !used[port] {
-					node.ListenerPort = &port
-					break
-				}
-			}
-			if node.ListenerPort == nil {
-				return ErrProxyInvalid
-			}
-		}
-		if enabled && found != nil {
-			// Local mode keeps one stable listener identity derived from the shared
-			// sealed envelope; it never rotates the password on enable.
-			var username, password string
-			if settings.IsLocalController() {
-				stored, readErr := readLocalMihomoSecret(tx)
-				if readErr != nil {
-					return readErr
-				}
-				if stored == "" {
-					generated, genErr := common.GenerateRandomCharsKey(48)
-					if genErr != nil {
-						return ErrProxyStorage
-					}
-					stored, readErr = LocalMihomoSharedSecretInTx(tx, generated)
-					clear([]byte(generated))
-					if readErr != nil {
-						return readErr
-					}
-				}
-				secret, openErr := OpenLocalMihomoSharedSecret(stored)
-				if openErr != nil {
-					return openErr
-				}
-				var credErr error
-				username, password, credErr = LocalListenerCredentials(node.Id, string(secret))
-				clear(secret)
-				if credErr != nil {
-					return credErr
-				}
-			} else {
-				var genErr error
-				username = "node-" + strconv.Itoa(node.Id)
-				password, genErr = common.GenerateRandomCharsKey(48)
-				if genErr != nil {
-					return ErrProxyStorage
-				}
-			}
-			initialStatus := "disabled"
-			if settings.IsLocalController() {
-				initialStatus = "active"
-			}
-			name := "mihomo-node-" + strconv.Itoa(node.Id)
-			proxy, err := CreateProxyTx(tx, ProxyInput{Name: &name, Protocol: common.GetPointer("socks5"), Host: &settings.ListenHost,
-				Port: node.ListenerPort, Username: &username, Password: &password, Status: &initialStatus})
-			if err != nil {
-				return err
-			}
-			if tx.Model(proxy).Update("node_id", id).Error != nil {
-				return ErrProxyStorage
-			}
-		} else if found == nil {
-			if enabled {
-				nextStatus := "disabled"
-				if settings.IsLocalController() {
-					nextStatus = "active"
-				}
-				if tx.Model(&managed).Updates(map[string]any{"host": settings.ListenHost, "port": *node.ListenerPort, "status": nextStatus}).Error != nil {
-					return ErrProxyStorage
-				}
-				if settings.IsLocalController() {
-					stored, readErr := readLocalMihomoSecret(tx)
-					if readErr != nil {
-						return readErr
-					}
-					if stored != "" {
-						secret, openErr := OpenLocalMihomoSharedSecret(stored)
-						if openErr != nil {
-							return openErr
-						}
-						identityErr := ensureLocalListenerIdentity(tx, &managed, string(secret))
-						clear(secret)
-						if identityErr != nil {
-							return identityErr
-						}
-					}
-				}
-			} else if tx.Model(&managed).Updates(map[string]any{"password": "", "name_key": nil, "node_id": nil, "status": "disabled"}).Error != nil || tx.Delete(&managed).Error != nil {
-				return ErrProxyStorage
-			}
-		}
-		node.Enabled, node.SyncError = enabled, ""
-		node.SyncStatus = "disabled"
-		if enabled {
-			if settings.IsLocalController() {
-				node.SyncStatus = "synced"
-			} else {
-				node.SyncStatus = "pending"
-			}
-		}
-		node.UpdatedTime = time.Now().Unix()
-		if state.Generation == math.MaxInt64 || tx.Save(&node).Error != nil {
-			return ErrProxyStorage
-		}
-		state.Generation++
-		if settings.IsLocalController() {
-			if bumpSyncTopic(tx, SyncTopicEgress) != nil {
-				return ErrProxyStorage
-			}
-		}
-		if !enabled {
-			ClearLocalMihomoNodeReady(id)
-		}
-		return nil
+		var err error
+		node, err = setProxyNodeEnabledTx(tx, state, id, enabled)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &node, nil
+}
+
+// ProxyPlanTransaction runs a change to stored nodes or groups that alters what
+// the engines must run. It takes the plan state before any row, in the same
+// order as enabling a node, and tells every instance to load the new plan.
+func ProxyPlanTransaction(ctx context.Context, apply func(*gorm.DB) error) error {
+	return proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
+		if err := apply(tx); err != nil {
+			return err
+		}
+		if state.Generation == math.MaxInt64 || bumpSyncTopic(tx, SyncTopicEgress) != nil {
+			return ErrProxyStorage
+		}
+		state.Generation++
+		return nil
+	})
+}
+
+func setProxyNodeEnabledTx(tx *gorm.DB, state *proxyMihomoState, id int, enabled bool) (ProxyNode, error) {
+	var node ProxyNode
+	if id <= 0 {
+		return node, ErrProxyInvalid
+	}
+	if state.Lease != "" && state.LeaseUntil > time.Now().Unix() {
+		return node, ErrProxyMihomoBusy
+	}
+	state.Lease, state.LeaseUntil = "", 0
+	settings, err := loadProxyMihomoSettings(tx)
+	if err != nil {
+		return node, err
+	}
+	if enabled && !settings.Enabled() {
+		return node, ErrProxyMihomoDisabled
+	}
+	if err := lockForUpdate(tx).First(&node, id).Error; err != nil {
+		return node, err
+	}
+	if enabled && !node.Supported {
+		return node, ErrProxyInvalid
+	}
+	var managed Proxy
+	found := tx.Where("node_id = ?", id).First(&managed).Error
+	if found != nil && !errors.Is(found, gorm.ErrRecordNotFound) {
+		return node, ErrProxyStorage
+	}
+	if !enabled && found == nil {
+		var references int64
+		if tx.Model(&Proxy{}).Where("backup_proxy_id = ?", managed.Id).Count(&references).Error != nil {
+			return node, ErrProxyStorage
+		}
+		if references > 0 {
+			return node, ErrProxyInUse
+		}
+		if tx.Migrator().HasTable(&Account{}) {
+			if tx.Model(&Account{}).Where("proxy_id = ?", managed.Id).Count(&references).Error != nil {
+				return node, ErrProxyStorage
+			}
+			if references > 0 {
+				return node, ErrProxyInUse
+			}
+		}
+	}
+	if enabled && node.ListenerPort == nil {
+		var ports []int
+		// Retain allocations on retired nodes too: an old suspended client
+		// must never connect to a different node on a recycled port.
+		if tx.Unscoped().Model(&ProxyNode{}).Where("listener_port IS NOT NULL").Pluck("listener_port", &ports).Error != nil {
+			return node, ErrProxyStorage
+		}
+		used := make(map[int]bool, len(ports))
+		for _, port := range ports {
+			used[port] = true
+		}
+		for port := settings.PortBase; port <= 65535; port++ {
+			if !used[port] {
+				node.ListenerPort = &port
+				break
+			}
+		}
+		if node.ListenerPort == nil {
+			return node, ErrProxyInvalid
+		}
+	}
+	if enabled && found != nil {
+		// Local mode keeps one stable listener identity derived from the shared
+		// sealed envelope; it never rotates the password on enable.
+		var username, password string
+		if settings.IsLocalController() {
+			stored, readErr := readLocalMihomoSecret(tx)
+			if readErr != nil {
+				return node, readErr
+			}
+			if stored == "" {
+				generated, genErr := common.GenerateRandomCharsKey(48)
+				if genErr != nil {
+					return node, ErrProxyStorage
+				}
+				stored, readErr = LocalMihomoSharedSecretInTx(tx, generated)
+				clear([]byte(generated))
+				if readErr != nil {
+					return node, readErr
+				}
+			}
+			secret, openErr := OpenLocalMihomoSharedSecret(stored)
+			if openErr != nil {
+				return node, openErr
+			}
+			var credErr error
+			username, password, credErr = LocalListenerCredentials(node.Id, string(secret))
+			clear(secret)
+			if credErr != nil {
+				return node, credErr
+			}
+		} else {
+			var genErr error
+			username = "node-" + strconv.Itoa(node.Id)
+			password, genErr = common.GenerateRandomCharsKey(48)
+			if genErr != nil {
+				return node, ErrProxyStorage
+			}
+		}
+		initialStatus := "disabled"
+		if settings.IsLocalController() {
+			initialStatus = "active"
+		}
+		name := "mihomo-node-" + strconv.Itoa(node.Id)
+		proxy, err := CreateProxyTx(tx, ProxyInput{Name: &name, Protocol: common.GetPointer("socks5"), Host: &settings.ListenHost,
+			Port: node.ListenerPort, Username: &username, Password: &password, Status: &initialStatus})
+		if err != nil {
+			return node, err
+		}
+		if tx.Model(proxy).Update("node_id", id).Error != nil {
+			return node, ErrProxyStorage
+		}
+	} else if found == nil {
+		if enabled {
+			nextStatus := "disabled"
+			if settings.IsLocalController() {
+				nextStatus = "active"
+			}
+			if tx.Model(&managed).Updates(map[string]any{"host": settings.ListenHost, "port": *node.ListenerPort, "status": nextStatus}).Error != nil {
+				return node, ErrProxyStorage
+			}
+			if settings.IsLocalController() {
+				stored, readErr := readLocalMihomoSecret(tx)
+				if readErr != nil {
+					return node, readErr
+				}
+				if stored != "" {
+					secret, openErr := OpenLocalMihomoSharedSecret(stored)
+					if openErr != nil {
+						return node, openErr
+					}
+					identityErr := ensureLocalListenerIdentity(tx, &managed, string(secret))
+					clear(secret)
+					if identityErr != nil {
+						return node, identityErr
+					}
+				}
+			}
+		} else if tx.Model(&managed).Updates(map[string]any{"password": "", "name_key": nil, "node_id": nil, "status": "disabled"}).Error != nil || tx.Delete(&managed).Error != nil {
+			return node, ErrProxyStorage
+		}
+	}
+	node.Enabled, node.SyncError = enabled, ""
+	node.SyncStatus = "disabled"
+	if enabled {
+		if settings.IsLocalController() {
+			node.SyncStatus = "synced"
+		} else {
+			node.SyncStatus = "pending"
+		}
+	}
+	node.UpdatedTime = time.Now().Unix()
+	if state.Generation == math.MaxInt64 || tx.Save(&node).Error != nil {
+		return node, ErrProxyStorage
+	}
+	state.Generation++
+	if settings.IsLocalController() {
+		if bumpSyncTopic(tx, SyncTopicEgress) != nil {
+			return node, ErrProxyStorage
+		}
+	}
+	if !enabled {
+		ClearLocalMihomoNodeReady(id)
+	}
+	return node, nil
 }
 
 // ProxyMihomoSnapshot owns the exact configuration and encrypted node/proxy
@@ -610,7 +681,7 @@ func FinishProxyMihomoLocalSync(ctx context.Context, snapshot *ProxyMihomoSnapsh
 	epoch := LocalMihomoEpoch(snapshot.Settings)
 	conflict := false
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
-		if state.Lease != snapshot.Lease || state.Generation != snapshot.Generation || state.LeaseUntil <= time.Now().Unix() {
+		if state.Lease != snapshot.Lease || state.LeaseUntil <= time.Now().Unix() {
 			return ErrProxyConflict
 		}
 		state.Lease, state.LeaseUntil = "", 0
@@ -624,7 +695,9 @@ func FinishProxyMihomoLocalSync(ctx context.Context, snapshot *ProxyMihomoSnapsh
 			lockForUpdate(tx).Where("node_id IS NOT NULL").Order("id").Limit(2001).Find(&proxies).Error != nil {
 			return ErrProxyStorage
 		}
-		conflict = *settings != snapshot.Settings || len(nodes) != len(snapshot.Nodes) || len(proxies) != len(snapshot.Proxies)
+		// An import or a new group choice during the sync moves the generation on.
+		// The owner still releases its lease; its result counts as changed.
+		conflict = state.Generation != snapshot.Generation || *settings != snapshot.Settings || len(nodes) != len(snapshot.Nodes) || len(proxies) != len(snapshot.Proxies)
 		for i := range nodes {
 			if conflict {
 				break
@@ -711,7 +784,7 @@ func FinishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, f
 	}
 	conflict := false
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
-		if state.Lease != snapshot.Lease || state.Generation != snapshot.Generation || state.LeaseUntil <= time.Now().Unix() {
+		if state.Lease != snapshot.Lease || state.LeaseUntil <= time.Now().Unix() {
 			return ErrProxyConflict
 		}
 		state.Lease, state.LeaseUntil = "", 0
@@ -725,7 +798,9 @@ func FinishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, f
 			lockForUpdate(tx).Where("node_id IS NOT NULL").Order("id").Limit(2001).Find(&proxies).Error != nil {
 			return ErrProxyStorage
 		}
-		conflict = *settings != snapshot.Settings || len(nodes) != len(snapshot.Nodes) || len(proxies) != len(snapshot.Proxies)
+		// An import or a new group choice during the sync moves the generation on.
+		// The owner still releases its lease; its result counts as changed.
+		conflict = state.Generation != snapshot.Generation || *settings != snapshot.Settings || len(nodes) != len(snapshot.Nodes) || len(proxies) != len(snapshot.Proxies)
 		for i := range nodes {
 			if conflict {
 				break

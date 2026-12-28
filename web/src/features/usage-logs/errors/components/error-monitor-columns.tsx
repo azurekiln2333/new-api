@@ -17,11 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
+import { FileSearch } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { TruncatedCell } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatNumber } from '@/lib/format'
@@ -151,15 +157,28 @@ export function useErrorMonitorColumns(
         id: 'evidence',
         header: t('Evidence'),
         enableHiding: false,
-        cell: ({ row }) => (
-          <Button
-            variant='ghost'
-            size='sm'
-            onClick={() => onDetails(row.original)}
-          >
-            {t('View evidence')}
-          </Button>
-        ),
+        cell: ({ row }) => {
+          const label = t('View evidence')
+          return (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='icon-sm'
+                    aria-label={label}
+                    className='text-muted-foreground'
+                    onClick={() => onDetails(row.original)}
+                  />
+                }
+              >
+                <FileSearch className='size-4' aria-hidden='true' />
+              </TooltipTrigger>
+              <TooltipContent>{label}</TooltipContent>
+            </Tooltip>
+          )
+        },
         meta: { label: t('Evidence') },
       },
     ],

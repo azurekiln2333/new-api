@@ -34,19 +34,12 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
-import { RowIconActionButton } from '@/components/data-table/core/row-icon-actions'
-import { Button } from '@/components/ui/button'
+import { DataTableRowActionMenu, RowIconButton } from '@/components/data-table'
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import type { AdminUserManageAction } from '@/features/auth/secure-verification'
 import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dialogs/user-subscriptions-dialog'
 import { canManageUserTarget, hasPermission } from '@/lib/admin-permissions'
@@ -224,40 +217,34 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
       {canEditRow && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant='ghost'
-                size='icon-sm'
-                onClick={handleEdit}
-                aria-label={t('Edit')}
-              />
-            }
-          >
-            <Pencil />
-          </TooltipTrigger>
-          <TooltipContent>{t('Edit')}</TooltipContent>
-        </Tooltip>
+        <RowIconButton
+          label={t('Edit')}
+          tooltip={t('Edit')}
+          blocked={false}
+          icon={<Pencil aria-hidden='true' />}
+          onSelect={handleEdit}
+        />
       )}
 
       {canManageStatus &&
         (isDisabled ? (
-          <RowIconActionButton
+          <RowIconButton
             label={t('Enable')}
+            tooltip={t('Enable')}
+            blocked={managingStatus}
+            pending={managingStatus}
             icon={<Power aria-hidden='true' />}
-            loading={managingStatus}
-            className='text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
-            onClick={() => void handleManage('enable')}
+            onSelect={() => void handleManage('enable')}
           />
         ) : (
-          <RowIconActionButton
+          <RowIconButton
             label={t('Disable')}
+            tooltip={isRoot ? t('Cannot disable the root user') : t('Disable')}
+            blocked={managingStatus || isRoot}
+            pending={managingStatus}
+            destructive
             icon={<PowerOff aria-hidden='true' />}
-            loading={managingStatus}
-            disabled={isRoot}
-            className='text-destructive hover:text-destructive'
-            onClick={() => void handleManage('disable')}
+            onSelect={() => void handleManage('disable')}
           />
         ))}
 

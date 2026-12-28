@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
 import { createServer } from 'node:http'
+
+import { expect, test, type Page } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
@@ -91,7 +92,9 @@ async function readKeys(page: Page, channelId: number) {
   return response.data?.keys ?? []
 }
 
-test('per-Key and all-Key selection only change visible models, and a successful save closes the dialog', async ({ page }) => {
+test('per-Key and all-Key selection only change visible models, and a successful save closes the dialog', async ({
+  page,
+}) => {
   const { provider, port } = await startProvider()
   let channelId: number | undefined
   const channelName = `e2e-multikey-select-${Date.now()}`
@@ -126,7 +129,9 @@ test('per-Key and all-Key selection only change visible models, and a successful
     ).not.toBeChecked()
 
     // A per-Key Select all adds only the models that pass the search filter.
-    await first.getByRole('textbox', { name: search, exact: true }).fill('alpha')
+    await first
+      .getByRole('textbox', { name: search, exact: true })
+      .fill('alpha')
     await first.getByRole('button', { name: 'Select all', exact: true }).click()
     await expect(
       first.getByRole('checkbox', { name: 'alpha-one', exact: true })
@@ -164,7 +169,9 @@ test('per-Key and all-Key selection only change visible models, and a successful
     await second
       .getByRole('textbox', { name: search, exact: true })
       .fill('beta-one')
-    await toolbar.getByRole('button', { name: 'Select all', exact: true }).click()
+    await toolbar
+      .getByRole('button', { name: 'Select all', exact: true })
+      .click()
     await expect(
       second.getByRole('checkbox', { name: 'beta-one', exact: true })
     ).toBeChecked()
@@ -234,7 +241,10 @@ test('per-Key and all-Key selection only change visible models, and a successful
     await page.reload()
     await openManager(page, channelName)
     await expect(
-      page.getByRole('dialog', { name: 'Sync models from upstream', exact: true })
+      page.getByRole('dialog', {
+        name: 'Sync models from upstream',
+        exact: true,
+      })
     ).toHaveCount(0)
     for (const [keyId, expected] of Object.entries(expectedByKey)) {
       const current = (await readKeys(page, channelId)).find(
@@ -246,13 +256,17 @@ test('per-Key and all-Key selection only change visible models, and a successful
     if (channelId) {
       await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
     }
+    // The gateway may hold a keep-alive connection, which close() waits for.
+    provider.closeAllConnections()
     await new Promise<void>((resolve, reject) =>
       provider.close((error) => (error ? reject(error) : resolve()))
     )
   }
 })
 
-test('a failed save keeps the sync dialog open with its error and selection', async ({ page }) => {
+test('a failed save keeps the sync dialog open with its error and selection', async ({
+  page,
+}) => {
   const { provider, port } = await startProvider()
   let channelId: number | undefined
   const channelName = `e2e-multikey-select-fail-${Date.now()}`
@@ -313,13 +327,17 @@ test('a failed save keeps the sync dialog open with its error and selection', as
     if (channelId) {
       await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
     }
+    // The gateway may hold a keep-alive connection, which close() waits for.
+    provider.closeAllConnections()
     await new Promise<void>((resolve, reject) =>
       provider.close((error) => (error ? reject(error) : resolve()))
     )
   }
 })
 
-test('a real batch model fetch overwrites by default and appends after switching the mode', async ({ page }) => {
+test('a real batch model fetch overwrites by default and appends after switching the mode', async ({
+  page,
+}) => {
   const { provider, port } = await startProvider()
   let channelId: number | undefined
   const channelName = `e2e-multikey-mode-${Date.now()}`
@@ -379,8 +397,12 @@ test('a real batch model fetch overwrites by default and appends after switching
       name: `Models for Key ${secondKey.id}`,
       exact: true,
     })
-    await first.getByRole('checkbox', { name: 'alpha-one', exact: true }).check()
-    await second.getByRole('checkbox', { name: 'beta-one', exact: true }).check()
+    await first
+      .getByRole('checkbox', { name: 'alpha-one', exact: true })
+      .check()
+    await second
+      .getByRole('checkbox', { name: 'beta-one', exact: true })
+      .check()
     await sync.getByRole('button', { name: 'Apply', exact: true }).click()
     await expect(sync).toHaveCount(0)
 
@@ -389,9 +411,9 @@ test('a real batch model fetch overwrites by default and appends after switching
     expect(replaced.find((entry) => entry.id === firstKey.id)?.models).toEqual([
       'alpha-one',
     ])
-    expect(replaced.find((entry) => entry.id === secondKey.id)?.models).toEqual([
-      'beta-one',
-    ])
+    expect(replaced.find((entry) => entry.id === secondKey.id)?.models).toEqual(
+      ['beta-one']
+    )
 
     // Reopening starts from replace again and the previous selection is gone.
     const reopenedManager = await openManager(page, channelName)
@@ -441,14 +463,15 @@ test('a real batch model fetch overwrites by default and appends after switching
       'alpha-one',
       'alpha-two',
     ])
-    expect(appended.find((entry) => entry.id === secondKey.id)?.models).toEqual([
-      'beta-one',
-      'beta-two',
-    ])
+    expect(appended.find((entry) => entry.id === secondKey.id)?.models).toEqual(
+      ['beta-one', 'beta-two']
+    )
   } finally {
     if (channelId) {
       await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
     }
+    // The gateway may hold a keep-alive connection, which close() waits for.
+    provider.closeAllConnections()
     await new Promise<void>((resolve, reject) =>
       provider.close((error) => (error ? reject(error) : resolve()))
     )

@@ -353,7 +353,7 @@ test.each([false, true])(
 )
 
 test.each([false, true])(
-  'disabled unused redemption codes retain inline and menu editing (mobile=%s)',
+  'disabled unused redemption codes retain inline editing (mobile=%s)',
   async (mobile) => {
     const user = userEvent.setup()
     const row = await renderRedemptionsPage(mobile, {
@@ -361,10 +361,7 @@ test.each([false, true])(
       status: 2,
     })
     expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled()
-    await user.click(within(row).getByRole('button', { name: 'Open menu' }))
-    const edit = await screen.findByRole('menuitem', { name: 'Edit' })
-    expect(edit).not.toHaveAttribute('aria-disabled', 'true')
-    await user.click(edit)
+    await user.click(within(row).getByRole('button', { name: 'Edit' }))
     expect(
       await screen.findByRole('dialog', { name: 'Update Redemption Code' })
     ).toBeVisible()
@@ -432,10 +429,10 @@ test.each([false, true])(
       within(menu)
         .getAllByRole('menuitem')
         .map((action) => action.textContent)
-    ).toEqual(['Edit', 'Enable', 'Download', 'Delete'])
+    ).toEqual(['Enable', 'Download', 'Delete'])
     expect(
-      within(menu).getByRole('menuitem', { name: 'Edit' })
-    ).toHaveAttribute('aria-disabled', 'true')
+      within(menu).queryByRole('menuitem', { name: 'Edit' })
+    ).not.toBeInTheDocument()
     expect(
       within(menu).getByRole('menuitem', { name: 'Enable' })
     ).toHaveAttribute('aria-disabled', 'true')
@@ -476,7 +473,7 @@ test.each([false, true])(
     expect(
       within(menu).getByRole('menuitem', { name: 'Disable' })
     ).not.toHaveAttribute('aria-disabled', 'true')
-    await user.click(within(menu).getByRole('menuitem', { name: 'Edit' }))
+    await user.click(within(row).getByRole('button', { name: 'Edit' }))
     const dialog = await screen.findByRole('dialog', {
       name: 'Update Redemption Code',
     })

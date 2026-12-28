@@ -39,6 +39,13 @@ export const STATIC_I18N_KEYS = [
   // Storage retention validation errors returned by the backend.
   'Retention must be a whole number of days between 0 and 36500',
   'Request content limit must be between 256 and 134217728 bytes',
+  // What to do about a credential that is not in use, picked by its status.
+  'Sign in to this account again on the CPA server, then refresh its usage.',
+  'Sign in again or replace the credential, then refresh its usage.',
+  'Nothing to do: the account is used again once the cooldown ends.',
+  'Nothing to do: the account is used again once its quota resets.',
+  'Check this account on the CPA server, then refresh its usage.',
+  'Test the account. If it keeps failing, replace the credential or check its proxy.',
   // Channel capability labels and validation messages passed to t() dynamically.
   'Inherit existing routing',
   'Chat Completions only',

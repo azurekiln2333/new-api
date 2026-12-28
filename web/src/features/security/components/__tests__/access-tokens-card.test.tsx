@@ -248,7 +248,9 @@ describe('access tokens card', () => {
     })
     const client = renderCard()
     const edit = await screen.findByRole('button', { name: 'Edit' })
-    expect(edit).toBeDisabled()
+    // focusableWhenDisabled keeps the button focusable so its tooltip still
+    // explains why the action is unavailable; it reports aria-disabled.
+    expect(edit).toHaveAttribute('aria-disabled', 'true')
     failCatalog(new Error('offline'))
     await waitFor(() =>
       expect(
@@ -256,7 +258,10 @@ describe('access tokens card', () => {
           ?.status
       ).toBe('error')
     )
-    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Edit' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
   })
 
   it('shows an empty state when there are no tokens', async () => {

@@ -26,12 +26,9 @@ import { useTranslation } from 'react-i18next'
 import {
   DataTablePage,
   DataTableBulkActions,
+  RowIconActions,
   useDataTable,
 } from '@/components/data-table'
-import {
-  RowIconActionButton,
-  RowIconActions,
-} from '@/components/data-table/core/row-icon-actions'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -187,27 +184,35 @@ export function VendorsTable() {
       enableHiding: false,
       size: 100,
       cell: ({ row }) => (
-        <RowIconActions>
-          <RowIconActionButton
-            label={t('Edit')}
-            icon={<Pencil aria-hidden='true' />}
-            onClick={() => {
-              setCurrentVendor(row.original)
-              setOpen('update-vendor')
-            }}
-          />
-          <RowIconActionButton
-            label={t('Delete')}
-            icon={<Trash2 aria-hidden='true' />}
-            className='text-destructive hover:text-destructive'
-            onClick={() =>
-              setOperation({
-                action: 'delete',
-                vendor_ids: [row.original.id],
-              })
-            }
-          />
-        </RowIconActions>
+        <RowIconActions
+          menuLabel={t('Open menu')}
+          actions={[
+            {
+              id: 'edit',
+              label: t('Edit'),
+              icon: <Pencil className='size-4' aria-hidden='true' />,
+              onSelect: () => {
+                setCurrentVendor(row.original)
+                setOpen('update-vendor')
+              },
+            },
+            {
+              id: 'delete',
+              label: t('Delete'),
+              icon: (
+                <Trash2
+                  className='text-destructive size-4'
+                  aria-hidden='true'
+                />
+              ),
+              onSelect: () =>
+                setOperation({
+                  action: 'delete',
+                  vendor_ids: [row.original.id],
+                }),
+            },
+          ]}
+        />
       ),
     },
   ]

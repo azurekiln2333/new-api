@@ -4,6 +4,7 @@ import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { SHOWN_IN_PLACE } from '@/lib/query-client'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { cn } from '@/lib/utils'
 
@@ -87,7 +88,7 @@ export function CpaRowUsageCell(props: {
     refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    meta: { errorToast: false },
+    meta: SHOWN_IN_PLACE,
   })
 
   const error = usage.error ? AuthOperationError.from(usage.error) : null

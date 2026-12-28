@@ -147,8 +147,12 @@ it('shows the edit and status icons plus the action menu on root’s own row', a
   )
   expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
   // The status toggle moved out of the menu; it stays disabled for the root
-  // row because root cannot be disabled.
-  expect(screen.getByRole('button', { name: 'Disable' })).toBeDisabled()
+  // row because root cannot be disabled. focusableWhenDisabled keeps the
+  // button focusable so its tooltip explains why; it reports aria-disabled.
+  expect(screen.getByRole('button', { name: 'Disable' })).toHaveAttribute(
+    'aria-disabled',
+    'true'
+  )
   await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
   // Bindings and subscriptions stay available; the destructive entry remains
   // disabled for the root row, and the status toggle no longer lives in the

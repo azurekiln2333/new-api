@@ -18,18 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
-import { Power, PowerOff, Pencil, Edit } from 'lucide-react'
+import { Power, PowerOff, Pencil, Tag } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
-import {
-  RowIconActionButton,
-  RowIconActions,
-} from '@/components/data-table/core/row-icon-actions'
-import {
-  DropdownMenuItem,
-  DropdownMenuShortcut,
-} from '@/components/ui/dropdown-menu'
+import { RowIconActions } from '@/components/data-table'
 
 import { handleEnableTagChannels, handleDisableTagChannels } from '../lib'
 import type { Channel } from '../types'
@@ -66,35 +58,35 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
   }
 
   return (
-    <RowIconActions>
-      <RowIconActionButton
-        label={t('Edit Tag')}
-        icon={<Edit aria-hidden='true' />}
-        onClick={handleEditTag}
-      />
-      <RowIconActionButton
-        label={t('Batch Edit')}
-        icon={<Pencil aria-hidden='true' />}
-        onClick={handleBatchEdit}
-      />
-
-      <DataTableRowActionMenu ariaLabel={t('Open menu')}>
-        {/* Enable All */}
-        <DropdownMenuItem onClick={handleEnableAll}>
-          {t('Enable All')}
-          <DropdownMenuShortcut>
-            <Power size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-
-        {/* Disable All */}
-        <DropdownMenuItem onClick={handleDisableAll}>
-          {t('Disable All')}
-          <DropdownMenuShortcut>
-            <PowerOff size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-      </DataTableRowActionMenu>
-    </RowIconActions>
+    <RowIconActions
+      menuLabel={t('Open menu')}
+      actions={[
+        {
+          id: 'edit-tag',
+          label: t('Edit Tag'),
+          icon: <Tag className='size-4' aria-hidden='true' />,
+          onSelect: handleEditTag,
+        },
+        {
+          id: 'batch-edit',
+          label: t('Batch Edit'),
+          icon: <Pencil className='size-4' aria-hidden='true' />,
+          onSelect: handleBatchEdit,
+        },
+        {
+          id: 'enable-all',
+          label: t('Enable All'),
+          icon: <Power className='size-4' aria-hidden='true' />,
+          onSelect: handleEnableAll,
+        },
+        {
+          id: 'disable-all',
+          label: t('Disable All'),
+          icon: <PowerOff className='size-4' aria-hidden='true' />,
+          destructive: true,
+          onSelect: handleDisableAll,
+        },
+      ]}
+    />
   )
 }

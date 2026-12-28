@@ -613,7 +613,7 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
   let finish: (value: {
     data: {
       success: boolean
-      data: { fetched_at: number; five_hour: { utilization: number } }
+      data: { id: number; success: boolean; usage_snapshot: AccountUsage }[]
     }
   }) => void = () => undefined
   vi.spyOn(api, 'post').mockImplementation(
@@ -648,7 +648,16 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
     finish({
       data: {
         success: true,
-        data: { fetched_at: 10, five_hour: { utilization: 87 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: {
+              fetched_at: 10,
+              five_hour: { utilization: 87 },
+            },
+          },
+        ],
       },
     })
   })
@@ -670,7 +679,16 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
     finish({
       data: {
         success: true,
-        data: { fetched_at: 11, five_hour: { utilization: 88 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: {
+              fetched_at: 11,
+              five_hour: { utilization: 88 },
+            },
+          },
+        ],
       },
     })
   })
@@ -685,7 +703,16 @@ test('a newer server snapshot overrides a local refresh, and skipped pages keep 
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
-      data: { fetched_at: now + 15, five_hour: { utilization: 70 } },
+      data: [
+        {
+          id: 18,
+          success: true,
+          usage_snapshot: {
+            fetched_at: now + 15,
+            five_hour: { utilization: 70 },
+          },
+        },
+      ],
     },
   })
   const client = new QueryClient({
@@ -820,13 +847,25 @@ test('a same-second later refresh and a server reset win over the local estimate
     .mockResolvedValueOnce({
       data: {
         success: true,
-        data: { fetched_at: now, five_hour: { utilization: 70 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: { fetched_at: now, five_hour: { utilization: 70 } },
+          },
+        ],
       },
     })
     .mockResolvedValueOnce({
       data: {
         success: true,
-        data: { fetched_at: now, five_hour: { utilization: 71 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: { fetched_at: now, five_hour: { utilization: 71 } },
+          },
+        ],
       },
     })
   const client = new QueryClient({
@@ -891,7 +930,13 @@ test('a successful row refresh updates only the native list and preserves CPA ca
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
-      data: { fetched_at: 12, five_hour: { utilization: 15 } },
+      data: [
+        {
+          id: account.id,
+          success: true,
+          usage_snapshot: { fetched_at: 12, five_hour: { utilization: 15 } },
+        },
+      ],
     },
   })
   const client = new QueryClient({
@@ -945,7 +990,10 @@ test('a successful row refresh updates only the native list and preserves CPA ca
 test('changing the same root session aborts a row request and hides the late result', async () => {
   const signals: AbortSignal[] = []
   let finish: (value: {
-    data: { success: boolean; data: AccountUsage }
+    data: {
+      success: boolean
+      data: { id: number; success: boolean; usage_snapshot: AccountUsage }[]
+    }
   }) => void = () => undefined
   vi.spyOn(api, 'post').mockImplementation((_url, _body, options) => {
     if (options?.signal) signals.push(options.signal as AbortSignal)
@@ -982,7 +1030,13 @@ test('changing the same root session aborts a row request and hides the late res
     finish({
       data: {
         success: true,
-        data: { fetched_at: 13, five_hour: { utilization: 95 } },
+        data: [
+          {
+            id: account.id,
+            success: true,
+            usage_snapshot: { fetched_at: 13, five_hour: { utilization: 95 } },
+          },
+        ],
       },
     })
   })
@@ -1105,6 +1159,84 @@ test('editing metadata keeps raw numbers, explicit zero settings and a disabled 
   })
 })
 
+test('account details show a bound engine node by node name, never by listener id or port', async () => {
+  useAuthStore.getState().auth.setBundle({
+    access_token: 'synthetic-browser-access',
+    token_type: 'Bearer',
+    access_expires_at: 2100000000,
+    user: { id: 1, username: 'root', role: 100 },
+    session: {
+      sid: 'proxy-label-session',
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: 1,
+      last_active_at: 1,
+      expires_at: 2100000000,
+    },
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const path = String(url)
+    if (path === '/api/proxy/42') {
+      return {
+        data: {
+          success: true,
+          data: {
+            id: 42,
+            name: 'mihomo-node-11',
+            node_id: 11,
+            host: '127.0.0.1',
+            port: 17890,
+          },
+        },
+      }
+    }
+    if (path === '/api/proxy/subscriptions') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [{ id: 3, name: 'Synthetic subscription' }],
+            total: 1,
+          },
+        },
+      }
+    }
+    if (path === '/api/proxy/subscriptions/3/nodes') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [{ id: 11, name: 'Hong Kong 01' }],
+            total: 1,
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <AccountsDetailsDialog
+        account={{ ...account, proxy_id: 42 }}
+        onClose={vi.fn()}
+      />
+    </QueryClientProvider>
+  )
+  const dialog = screen.getByRole('dialog', { name: 'Account details' })
+  const proxyValue = await within(dialog).findByText('Proxy')
+  await waitFor(() =>
+    expect(proxyValue.nextElementSibling).toHaveTextContent('Hong Kong 01')
+  )
+  expect(dialog).not.toHaveTextContent('Engine listener')
+  expect(dialog).not.toHaveTextContent('17890')
+})
+
 test('account details expose scheduling settings and expiry without exposing credential values', () => {
   render(
     wrapper(
@@ -1136,6 +1268,51 @@ test('account details expose scheduling settings and expiry without exposing cre
     within(dialog).getByText('Proxy').nextElementSibling
   ).toHaveTextContent('Pending')
   expect(within(dialog).getByText(/9007199254740993/)).toBeVisible()
+})
+
+test('account details show the email only when it adds to the name, and metadata only when it holds something', () => {
+  render(
+    wrapper(
+      <AccountsDetailsDialog
+        account={{
+          ...account,
+          name: 'synthetic@example.com',
+          email: 'Synthetic@Example.com',
+          extra: {},
+          extra_json: '{}',
+        }}
+        onClose={vi.fn()}
+      />
+    )
+  )
+  const dialog = screen.getByRole('dialog', { name: 'Account details' })
+  // Name already says the email, so the Email row does not repeat it, and an
+  // empty metadata object keeps its section away.
+  expect(within(dialog).queryByText('Email')).toBeNull()
+  expect(within(dialog).queryByText('Metadata')).toBeNull()
+})
+
+test('account details keep a different email and a stored metadata document', () => {
+  render(
+    wrapper(
+      <AccountsDetailsDialog
+        account={{
+          ...account,
+          name: 'Synthetic Claude',
+          email: 'synthetic@example.com',
+          extra: { role: 'backup' },
+          extra_json: '{"role":"backup"}',
+        }}
+        onClose={vi.fn()}
+      />
+    )
+  )
+  const dialog = screen.getByRole('dialog', { name: 'Account details' })
+  expect(
+    within(dialog).getByText('Email').nextElementSibling
+  ).toHaveTextContent('synthetic@example.com')
+  expect(within(dialog).getByText('Metadata')).toBeVisible()
+  expect(within(dialog).getByText(/"role":"backup"/)).toBeVisible()
 })
 
 test('changing account type drops hidden credentials instead of submitting stale tokens', () => {
@@ -1227,13 +1404,8 @@ async function renderAccounts(
       wrapper(app)
     )
   )
-  if (localStorage.getItem('accounts:view-mode') === 'card') {
-    const first = fixture.items?.[0] ?? account
-    return screen.findByRole('button', {
-      name: `Details #${first.id}: ${first.name}`,
-    })
-  }
-  return screen.findByRole(mobile ? 'group' : 'row', {
+  const cards = mobile || localStorage.getItem('accounts:view-mode') === 'card'
+  return screen.findByRole(cards ? 'group' : 'row', {
     name: `Details #${options.items?.[0]?.id ?? account.id}: ${options.items?.[0]?.name ?? account.name}`,
   })
 }
@@ -1242,14 +1414,14 @@ test('accounts render the persisted card view, toggle the list view and open det
   const user = userEvent.setup()
   localStorage.setItem('accounts:view-mode', 'card')
   await renderAccounts(false)
-  // Card view renders the shared provider logo badge and no table rows.
-  const card = screen.getByRole('button', {
+  // Card view renders the platform logo and no table rows.
+  const card = screen.getByRole('group', {
     name: /^Details #17: Synthetic Claude$/,
   })
   expect(card).toBeVisible()
-  expect(card.querySelector('[data-slot="provider-badge"]')).not.toBeNull()
+  expect(within(card).getByRole('img', { name: 'Claude' })).toBeVisible()
   expect(screen.queryByRole('row')).not.toBeInTheDocument()
-  // The platform icon comes from the shared ProviderBadge (lobe icon), not a
+  // The platform icon is the shared lobe icon, not a
   // plain text cell.
   expect(
     screen.queryByRole('columnheader', { name: 'Platform' })
@@ -1265,7 +1437,7 @@ test('accounts render the persisted card view, toggle the list view and open det
   // Switching back to cards keeps the stored choice.
   await user.click(screen.getByRole('button', { name: 'Card view' }))
   expect(
-    await screen.findByRole('button', {
+    await screen.findByRole('group', {
       name: /^Details #17: Synthetic Claude$/,
     })
   ).toBeVisible()
@@ -1284,7 +1456,7 @@ test('clicking a card opens its details while controls inside the card do not', 
     },
   })
   await renderAccounts(false)
-  const card = await screen.findByRole('button', {
+  const card = await screen.findByRole('group', {
     name: /^Details #17: Synthetic Claude$/,
   })
   // A control inside the card handles its own click: selecting the row does
@@ -1358,6 +1530,29 @@ test('browser back and forward navigation cannot resurrect selections from anoth
   ).not.toBeInTheDocument()
 })
 
+test('going back restores the search the address had', async () => {
+  const user = userEvent.setup()
+  let history: { back: () => void } | undefined
+  await renderAccounts(false, {
+    onHistory: (value) => {
+      history = value
+    },
+  })
+  const lastRead = () =>
+    vi
+      .mocked(api.get)
+      .mock.calls.filter(([url]) => url === '/api/account/credentials')
+      .at(-1)?.[1]?.params
+  const search = () => screen.getByPlaceholderText('Filter by name...')
+  await user.type(search(), 'claude')
+  await waitFor(() => expect(lastRead()).toMatchObject({ keyword: 'claude' }))
+  await act(async () => {
+    history?.back()
+  })
+  await waitFor(() => expect(search()).toHaveValue(''))
+  expect(lastRead()).toMatchObject({ keyword: '' })
+})
+
 test('mounting never POSTs usage; a manual batch refresh aborts on viewer replacement and leaves another session cache untouched', async () => {
   const items = [17, 18, 19, 20, 21].map((id) => ({
     ...account,
@@ -1366,7 +1561,7 @@ test('mounting never POSTs usage; a manual batch refresh aborts on viewer replac
   }))
   const pending: {
     signal: AbortSignal
-    finish: (value: { data: { success: boolean; data: AccountUsage } }) => void
+    finish: (value: { data: { success: boolean; data: unknown } }) => void
   }[] = []
   const post = vi.spyOn(api, 'post').mockImplementation(
     (_url, _body, options) =>
@@ -1391,7 +1586,7 @@ test('mounting never POSTs usage; a manual batch refresh aborts on viewer replac
   await userEvent
     .setup()
     .click(screen.getByRole('button', { name: 'Refresh usage' }))
-  await waitFor(() => expect(pending).toHaveLength(4))
+  await waitFor(() => expect(pending).toHaveLength(1))
   vi.mocked(api.get).mockImplementation(async (url) => {
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [] } }
@@ -1412,15 +1607,29 @@ test('mounting never POSTs usage; a manual batch refresh aborts on viewer replac
       request.finish({
         data: {
           success: true,
-          data: { fetched_at: 100, five_hour: { utilization: 19 } },
+          data: [
+            { id: 17, success: true },
+            { id: 18, success: true },
+            { id: 19, success: true },
+            { id: 20, success: true },
+            { id: 21, success: true },
+          ],
         },
       })
     )
   })
   expect(
-    post.mock.calls.filter(([url]) => url === '/api/account/21/usage')
-  ).toHaveLength(0)
+    post.mock.calls.filter(
+      ([url]) => url === '/api/account/batch/refresh-usage'
+    )
+  ).toHaveLength(1)
+  expect(post.mock.calls[0]?.[1]).toEqual({
+    ids: [17, 18, 19, 20, 21],
+  })
   expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false)
+  // The aborted refresh neither reports a result nor stays in progress.
+  expect(screen.queryByText(/^Usage refreshed/)).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Refresh usage' })).toBeVisible()
 })
 
 test('an account usage conflict remains a reload instruction instead of a generic upstream error', async () => {
@@ -1444,7 +1653,11 @@ test('cancelling bulk credentials clears the JSON, clear-field list and validati
   const user = userEvent.setup()
   const row = await renderAccounts(false)
   await user.click(within(row).getByRole('checkbox'))
-  await user.click(screen.getByRole('button', { name: /^Update credentials$/ }))
+  const bulk = screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+  await user.click(within(bulk).getByRole('button', { name: 'More' }))
+  await user.click(
+    await screen.findByRole('menuitem', { name: 'Update credentials' })
+  )
   let dialog = screen.getByRole('dialog', { name: /^Update credentials$/ })
   fireEvent.change(within(dialog).getByLabelText('Credentials JSON'), {
     target: { value: '[' },
@@ -1459,7 +1672,10 @@ test('cancelling bulk credentials clears the JSON, clear-field list and validati
   )
   await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }))
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
-  await user.click(screen.getByRole('button', { name: /^Update credentials$/ }))
+  await user.click(within(bulk).getByRole('button', { name: 'More' }))
+  await user.click(
+    await screen.findByRole('menuitem', { name: 'Update credentials' })
+  )
   dialog = screen.getByRole('dialog', { name: /^Update credentials$/ })
   expect(within(dialog).getByLabelText('Credentials JSON')).toHaveValue('')
   expect(within(dialog).getByLabelText('Clear credential fields')).toHaveValue(
@@ -1527,7 +1743,7 @@ test('a CNB organization is an ordinary credentials row with its organization st
 test('the platform filter always offers CNB and requests platform=cnb', async () => {
   const user = userEvent.setup()
   await renderAccounts(false, { items: [cnbAccount], cnb: [cnbOrganization] })
-  await user.click(screen.getByRole('button', { name: 'Platform' }))
+  await user.click(screen.getByRole('button', { name: /^Platform/ }))
   await user.click(await screen.findByRole('option', { name: /^CNB/ }))
   await waitFor(() =>
     expect(
@@ -1556,66 +1772,76 @@ test('the accounts content keeps a single scrollable column instead of nested ta
   expect(column?.className).toContain('min-h-0 flex-1')
 })
 
-test('row and header actions use icon-plus-label or uniform icon-only buttons', async () => {
+test('header actions use icon-plus-label buttons and row actions live in the two-icon plus More cluster', async () => {
+  const user = userEvent.setup()
   await renderAccounts(false)
-  for (const name of [
-    'Refresh usage',
-    'CPA sources',
-    'Import accounts',
-    'Export accounts',
-    'Create account',
-  ]) {
+  for (const name of ['Refresh usage', 'Add credential']) {
     const button = screen.getByRole('button', { name })
     const icon = button.querySelector('svg')
     expect(icon).not.toBeNull()
     expect(icon).toHaveAttribute('aria-hidden', 'true')
     expect(button).toHaveTextContent(name)
   }
-  expect(screen.getByRole('button', { name: 'Create account' })).toHaveClass(
+  expect(screen.getByRole('button', { name: 'Add credential' })).toHaveClass(
     'bg-primary'
   )
-  for (const name of [
-    'Refresh usage',
-    'CPA sources',
-    'Import accounts',
-    'Export accounts',
-  ]) {
-    expect(screen.getByRole('button', { name })).toHaveClass('border-border')
+  expect(screen.getByRole('button', { name: 'Refresh usage' })).toHaveClass(
+    'border-border'
+  )
+  // One menu adds, whatever the way; the rest of the page actions stay apart.
+  await user.click(screen.getByRole('button', { name: 'Add credential' }))
+  for (const name of ['Local account', 'Import accounts', 'CPA source']) {
+    expect(screen.getByRole('menuitem', { name })).toBeVisible()
   }
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  )
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  expect(
+    screen.getAllByRole('menuitem').map((item) => item.textContent)
+  ).toEqual(['Export accounts'])
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  )
+
   const row = screen.getByRole('row', {
     name: 'Details #17: Synthetic Claude',
   })
-  const actionNames = [
+  const visibleActions = [
+    'Refresh usage for Synthetic Claude',
     'Edit',
+    'More actions for Synthetic Claude',
+  ]
+  const buttons = visibleActions.map((name) =>
+    within(row).getByRole('button', { name })
+  )
+  for (const button of buttons) {
+    expect(button.textContent).toBe('')
+    expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  }
+  const group = buttons[0].parentElement
+  expect(group).not.toBeNull()
+  const ordered = within(group as HTMLElement)
+    .getAllByRole('button')
+    .map((button) => button.getAttribute('aria-label'))
+  expect(ordered).toEqual(visibleActions)
+
+  await user.click(buttons[2])
+  for (const name of [
     'Test',
     'Change group',
     'Edit tags',
     'Pin',
     'Hide',
     'Delete',
-  ]
-  const buttons = actionNames.map((name) =>
-    within(row).getByRole('button', { name })
-  )
-  for (const button of buttons) {
-    expect(button.className.split(/\s+/)).toContain('size-8')
-    expect(button.textContent).toBe('')
-    expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  ]) {
+    expect(screen.getByRole('menuitem', { name })).toBeVisible()
   }
-  // Actions keep one DOM order per row with the destructive delete last.
-  const group = buttons[0].parentElement
-  expect(group).not.toBeNull()
-  const ordered = within(group as HTMLElement)
-    .getAllByRole('button')
-    .map((button) => button.getAttribute('aria-label'))
-  expect(ordered).toEqual(actionNames)
-  const last = buttons.at(-1)
-  expect(last).toBeDefined()
-  expect(last?.className).toContain('hover:text-destructive')
-  expect(buttons[0].className).not.toContain('hover:text-destructive')
 })
 
-test('CNB rows keep the Manage icon action in place of Test', async () => {
+test('CNB rows keep the Manage item in the row More menu', async () => {
   await renderAccounts(false, {
     items: [cnbAccount],
     cnb: [cnbOrganization],
@@ -1623,34 +1849,63 @@ test('CNB rows keep the Manage icon action in place of Test', async () => {
   const row = screen.getByRole('row', {
     name: 'Details #42: Synthetic CNB organization',
   })
-  const manageButton = within(row).getByRole('button', { name: 'Manage' })
-  expect(manageButton.className.split(/\s+/)).toContain('size-8')
-  expect(manageButton.textContent).toBe('')
-  expect(
-    within(row).queryByRole('button', { name: 'Test' })
-  ).not.toBeInTheDocument()
+  await userEvent.setup().click(
+    within(row).getByRole('button', {
+      name: 'More actions for Synthetic CNB organization',
+    })
+  )
+  expect(screen.getByRole('menuitem', { name: 'Manage' })).toBeVisible()
+  expect(screen.queryByRole('menuitem', { name: 'Test' })).toBeNull()
+})
+
+test('the bulk menu keeps every batch action', async () => {
+  const row = await renderAccounts(false)
+  const user = userEvent.setup()
+  await user.click(within(row).getByRole('checkbox'))
+  const bulk = screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+  for (const name of ['Batch edit', 'Refresh usage']) {
+    expect(within(bulk).getByRole('button', { name })).toBeVisible()
+  }
+  await user.click(within(bulk).getByRole('button', { name: 'More' }))
+  for (const name of [
+    'Pin',
+    'Unpin',
+    'Hide',
+    'Restore',
+    'Change group',
+    'Edit tags',
+    'Clear errors',
+    'Update credentials',
+    'Enable',
+    'Disable',
+    'Delete selected accounts',
+  ]) {
+    expect(screen.getByRole('menuitem', { name })).toBeVisible()
+  }
+  await user.click(screen.getByRole('menuitem', { name: 'Edit tags' }))
+  expect(await screen.findByRole('dialog', { name: 'Edit tags' })).toBeVisible()
 })
 
 test('mobile rows keep every icon action inside the card without horizontal overflow', async () => {
   const row = await renderAccounts(true)
-  const actions = [
+  const names = [
+    'Refresh usage for Synthetic Claude',
     'Edit',
+    'More actions for Synthetic Claude',
+  ]
+  const buttons = names.map((name) => within(row).getByRole('button', { name }))
+  for (const button of buttons) {
+    expect(button.textContent).toBe('')
+  }
+  await userEvent.setup().click(buttons[2])
+  for (const name of [
     'Test',
     'Change group',
     'Edit tags',
     'Pin',
     'Hide',
     'Delete',
-  ]
-  const buttons = actions.map((name) =>
-    within(row).getByRole('button', { name })
-  )
-  for (const button of buttons) {
-    expect(button.className.split(/\s+/)).toContain('size-8')
-    expect(button.textContent).toBe('')
+  ]) {
+    expect(screen.getByRole('menuitem', { name })).toBeVisible()
   }
-  const group = buttons[0].parentElement
-  expect(group).not.toBeNull()
-  expect(group?.className).toContain('flex-wrap')
-  expect(group?.className).toContain('min-w-0')
 })

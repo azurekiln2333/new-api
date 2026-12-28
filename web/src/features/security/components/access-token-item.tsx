@@ -19,10 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { History, Pencil, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  RowIconActionButton,
-  RowIconActions,
-} from '@/components/data-table/core/row-icon-actions'
+import { RowIconActions } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 
 import type { AccessTokenItem as AccessToken } from '../api'
@@ -101,26 +98,33 @@ export function AccessTokenItem(props: AccessTokenItemProps) {
           <span className='break-all'>{lastUsed}</span>
         </p>
       </div>
-      <RowIconActions>
-        <RowIconActionButton
-          label={t('Edit')}
-          icon={<Pencil aria-hidden='true' />}
-          disabled={props.disabled || !props.canEdit}
-          onClick={() => props.onEdit(token)}
-        />
-        <RowIconActionButton
-          label={t('Access records')}
-          icon={<History aria-hidden='true' />}
-          onClick={() => props.onShowRecords(token)}
-        />
-        <RowIconActionButton
-          label={t('Revoke')}
-          icon={<Trash2 aria-hidden='true' />}
-          disabled={props.disabled}
-          className='text-destructive hover:text-destructive'
-          onClick={() => props.onRevoke(token)}
-        />
-      </RowIconActions>
+      <RowIconActions
+        menuLabel={t('Open menu')}
+        actions={[
+          {
+            id: 'edit',
+            label: t('Edit'),
+            icon: <Pencil className='size-4' aria-hidden='true' />,
+            disabled: props.disabled || !props.canEdit,
+            onSelect: () => props.onEdit(token),
+          },
+          {
+            id: 'records',
+            label: t('Access records'),
+            icon: <History className='size-4' aria-hidden='true' />,
+            onSelect: () => props.onShowRecords(token),
+          },
+          {
+            id: 'revoke',
+            label: t('Revoke'),
+            icon: (
+              <Trash2 className='text-destructive size-4' aria-hidden='true' />
+            ),
+            disabled: props.disabled,
+            onSelect: () => props.onRevoke(token),
+          },
+        ]}
+      />
     </div>
   )
 }

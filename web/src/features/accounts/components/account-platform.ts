@@ -27,11 +27,19 @@ const PLATFORM_ICON_KEYS: Record<string, string> = {
   siliconflow: 'SiliconCloud',
   sub2api: 'Sub2API',
   sglang: 'SGLang',
+  kimi: 'Kimi',
+  antigravity: 'Antigravity',
+  vertex: 'VertexAI',
 }
 
 const PLATFORM_LABELS: Record<string, string> = {
   anthropic: 'Claude',
   openai: 'Codex',
+  kimi: 'Kimi',
+  antigravity: 'Antigravity',
+  gemini: 'Gemini',
+  vertex: 'Vertex AI',
+  xai: 'xAI',
   cnb: 'CNB',
   sub2api: 'Sub2API site',
   newapi: 'New API site',
