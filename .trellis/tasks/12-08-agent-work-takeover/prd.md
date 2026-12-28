@@ -846,3 +846,41 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - Release condition: import, bind, check and check in work end to end, with screenshots reviewed at 1440 and 390 px.
 - Follow-up (`feat/checkin-schedule-20261224`): edit the daily time, time zone and random delay; pause; sign in again with a verification code; bind an account without second verification. Notifications are not included.
 - Other pages with mixed icon and text row actions use the same horizontal icon row (`fix/row-actions-20261224`).
+
+## 2026-12-28：对账结果、当天新需求与分工
+
+协调方式（用户当天明确）：root 只派单、审查、跟 CI、合并、发布和汇报，不写代码；两个标签页各 4 个 `kimi-k3 max` 的 Pi（pi-A：p5P p5R p5S p5T；pi-B：p5Q p5V p5W p5X）。进度用表格加百分比回答：代码写完 60%，本地测试过 75%，CI 全绿 90%，发布上线 100%。
+
+### 当天新需求
+
+- 数据看板的「已记录」字样删除（#259，已上线 `custom-20261227-78b329b`）。
+- root 在用户列表里自己那一行要能编辑（#262，已合并 `869ff7ad0`，等安装包发布）。
+- 发布流程：GitHub 分不到 macOS 机器时，约 15 分钟后整个 run 按「已取消」处理，后面的桌面安装包和发布 job 全部被跳过（run 52241357730、52273593519），#264 放宽条件没有用。macOS 移到单独的 `fork-release-macos.yaml`，由发布成功后触发补传；Linux/Windows 发布不再等它（p5Q，`fix/release-macos-split-20261228`）。
+- 安全修复：订阅管理的 5 个写接口没有做角色等级检查，普通管理员能改 root 和同级管理员的订阅；`AdminDisable2FA`、`AdminResetPasskey` 一并核对（p5X，`fix/subscription-admin-hierarchy-20261228`，随 #260 合并）。ASVS 4.0.3 V4.1.1、V4.1.5、V7.1.2。
+
+### R8–R99 对账结论（报告在 `E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/reports-20261228/`）
+
+没做或只做了一半的，全部已派人：
+
+| 编号 | 缺什么 | 负责 | 分支 |
+|---|---|---|---|
+| R13 | 手机宽度下模型路由页弹层是否重叠没有断言 | 待派 | — |
+| R24 | 渠道选择器优化前后的实测倍数报告 | 待派 | — |
+| R51 | 多密钥渠道按并发组查余额 | p5S | `feat/multi-key-balance-20261228` |
+| R53 | 清日志确认框没说明哪些统计会重算 | p5T | `fix/step-up-trim-20261228` |
+| R60 | 并发只显示数字，状态用颜色 | p5Q（已写完） | `fix/channel-concurrency-number-20261228` |
+| R61 | 渠道详情每个模型的 5 个状态小条，按本渠道每次尝试统计 | p5V | `feat/channel-model-health-bars-20261228` |
+| R67 | 见原条目 | p5Q（发布拆分之后） | — |
+| R68 | CPU 过载时并发上限随负载自动升降的证据和面板 | 待派 | — |
+| R69 | 预扣 400 刀的计算路径排查和封顶 | p5W | `fix/reservation-cap-20261228` |
+| R71 | 一键重加密、密钥状态页 | p5W（R69 之后） | — |
+| R74 | worker 部署文件、加减节点步骤 | 待派 | — |
+| R77、R52 | 按账号统计用量、日志显示账号，依赖 R86 | R86 之后 | — |
+| R79 | 重新授权、定时测试、Spark 影子账号、隐私设置 | R86 之后 | — |
+| R83、R89 | 审计中心拦截列表显示审查判定和是否放行，可筛选 | p5R | `feat/interception-verdict-20261228` |
+| R86 | 账号池渠道绑定的账号没有真正参与转发 | p5X | 待建 |
+| R90 | 实例域名/DNS、节点更新、备份新建和保留天数、手动加标记消息仍要二步验证，去掉 | p5T | `fix/step-up-trim-20261228` |
+| R93 | 审计日志和审计链仍在日志库，ClickHouse 下显示 Not supported | p5R（R83 之后） | — |
+| 自动封禁 | 阈值、窗口、开关没有设置界面（风险控制页只读） | p5T（已写完，返工中） | `feat/auto-ban-settings-20261228` |
+
+合并顺序：发布拆分 → #253（凭证/代理整页重做）→ #260（系统信息、渠道设置说明、订阅等级、行图标、自动封禁、并发数字）→ 其余。
