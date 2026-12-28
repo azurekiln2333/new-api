@@ -103,10 +103,12 @@ export function useChannelConcurrencyKeyReadings(channelId: number | null): {
 }
 
 /**
- * `current / cap` for one channel. An unlimited channel shows its live count
- * against an infinite cap instead of a fabricated number, an aggregate row
- * shows nothing because it owns no channel, and an unavailable sample shows as
- * unavailable rather than as zero.
+ * `current / cap` for one channel. R60 shows only the digits: a fresh reading
+ * keeps the normal colour, a stale or failed refresh keeps the last digits in
+ * blue-violet, and a never-sampled channel shows an en-dash numerator against
+ * its known cap in the same blue-violet. The reason lives only in the tooltip
+ * and accessible name; no Unavailable/Stale/Refresh-failed text ever appears
+ * inline. An aggregate row shows a dash because it owns no channel to sample.
  */
 export function ChannelConcurrencyCell(props: {
   channelId: number | null
@@ -126,112 +128,87 @@ export function ChannelConcurrencyCell(props: {
     return <span className='text-muted-foreground'>-</span>
   }
 
-  if (!reading || reading.current === null) {
-    if (!reading && context.isPending) {
-      return (
-        <span className='text-muted-foreground' aria-busy='true'>
-          …
-        </span>
-      )
-    }
+  if (!reading && context.isPending) {
     return (
-      <span className='inline-flex min-w-0 flex-wrap items-center gap-1.5'>
-        <StatusBadge
-          label={t('Unavailable')}
-          variant={reading?.stale ? 'warning' : 'neutral'}
-          size='sm'
-          copyable={false}
-          showDot={false}
-          aria-label={
-            reading?.stale ? `${t('Unavailable')}: ${t('Stale')}` : undefined
-          }
-          title={
-            reading?.stale
-              ? `${t('Unavailable')}: ${t('Stale')}`
-              : t('Unavailable')
-          }
-          data-concurrency-stale={reading?.stale || undefined}
-        />
-        {reading?.stale && reading.refreshFailed ? (
-          <StatusBadge
-            label={t('Refresh failed')}
-            variant='warning'
-            type='text'
-            size='sm'
-            copyable={false}
-            showDot={false}
-            data-concurrency-stale
-          />
-        ) : null}
+      <span className='text-muted-foreground' aria-busy='true'>
+        …
       </span>
     )
   }
 
-  const current = formatNumber(reading.current, locale)
+  if (!reading) {
+    return <span className='text-muted-foreground'>-</span>
+  }
+
+  // The denominator stays known even when the live numerator is not: a known
+  // cap prints itself, an unlimited channel prints ∞.
+  const limitLabel =
+    reading.limit === null ? '∞' : formatNumber(reading.limit, locale)
+  // A never-sampled channel keeps the en-dash numerator instead of inventing
+  // zero or falling back to a text badge.
+  const currentLabel =
+    reading.current === null ? '–' : formatNumber(reading.current, locale)
   const label =
     reading.limit === null
-      ? `${current} / ∞`
-      : `${current}/${formatNumber(reading.limit, locale)}`
-  // A stale sample keeps its warning colour and accessible explanation.
-  let variant: 'warning' | 'neutral' | 'info' = 'info'
-  if (reading.stale) {
-    variant = 'warning'
+      ? `${currentLabel} / ∞`
+      : `${currentLabel}/${limitLabel}`
+
+  // A stale, failed or never-sampled reading turns blue-violet; the digits
+  // stay the only inline content and the colour carries the state.
+  const isDegraded = reading.stale || reading.current === null
+  let variant: 'info' | 'neutral' | 'violet' = 'info'
+  if (isDegraded) {
+    variant = 'violet'
   } else if (reading.limit === null) {
     variant = 'neutral'
   }
 
+  // The accessible explanation names the state and the sample age; the visual
+  // label stays digits-only.
+  const accessibleLabel = `${t('Concurrency')}: ${label}`
+  let stateHint: string | undefined
+  if (reading.current === null) {
+    stateHint = t('No live sample has been read yet')
+  } else if (reading.stale) {
+    stateHint = reading.refreshFailed
+      ? t('Last known sample; the latest refresh failed')
+      : t('Stale')
+  }
+  const ariaLabel = stateHint
+    ? `${accessibleLabel}: ${stateHint}`
+    : accessibleLabel
+
   return (
-    <span className='inline-flex min-w-0 flex-wrap items-center gap-1.5'>
-      <TooltipProvider delay={100}>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <StatusBadge
-                label={label}
-                variant={variant}
-                size='sm'
-                copyable={false}
-                showDot={false}
-                className='font-mono tabular-nums'
-                aria-label={
-                  reading.stale ? `${label}: ${t('Stale')}` : undefined
-                }
-                data-concurrency-stale={reading.stale || undefined}
-              />
-            }
-          />
-          <TooltipContent side='top' className='text-left'>
-            {[
-              `${t('Current requests')}: ${current}`,
-              reading.limit === null
-                ? `${t('Concurrency limit')}: ${t('No limit')}`
-                : `${t('Concurrency limit')}: ${formatNumber(reading.limit, locale)}`,
-              `${t('Scope')}: ${reading.scope === 'cluster' ? t('Cluster') : t('Instance')}`,
-              `${t('Last updated')}: ${formatTimestampToDate(reading.sampleTime, 'milliseconds')}`,
-            ].map((line) => (
-              <p key={line}>{line}</p>
-            ))}
-            {reading.stale ? (
-              <p>
-                {reading.refreshFailed
-                  ? t('Last known sample; the latest refresh failed')
-                  : t('Stale')}
-              </p>
-            ) : null}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-      {reading.stale && reading.refreshFailed ? (
-        <StatusBadge
-          label={t('Refresh failed')}
-          variant='warning'
-          type='text'
-          size='sm'
-          copyable={false}
-          showDot={false}
-          data-concurrency-stale
+    <TooltipProvider delay={100}>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <StatusBadge
+              label={label}
+              variant={variant}
+              size='sm'
+              copyable={false}
+              showDot={false}
+              className='font-mono tabular-nums'
+              aria-label={ariaLabel}
+              data-concurrency-stale={isDegraded || undefined}
+            />
+          }
         />
-      ) : null}
-    </span>
+        <TooltipContent side='top' className='text-left'>
+          {[
+            `${t('Current requests')}: ${currentLabel}`,
+            reading.limit === null
+              ? `${t('Concurrency limit')}: ${t('No limit')}`
+              : `${t('Concurrency limit')}: ${limitLabel}`,
+            `${t('Scope')}: ${reading.scope === 'cluster' ? t('Cluster') : t('Instance')}`,
+            `${t('Last updated')}: ${formatTimestampToDate(reading.sampleTime, 'milliseconds')}`,
+          ].map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+          {stateHint ? <p>{stateHint}</p> : null}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }

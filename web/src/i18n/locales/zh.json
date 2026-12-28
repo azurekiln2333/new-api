@@ -60,6 +60,7 @@
     "My keys": "我的密钥",
     "New API site": "New API 站点",
     "No domain. Cannot forward.": "没有域名，无法转发。",
+    "No live sample has been read yet": "尚未读取到实时样本",
     "node": "节点",
     "Not enabled yet": "尚未启用",
     "Nothing to do: the account is used again once its quota resets.": "不用处理，额度重置后会自动恢复使用。",
