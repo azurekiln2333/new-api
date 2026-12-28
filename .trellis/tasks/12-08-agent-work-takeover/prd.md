@@ -855,7 +855,7 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 
 - 数据看板的「已记录」字样删除（#259，已上线 `custom-20261227-78b329b`）。
 - root 在用户列表里自己那一行要能编辑（#262，已合并 `869ff7ad0`，等安装包发布）。
-- 发布流程：GitHub 分不到 macOS 机器时，约 15 分钟后整个 run 按「已取消」处理，后面的桌面安装包和发布 job 全部被跳过（run 52241357730、52273593519），#264 放宽条件没有用。macOS 移到单独的 `fork-release-macos.yaml`，由发布成功后触发补传；Linux/Windows 发布不再等它（p5Q，`fix/release-macos-split-20261228`）。
+- 发布流程：GitHub 分不到 macOS 机器时，约 15 分钟后整个 run 按「已取消」处理，后面的桌面安装包和发布 job 全部被跳过（run 52241357730、52273593519），#264 放宽条件没有用。macOS 移到单独的 `fork-release-macos.yaml`，由发布成功后触发补传；Linux/Windows 发布不再等它（p5Q，#265，已合并 `02c97bb26`，发布 run 52289371047）。
 - 安全修复：订阅管理的 5 个写接口没有做角色等级检查，普通管理员能改 root 和同级管理员的订阅；`AdminDisable2FA`、`AdminResetPasskey` 一并核对（p5X，`fix/subscription-admin-hierarchy-20261228`，随 #260 合并）。ASVS 4.0.3 V4.1.1、V4.1.5、V7.1.2。
 
 ### R8–R99 对账结论（报告在 `E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/reports-20261228/`）
@@ -897,7 +897,7 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 
 ### 合并批次
 
-1. #265 发布拆分。
+1. #265 发布拆分（已合并，发布中）。
 2. #253 加 #260：凭证和代理整页重做、系统信息、渠道设置说明、订阅等级、行图标、自动封禁设置、并发数字、改用户资料的修复。
 3. R51、R61、R69、R83/R89、二次验证精简、R53、凭证元数据失败逐条指名。
 4. R67、R68、R71、R85、R86、R93，然后 R74、R77/R52、R79、R13、R24。
