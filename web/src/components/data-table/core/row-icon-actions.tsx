@@ -157,7 +157,7 @@ export function RowIconActions(props: {
                 aria-disabled
                 focusableWhenDisabled
                 disabled
-                className='disabled:pointer-events-auto opacity-50'
+                className='opacity-50 disabled:pointer-events-auto'
               >
                 <MoreHorizontal aria-hidden='true' />
               </Button>
