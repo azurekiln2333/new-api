@@ -1185,3 +1185,55 @@ test('stat chip counts match the status each chip filters, and rate limit is sep
     ).toHaveAttribute('aria-pressed', 'true')
   )
 })
+
+test('a pin keeps the row in place and does not refetch the list', async () => {
+  const user = userEvent.setup()
+  const get = mockList([
+    localRow(localAccount),
+    localRow({ ...localAccount, id: 18, name: 'Second Claude' }),
+  ])
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (url) => {
+    if (url === '/api/account/credentials/metadata') {
+      return { data: { success: true, data: { updated: 1 } } }
+    }
+    return { data: { success: true, data: {} } }
+  })
+
+  await mountAccounts()
+  const first = await screen.findByRole('row', { name: /Local Claude/ })
+  const second = await screen.findByRole('row', { name: /Second Claude/ })
+  // The row starts unpinned; no pinned icon.
+  expect(within(first).queryByLabelText('Pinned')).not.toBeInTheDocument()
+
+  const readsBefore = get.mock.calls.filter(
+    ([url]) => url === '/api/account/credentials'
+  ).length
+
+  // Pin the first row from its overflow menu.
+  await user.click(
+    within(first).getByRole('button', { name: 'More actions for Local Claude' })
+  )
+  await user.click(await screen.findByRole('menuitem', { name: 'Pin' }))
+
+  await waitFor(() =>
+    expect(patch).toHaveBeenCalledWith(
+      '/api/account/credentials/metadata',
+      { items: [{ kind: 'local', account_id: 17 }], pinned: true },
+      expect.anything()
+    )
+  )
+
+  // The pinned icon shows from the cache rewrite, not a refetch.
+  await waitFor(() =>
+    expect(within(first).getByLabelText('Pinned')).toBeInTheDocument()
+  )
+  // The list did not reload.
+  const readsAfter = get.mock.calls.filter(
+    ([url]) => url === '/api/account/credentials'
+  ).length
+  expect(readsAfter).toBe(readsBefore)
+  // The row did not move: it still precedes the second row.
+  const rows = screen.getAllByRole('row', { name: /Claude/ })
+  expect(rows[0]).toBe(first)
+  expect(rows[1]).toBe(second)
+})
