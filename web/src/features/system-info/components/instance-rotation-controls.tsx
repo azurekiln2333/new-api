@@ -107,16 +107,18 @@ export function InstanceRotationStatus(props: InstanceRotationStatusProps) {
   // shows both badges so the mismatch is visible.
   const consistent = rotation.health === 'healthy' && rotation.dns === 'active'
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const relativeCheck =
-    rotation.last_check > 0
-      ? formatTimestampRelative(rotation.last_check, 'seconds', locale)
-      : ''
-  const exactCheck =
+  const checkLine =
     rotation.last_check > 0
       ? t('Last checked {{time}}', {
-          time: formatTimestampToDate(rotation.last_check),
+          time: formatTimestampRelative(rotation.last_check, 'seconds', locale),
         })
       : t('Not checked yet')
+  const exactCheck =
+    rotation.last_check > 0
+      ? t('Last checked: {{time}}', {
+          time: formatTimestampToDate(rotation.last_check),
+        })
+      : ''
   let probeModeLabel = 'Direct HTTP probe'
   if (rotation.probe_mode === 'origin_ca') {
     probeModeLabel = 'Cloudflare Origin CA'
@@ -151,9 +153,7 @@ export function InstanceRotationStatus(props: InstanceRotationStatusProps) {
               </Badge>
             )}
           </span>
-          <span className='text-muted-foreground text-[11px]'>
-            {relativeCheck}
-          </span>
+          <span className='text-muted-foreground text-[11px]'>{checkLine}</span>
         </TooltipTrigger>
         <TooltipContent className='max-w-80'>
           <div className='space-y-0.5 text-xs'>
@@ -308,31 +308,5 @@ export function InstanceRotationAction(props: InstanceRotationActionProps) {
       />
       <SecureVerificationDialog {...verification.dialogProps} />
     </>
-  )
-}
-
-type InstanceRotationControlsProps = {
-  nodeName: string
-  rotation?: InstanceRotation
-  compact?: boolean
-}
-
-/**
- * @deprecated Kept for compatibility. New code should compose
- * InstanceRotationStatus and InstanceRotationAction so the action can sit in
- * the row's actions column.
- */
-export function InstanceRotationControls(props: InstanceRotationControlsProps) {
-  return (
-    <div className='flex flex-col gap-1.5'>
-      <InstanceRotationStatus
-        rotation={props.rotation}
-        compact={props.compact}
-      />
-      <InstanceRotationAction
-        nodeName={props.nodeName}
-        rotation={props.rotation}
-      />
-    </div>
   )
 }

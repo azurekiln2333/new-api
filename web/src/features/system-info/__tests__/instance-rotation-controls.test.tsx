@@ -98,13 +98,14 @@ test('the status cell shows both badges only when health and DNS disagree', () =
   expect(within(cell).getByText('last_healthy')).toBeVisible()
 })
 
-test('the relative check line is blank when the instance was never probed', () => {
+test('an instance never probed reads "Not checked yet"', () => {
   renderWithClient(
     <InstanceRotationStatus rotation={rotation({ last_check: 0 })} />
   )
   const cell = screen.getByTestId('instance-rotation-status')
   expect(cell).toHaveTextContent('healthy')
-  expect(cell.textContent?.replace('healthy', '').trim()).toBe('')
+  expect(cell).toHaveTextContent('Not checked yet')
+  expect(cell).not.toHaveTextContent('Last checked')
 })
 
 test('hovering the check line reveals the exact time and probe mode', async () => {
@@ -118,7 +119,7 @@ test('hovering the check line reveals the exact time and probe mode', async () =
   })
   expect(tooltip).toHaveTextContent('Probe: Cloudflare Origin CA')
   expect(tooltip).toHaveTextContent(
-    /Last checked \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/
+    /Last checked: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/
   )
 })
 
