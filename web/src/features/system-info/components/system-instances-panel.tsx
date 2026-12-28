@@ -110,7 +110,10 @@ import type {
   SystemInstance,
   SystemInstanceStatus,
 } from '../types'
-import { InstanceRotationControls } from './instance-rotation-controls'
+import {
+  InstanceRotationAction,
+  InstanceRotationStatus,
+} from './instance-rotation-controls'
 import { NodeUpdateDialog } from './node-update-dialog'
 
 const INSTANCE_POLL_INTERVAL_MS = 30_000
@@ -692,10 +695,7 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   {props.canWrite && (
-                    <InstanceRotationControls
-                      nodeName={instance.node_name}
-                      rotation={instance.rotation}
-                    />
+                    <InstanceRotationStatus rotation={instance.rotation} />
                   )}
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
@@ -723,6 +723,12 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                 </TableCell>
                 <TableCell className='py-2.5 pr-4 text-right align-middle'>
                   <div className='flex items-center justify-end gap-1'>
+                    {props.canWrite && (
+                      <InstanceRotationAction
+                        nodeName={instance.node_name}
+                        rotation={instance.rotation}
+                      />
+                    )}
                     {props.canWrite && props.isRoot && (
                       <InstanceDisableButton
                         instance={instance}
@@ -903,16 +909,25 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
               </div>
             </dl>
             <div className='border-t pt-3'>
-              <div className='mb-2 text-xs font-medium'>
-                {t('DNS rotation')}
+              <div className='flex items-center justify-between gap-2'>
+                <div className='min-w-0'>
+                  <div className='mb-2 text-xs font-medium'>
+                    {t('DNS rotation')}
+                  </div>
+                  {props.canWrite && (
+                    <InstanceRotationStatus
+                      rotation={instance.rotation}
+                      compact
+                    />
+                  )}
+                </div>
+                {props.canWrite && (
+                  <InstanceRotationAction
+                    nodeName={instance.node_name}
+                    rotation={instance.rotation}
+                  />
+                )}
               </div>
-              {props.canWrite && (
-                <InstanceRotationControls
-                  nodeName={instance.node_name}
-                  rotation={instance.rotation}
-                  compact
-                />
-              )}
             </div>
             {props.canWrite && props.isRoot && (
               <InstanceDisableButton
