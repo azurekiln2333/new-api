@@ -81,6 +81,7 @@ export interface EffectiveSubscriptionUser {
   user_id: number
   username: string
   display_name: string
+  role?: number
   plan_id: number
   plan_title: string
   start_time: number
@@ -154,6 +155,7 @@ export interface SubscriptionResetResult {
   matched_count: number
   reset_count: number
   user_count: number
+  skipped_user_count: number
   advance_reset_time: boolean
 }
 

@@ -35,6 +35,7 @@ func setupAdminUserTest(t *testing.T) (*model.User, service.AuthIdentity, *model
 	require.NoError(t, err)
 	target := &model.User{Username: "managed-user", Password: password, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "managed-aff", GitHubId: "managed-github"}
 	require.NoError(t, model.DB.Create(target).Error)
+	require.NoError(t, model.DB.AutoMigrate(&model.SubscriptionPlan{}, &model.UserSubscription{}))
 	return operator, identity, target
 }
 
@@ -684,6 +685,234 @@ func TestRootSelfEditManagesGroup(t *testing.T) {
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	assert.False(t, result.Success, response.Body.String(), "a root self password reset must stay rejected")
 	drainControllerAuditOutbox(t)
+}
+
+// A subscription grant, reset, cancellation or deletion follows the same
+// hierarchy rule as quota and rate-limit writes: a non-root administrator
+// must not touch its own row, a peer or a higher tier, while root keeps
+// every target including itself.
+func TestAdminSubscriptionHierarchyGuard(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	seedSubscriptionGuardFixture := func(t *testing.T, target *model.User) (*model.SubscriptionPlan, *model.UserSubscription) {
+		t.Helper()
+		plan := &model.SubscriptionPlan{
+			Title:         "Guarded plan",
+			PriceAmount:   5,
+			DurationUnit:  model.SubscriptionDurationMonth,
+			DurationValue: 1,
+			TotalAmount:   100,
+			Enabled:       true,
+		}
+		require.NoError(t, model.DB.Create(plan).Error)
+		model.InvalidateSubscriptionPlanCache(plan.Id)
+		sub := &model.UserSubscription{
+			UserId:      target.Id,
+			PlanId:      plan.Id,
+			AmountTotal: 100,
+			AmountUsed:  40,
+			StartTime:   common.GetTimestamp() - 60,
+			EndTime:     common.GetTimestamp() + 86400,
+			Status:      "active",
+			Source:      "admin",
+		}
+		require.NoError(t, model.DB.Create(sub).Error)
+		return plan, sub
+	}
+
+	for _, scenario := range []struct {
+		name         string
+		operatorRole int
+		targetRole   int
+		self         bool
+		allowed      bool
+	}{
+		{name: "admin on self", operatorRole: common.RoleAdminUser, targetRole: common.RoleAdminUser, self: true},
+		{name: "admin on peer", operatorRole: common.RoleAdminUser, targetRole: common.RoleAdminUser},
+		{name: "admin on root", operatorRole: common.RoleAdminUser, targetRole: common.RoleRootUser},
+		{name: "admin on common user", operatorRole: common.RoleAdminUser, targetRole: common.RoleCommonUser, allowed: true},
+		{name: "root on self", operatorRole: common.RoleRootUser, targetRole: common.RoleRootUser, self: true, allowed: true},
+		{name: "root on common user", operatorRole: common.RoleRootUser, targetRole: common.RoleCommonUser, allowed: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			operator, identity, target := setupAdminUserTest(t)
+			require.NoError(t, model.DB.Model(operator).Update("role", scenario.operatorRole).Error)
+			targetUser := target
+			if scenario.self {
+				targetUser = operator
+			}
+			require.NoError(t, model.DB.Model(targetUser).Update("role", scenario.targetRole).Error)
+			require.NoError(t, model.PublishUserAuthCache(operator.Id))
+			plan, sub := seedSubscriptionGuardFixture(t, targetUser)
+
+			assertOutcome := func(t *testing.T, response *httptest.ResponseRecorder) {
+				t.Helper()
+				var result securityEnrollmentResponse
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				if scenario.allowed {
+					require.True(t, result.Success, response.Body.String())
+				} else {
+					assert.False(t, result.Success, response.Body.String())
+					assert.Contains(t, result.Message, "No permission to access users of same or higher level", response.Body.String())
+				}
+			}
+			unchanged := func(t *testing.T) {
+				t.Helper()
+				stored, err := model.GetUserById(targetUser.Id, false)
+				require.NoError(t, err)
+				assert.Equal(t, scenario.targetRole, stored.Role)
+				var storedSub model.UserSubscription
+				require.NoError(t, model.DB.Where("id = ?", sub.Id).First(&storedSub).Error)
+				assert.Equal(t, "active", storedSub.Status)
+				assert.EqualValues(t, 40, storedSub.AmountUsed)
+			}
+
+			t.Run("create user subscription", func(t *testing.T) {
+				body := fmt.Sprintf(`{"plan_id":%d}`, plan.Id)
+				response := adminUserRequest(http.MethodPost, "/api/subscription/admin/users/:id/subscriptions", body, "", identity, scenario.operatorRole, gin.Params{{Key: "id", Value: fmt.Sprint(targetUser.Id)}}, AdminCreateUserSubscription)
+				assertOutcome(t, response)
+				var count int64
+				require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("user_id = ? AND id <> ?", targetUser.Id, sub.Id).Count(&count).Error)
+				if !scenario.allowed {
+					assert.Zero(t, count)
+				} else {
+					// Cleanup the granted subscription so later subtests start from the fixture state.
+					require.NoError(t, model.DB.Where("user_id = ? AND id <> ?", targetUser.Id, sub.Id).Delete(&model.UserSubscription{}).Error)
+				}
+			})
+
+			t.Run("bind", func(t *testing.T) {
+				body := fmt.Sprintf(`{"user_id":%d,"plan_id":%d}`, targetUser.Id, plan.Id)
+				response := adminUserRequest(http.MethodPost, "/api/subscription/admin/bind", body, "", identity, scenario.operatorRole, nil, AdminBindSubscription)
+				assertOutcome(t, response)
+				var count int64
+				require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("user_id = ? AND id <> ?", targetUser.Id, sub.Id).Count(&count).Error)
+				if !scenario.allowed {
+					assert.Zero(t, count)
+				} else {
+					require.NoError(t, model.DB.Where("user_id = ? AND id <> ?", targetUser.Id, sub.Id).Delete(&model.UserSubscription{}).Error)
+				}
+			})
+
+			t.Run("reset user subscriptions", func(t *testing.T) {
+				body := fmt.Sprintf(`{"plan_id":%d,"advance_reset_time":true}`, plan.Id)
+				response := adminUserRequest(http.MethodPost, "/api/subscription/admin/users/:id/subscriptions/reset", body, "", identity, scenario.operatorRole, gin.Params{{Key: "id", Value: fmt.Sprint(targetUser.Id)}}, AdminResetUserSubscriptionsByPlan)
+				assertOutcome(t, response)
+				if !scenario.allowed {
+					unchanged(t)
+					return
+				}
+				var storedSub model.UserSubscription
+				require.NoError(t, model.DB.Where("id = ?", sub.Id).First(&storedSub).Error)
+				assert.Zero(t, storedSub.AmountUsed, "an allowed reset clears the used quota")
+				require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", sub.Id).Update("amount_used", 40).Error)
+			})
+
+			t.Run("invalidate", func(t *testing.T) {
+				response := adminUserRequest(http.MethodPost, "/api/subscription/admin/user_subscriptions/:id/invalidate", "", "", identity, scenario.operatorRole, gin.Params{{Key: "id", Value: fmt.Sprint(sub.Id)}}, AdminInvalidateUserSubscription)
+				assertOutcome(t, response)
+				if !scenario.allowed {
+					unchanged(t)
+				} else {
+					require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", sub.Id).Updates(map[string]any{"status": "active", "amount_used": 40}).Error)
+				}
+			})
+
+			t.Run("delete", func(t *testing.T) {
+				response := adminUserRequest(http.MethodDelete, "/api/subscription/admin/user_subscriptions/:id", "", "", identity, scenario.operatorRole, gin.Params{{Key: "id", Value: fmt.Sprint(sub.Id)}}, AdminDeleteUserSubscription)
+				assertOutcome(t, response)
+				if !scenario.allowed {
+					unchanged(t)
+				} else {
+					restored := *sub
+					restored.Id = 0
+					require.NoError(t, model.DB.Create(&restored).Error)
+					sub.Id = restored.Id
+				}
+			})
+		})
+	}
+}
+
+// A free administrative grant is a privilege-impacting change: it must leave
+// the same audit trail as the balance-charging path, naming the operator, the
+// target user and the plan.
+func TestAdminSubscriptionFreeGrantAudit(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	_, identity, target := setupAdminUserTest(t)
+	plan := &model.SubscriptionPlan{
+		Title:         "Audit plan",
+		PriceAmount:   5,
+		DurationUnit:  model.SubscriptionDurationMonth,
+		DurationValue: 1,
+		TotalAmount:   100,
+		Enabled:       true,
+	}
+	require.NoError(t, model.DB.Create(plan).Error)
+	model.InvalidateSubscriptionPlanCache(plan.Id)
+
+	body := fmt.Sprintf(`{"plan_id":%d}`, plan.Id)
+	response := adminUserRequest(http.MethodPost, "/api/subscription/admin/users/:id/subscriptions", body, "", identity, common.RoleRootUser, gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}}, AdminCreateUserSubscription)
+	var result securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	drainControllerAuditOutbox(t)
+	var audit model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("action = ?", "subscription.admin_grant").Last(&audit).Error)
+	assert.Equal(t, identity.UserID, audit.UserId)
+	assert.True(t, audit.Success)
+	require.NotNil(t, audit.Other.Op)
+	params, err := common.Marshal(audit.Other.Op.Params)
+	require.NoError(t, err)
+	assert.Contains(t, string(params), fmt.Sprintf(`"target_user_id":%d`, target.Id))
+	assert.Contains(t, string(params), fmt.Sprintf(`"plan_id":%d`, plan.Id))
+	assert.Contains(t, string(params), `"deduct_balance":false`)
+}
+
+func TestAdminSubscriptionHierarchyGuardKeepsDeletedOwnersManageable(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	_, identity, target := setupAdminUserTest(t)
+	plan := &model.SubscriptionPlan{
+		Title:         "Deleted owner plan",
+		PriceAmount:   5,
+		DurationUnit:  model.SubscriptionDurationMonth,
+		DurationValue: 1,
+		TotalAmount:   100,
+		Enabled:       true,
+	}
+	require.NoError(t, model.DB.Create(plan).Error)
+	model.InvalidateSubscriptionPlanCache(plan.Id)
+	sub := &model.UserSubscription{
+		UserId:      target.Id,
+		PlanId:      plan.Id,
+		AmountTotal: 100,
+		AmountUsed:  10,
+		StartTime:   common.GetTimestamp() - 60,
+		EndTime:     common.GetTimestamp() + 86400,
+		Status:      "active",
+		Source:      "admin",
+	}
+	require.NoError(t, model.DB.Create(sub).Error)
+	require.NoError(t, model.DB.Delete(target).Error, "soft-delete the subscription owner")
+
+	t.Run("root still invalidates a deleted owner's subscription", func(t *testing.T) {
+		response := adminUserRequest(http.MethodPost, "/api/subscription/admin/user_subscriptions/:id/invalidate", "", "", identity, common.RoleRootUser, gin.Params{{Key: "id", Value: fmt.Sprint(sub.Id)}}, AdminInvalidateUserSubscription)
+		var result securityEnrollmentResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		var stored model.UserSubscription
+		require.NoError(t, model.DB.Where("id = ?", sub.Id).First(&stored).Error)
+		assert.Equal(t, "cancelled", stored.Status)
+	})
+
+	t.Run("root still deletes a deleted owner's subscription", func(t *testing.T) {
+		response := adminUserRequest(http.MethodDelete, "/api/subscription/admin/user_subscriptions/:id", "", "", identity, common.RoleRootUser, gin.Params{{Key: "id", Value: fmt.Sprint(sub.Id)}}, AdminDeleteUserSubscription)
+		var result securityEnrollmentResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		var count int64
+		require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", sub.Id).Count(&count).Error)
+		assert.Zero(t, count)
+	})
 }
 
 func TestAdminUserVerificationPolicy(t *testing.T) {

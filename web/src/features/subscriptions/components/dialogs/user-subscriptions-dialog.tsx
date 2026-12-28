@@ -55,8 +55,10 @@ import {
   SheetDescription,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { canManageUserTarget } from '@/lib/admin-permissions'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
 import {
   createServerError,
   getServerErrorMessage,
@@ -65,14 +67,14 @@ import {
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
-  getSubscriptionAdminIdentity,
   assertSubscriptionAdminIdentity,
-  isSubscriptionAdminIdentityCurrent,
-  getAdminPlans,
-  getUserSubscriptions,
   createUserSubscription,
-  invalidateUserSubscription,
   deleteUserSubscription,
+  getAdminPlans,
+  getSubscriptionAdminIdentity,
+  getUserSubscriptions,
+  invalidateUserSubscription,
+  isSubscriptionAdminIdentityCurrent,
   resetUserSubscriptionsByPlan,
 } from '../../api'
 import { formatTimestamp } from '../../lib'
@@ -82,7 +84,7 @@ import { SubscriptionGrantFields } from './subscription-grant-fields'
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
-  user: { id: number; username?: string } | null
+  user: { id: number; username?: string; role?: number } | null
   onSuccess?: () => void
 }
 
@@ -139,6 +141,7 @@ export function UserSubscriptionsDialog(props: Props) {
 
 function UserSubscriptionsHost(props: Props & { identity: string }) {
   const { t } = useTranslation()
+  const actor = useAuthStore((state) => state.auth.user)
   const mounted = useRef(true)
   const activeRead = useRef<AbortController | null>(null)
   const writePending = useRef(false)
@@ -165,6 +168,16 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
     (record) => String(record.plan.id) === selectedPlanId
   )?.plan
   const busy = creating || resetting || actionPending
+  // The server enforces the same rule: a non-root administrator manages only
+  // strictly lower tiers, while root also covers its own row.
+  const actorRole = actor?.role
+  const targetRole = props.user?.role
+  const canManageTarget =
+    canManageUserTarget(actorRole, targetRole) ||
+    (props.user?.id === actor?.id && actorRole === ROLE.SUPER_ADMIN)
+  const manageDeniedReason = t(
+    'You can only manage subscriptions of users below your own administrator level'
+  )
   const isCurrentOwner = useCallback(
     () => mounted.current && isSubscriptionAdminIdentityCurrent(props.identity),
     [props.identity]
@@ -403,18 +416,27 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
           </SheetHeader>
 
           <div className={sideDrawerFormClassName()}>
+            {!canManageTarget && (
+              <p className='text-muted-foreground rounded-md border px-3 py-2 text-sm'>
+                {manageDeniedReason}
+              </p>
+            )}
             <SubscriptionGrantFields
               plans={plans}
               selectedPlanId={selectedPlanId}
               onPlanChange={setSelectedPlanId}
               deductBalance={deductBalance}
               onDeductBalanceChange={setDeductBalance}
-              disabled={loading || busy || loadError !== null}
+              disabled={loading || busy || loadError !== null || !canManageTarget}
               action={
                 <Button
                   onClick={handleCreate}
                   disabled={
-                    loading || busy || loadError !== null || !selectedPlan
+                    loading ||
+                    busy ||
+                    loadError !== null ||
+                    !selectedPlan ||
+                    !canManageTarget
                   }
                 >
                   <Plus className='mr-1 h-4 w-4' />
@@ -521,7 +543,8 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
                               !isActive ||
                               creating ||
                               resetting ||
-                              actionPending
+                              actionPending ||
+                              !canManageTarget
                             }
                             onClick={() => {
                               setAdvanceResetTime(true)
@@ -543,7 +566,8 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
                               !isActive ||
                               creating ||
                               resetting ||
-                              actionPending
+                              actionPending ||
+                              !canManageTarget
                             }
                             onClick={() =>
                               setConfirmAction({
@@ -560,7 +584,12 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
                             variant='destructive'
-                            disabled={creating || resetting || actionPending}
+                            disabled={
+                              creating ||
+                              resetting ||
+                              actionPending ||
+                              !canManageTarget
+                            }
                             onClick={() =>
                               setConfirmAction({
                                 type: 'delete',

@@ -266,7 +266,7 @@ test('a plain administrator edits only its display name and cannot touch peers o
     await expect(
       drawer.getByText('Rate Limiting', { exact: true })
     ).toHaveCount(0)
-    await page.screenshot({
+    await viewer.screenshot({
       path: 'test-results/user-self-edit-admin-drawer-1440.png',
       fullPage: true,
     })

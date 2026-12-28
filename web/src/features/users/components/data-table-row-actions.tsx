@@ -202,7 +202,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const canEditRow = canOperate && (canManageTarget || isSelf)
   const canManageSensitive =
     hasPermission(actor, 'user_admin', 'sensitive_write') && canManageTarget
-  const canManageSubscriptions = hasPermission(actor, 'subscription', 'write')
+  const canManageSubscriptions =
+    hasPermission(actor, 'subscription', 'write') && canManageTarget
   const canManageBindings = canManageSensitive
   const canManageStatus = canOperate && canManageTarget
   const canChangeRole = actor?.role === ROLE.SUPER_ADMIN && user.id !== actor.id
@@ -390,7 +391,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
       <UserSubscriptionsDialog
         open={subscriptionsDialogOpen && canManageSubscriptions}
         onOpenChange={setSubscriptionsDialogOpen}
-        user={{ id: user.id, username: user.username }}
+        user={{ id: user.id, username: user.username, role: user.role }}
         onSuccess={triggerRefresh}
       />
     </div>

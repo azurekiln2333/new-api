@@ -396,6 +396,7 @@ type SubscriptionResetResult struct {
 	MatchedCount     int    `json:"matched_count"`
 	ResetCount       int    `json:"reset_count"`
 	UserCount        int    `json:"user_count"`
+	SkippedUserCount int    `json:"skipped_user_count"`
 	AdvanceResetTime bool   `json:"advance_reset_time"`
 	PlanTitle        string `json:"-"`
 	AffectedUserIds  []int  `json:"-"`
@@ -1146,6 +1147,7 @@ type ActiveUserSubscriptionListItem struct {
 	UserId         int    `json:"user_id"`
 	Username       string `json:"username"`
 	DisplayName    string `json:"display_name"`
+	Role           int    `json:"role"`
 	PlanId         int    `json:"plan_id"`
 	PlanTitle      string `json:"plan_title"`
 	StartTime      int64  `json:"start_time"`
@@ -1188,7 +1190,7 @@ func ListEffectiveUserSubscriptions(ctx context.Context, now int64, offset, limi
 		return items, total, nil
 	}
 	if err := query().
-		Select("user_subscriptions.id AS subscription_id, user_subscriptions.user_id, COALESCE(users.username, '') AS username, COALESCE(users.display_name, '') AS display_name, user_subscriptions.plan_id, COALESCE(subscription_plans.title, '') AS plan_title, user_subscriptions.start_time, user_subscriptions.end_time").
+		Select("user_subscriptions.id AS subscription_id, user_subscriptions.user_id, COALESCE(users.username, '') AS username, COALESCE(users.display_name, '') AS display_name, COALESCE(users.role, 0) AS role, user_subscriptions.plan_id, COALESCE(subscription_plans.title, '') AS plan_title, user_subscriptions.start_time, user_subscriptions.end_time").
 		Joins("LEFT JOIN users ON users.id = user_subscriptions.user_id").
 		Joins("LEFT JOIN subscription_plans ON subscription_plans.id = user_subscriptions.plan_id").
 		Order("user_subscriptions.end_time ASC, user_subscriptions.id ASC").
@@ -1348,25 +1350,6 @@ func adminResetUserSubscriptionsByPlanTx(tx *gorm.DB, userId int, plan *Subscrip
 	return buildSubscriptionResetResult(plan, subs, advanceResetTime), nil
 }
 
-func adminResetPlanSubscriptionsTx(tx *gorm.DB, plan *SubscriptionPlan, now int64, advanceResetTime bool) (*SubscriptionResetResult, error) {
-	if tx == nil || plan == nil {
-		return nil, errors.New("invalid reset args")
-	}
-	var subs []UserSubscription
-	if err := lockForUpdate(tx).
-		Where("plan_id = ? AND status = ? AND end_time > ?", plan.Id, "active", now).
-		Order("user_id asc, end_time asc, id asc").
-		Find(&subs).Error; err != nil {
-		return nil, err
-	}
-	for i := range subs {
-		if err := resetUserSubscriptionTx(tx, &subs[i], plan, now, advanceResetTime); err != nil {
-			return nil, err
-		}
-	}
-	return buildSubscriptionResetResult(plan, subs, advanceResetTime), nil
-}
-
 func AdminResetUserSubscriptionsByPlan(userId int, planId int, advanceResetTime bool) (*SubscriptionResetResult, error) {
 	if userId <= 0 || planId <= 0 {
 		return nil, errors.New("invalid userId or planId")
@@ -1387,9 +1370,17 @@ func AdminResetUserSubscriptionsByPlan(userId int, planId int, advanceResetTime 
 	return result, nil
 }
 
-func AdminResetPlanSubscriptions(planId int, advanceResetTime bool) (*SubscriptionResetResult, error) {
+// AdminResetPlanSubscriptionsForOperator resets a plan's active subscriptions
+// for every user the operator may manage. canManageTarget(operatorRole,
+// targetRole) is supplied by the controller so the authorization rule stays in
+// one place; targets it rejects keep their used quota and are counted in
+// SkippedUserCount.
+func AdminResetPlanSubscriptionsForOperator(planId int, advanceResetTime bool, operatorRole int, canManageTarget func(operatorRole int, targetRole int) bool) (*SubscriptionResetResult, error) {
 	if planId <= 0 {
 		return nil, errors.New("invalid planId")
+	}
+	if canManageTarget == nil {
+		return nil, errors.New("missing target role guard")
 	}
 	var result *SubscriptionResetResult
 	now := GetDBTimestamp()
@@ -1398,8 +1389,53 @@ func AdminResetPlanSubscriptions(planId int, advanceResetTime bool) (*Subscripti
 		if err != nil {
 			return err
 		}
-		result, err = adminResetPlanSubscriptionsTx(tx, plan, now, advanceResetTime)
-		return err
+		var subs []UserSubscription
+		if err := lockForUpdate(tx).
+			Where("plan_id = ? AND status = ? AND end_time > ?", plan.Id, "active", now).
+			Order("user_id asc, end_time asc, id asc").
+			Find(&subs).Error; err != nil {
+			return err
+		}
+		// Resolve each target's role through a join subquery instead of an
+		// `id IN ?` parameter list: a plan with tens of thousands of users would
+		// otherwise exceed the SQLite (32766) or PostgreSQL (65535) bind limit.
+		type subscriptionRoleRow struct {
+			UserId int
+			Role   int
+		}
+		var roleRows []subscriptionRoleRow
+		if len(subs) > 0 {
+			err := tx.Model(&UserSubscription{}).
+				Select("user_subscriptions.user_id AS user_id, COALESCE(users.role, 0) AS role").
+				Joins("LEFT JOIN users ON users.id = user_subscriptions.user_id").
+				Where("user_subscriptions.plan_id = ? AND user_subscriptions.status = ? AND user_subscriptions.end_time > ?", plan.Id, "active", now).
+				Scan(&roleRows).Error
+			if err != nil {
+				return err
+			}
+		}
+		roles := make(map[int]int, len(roleRows))
+		for _, row := range roleRows {
+			roles[row.UserId] = row.Role
+		}
+		managed := make([]UserSubscription, 0, len(subs))
+		skippedUsers := make(map[int]struct{}, len(roleRows))
+		for _, sub := range subs {
+			if canManageTarget(operatorRole, roles[sub.UserId]) {
+				managed = append(managed, sub)
+			} else {
+				skippedUsers[sub.UserId] = struct{}{}
+			}
+		}
+		for i := range managed {
+			if err := resetUserSubscriptionTx(tx, &managed[i], plan, now, advanceResetTime); err != nil {
+				return err
+			}
+		}
+		result = buildSubscriptionResetResult(plan, managed, advanceResetTime)
+		result.MatchedCount = len(subs)
+		result.SkippedUserCount = len(skippedUsers)
+		return nil
 	})
 	if err != nil {
 		return nil, err
