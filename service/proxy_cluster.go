@@ -372,15 +372,24 @@ func localMihomoSyncFailureInfo(err error) SystemInstanceMihomoInfo {
 	return next
 }
 
+// localMihomoBackground tracks the background tasks that keep running after a
+// request has returned, so a test can wait for them before it tears model.DB
+// down. It never bounds production behaviour.
+var localMihomoBackground sync.WaitGroup
+
+// WaitLocalMihomoBackground blocks until every local Mihomo background task
+// that outlived its request has finished.
+func WaitLocalMihomoBackground() { localMihomoBackground.Wait() }
+
 // ReconcileLocalMihomoAsync runs one background reconcile after the switch is
 // persisted. The HTTP handler returns before the kernel starts, so the dialog
 // can close and each instance reports progress through its heartbeat.
 func ReconcileLocalMihomoAsync() {
-	go func() {
+	localMihomoBackground.Go(func() {
 		ctx, cancel := context.WithTimeout(defaultLifecycleContext(), ReconcileLocalMihomoTimeout)
 		defer cancel()
 		ReconcileLocalMihomoNow(ctx)
-	}()
+	})
 	TriggerLocalMihomoReconcile()
 }
 
@@ -438,7 +447,7 @@ func (failure *SyncLocalMihomoFailure) Unwrap() error { return ErrMihomoSync }
 // away when the overall status did not change.
 func ReportLocalMihomoProgress(next SystemInstanceMihomoInfo) {
 	if setLocalMihomoStatus(next) {
-		go reportSystemInstanceWithLog()
+		localMihomoBackground.Go(reportSystemInstanceWithLog)
 	}
 }
 
@@ -455,7 +464,7 @@ func CurrentLocalMihomoInfo() SystemInstanceMihomoInfo {
 func SyncLocalMihomoClusterNow(ctx context.Context) (int, error) {
 	status := ReconcileLocalMihomoNow(ctx)
 	model.BumpSyncTopic(model.SyncTopicEgress)
-	go reportSystemInstanceWithLog()
+	localMihomoBackground.Go(reportSystemInstanceWithLog)
 	switch status.Status {
 	case LocalMihomoStatusReady:
 		return status.Applied, nil

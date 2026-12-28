@@ -135,14 +135,13 @@ export function ClusterEnginePanel(props: {
           {enabled ? disableLabel : enableLabel}
         </Button>
       </div>
-      {enabled && summary.failure && (
+      {enabled && summary.failed > 0 && (
         <div role='alert' className='text-destructive space-y-1 text-xs'>
           <p className='font-medium'>
-            {t(clusterReasonKey(summary.failure))}
-            {clusterReasonDetail(summary.failure, t) &&
-              ` · ${clusterReasonDetail(summary.failure, t)}`}
+            {t('{{count}} instances failed to start', {
+              count: summary.failed,
+            })}
           </p>
-          <p>{clusterReasonHint(summary.failure, t)}</p>
           <Button
             type='button'
             size='sm'
@@ -292,7 +291,7 @@ export function MihomoExternalSettingsFields(props: {
   const busy = props.busy
   return (
     <div className='space-y-4'>
-      <fieldset disabled={busy} className='space-y-4'>
+      <fieldset disabled={busy} className='min-w-0 space-y-4'>
         <div className='space-y-2'>
           <Label htmlFor='mihomo-controller'>{t('Controller URL')}</Label>
           <Input
@@ -305,6 +304,11 @@ export function MihomoExternalSettingsFields(props: {
             placeholder='http://127.0.0.1:9090'
             maxLength={2048}
           />
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Leave empty to manage ordinary proxies and cluster egress without an external engine.'
+            )}
+          </p>
         </div>
         <div className='space-y-2'>
           <Label htmlFor='mihomo-secret'>{t('Controller secret')}</Label>

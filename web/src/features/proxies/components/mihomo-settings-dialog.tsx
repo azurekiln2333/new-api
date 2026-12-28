@@ -121,9 +121,6 @@ export function MihomoSettingsDialog(props: {
       open={props.open}
       onOpenChange={(open) => props.onOpenChange(open)}
       title={t('Proxy engine settings')}
-      description={t(
-        'Leave empty to manage ordinary proxies and cluster egress without an external engine.'
-      )}
       contentClassName='sm:max-w-2xl'
       footer={footer}
     >

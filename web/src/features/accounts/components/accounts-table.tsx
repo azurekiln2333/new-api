@@ -517,87 +517,68 @@ export function AccountsTable() {
   )
   const unifiedRows = useMemo<UnifiedAccountRow[]>(() => {
     return (credentials?.items ?? []).map((row) => {
-      const raw = row as unknown as Record<string, unknown>
       if (row.kind === 'cpa') {
-        const cpa = row as Extract<UnifiedAccountRow, { kind: 'cpa' }>
-        const sourceId = cpa.sourceId ?? cpa.credential?.source_id ?? 0
+        const sourceId = row.credential?.source_id ?? 0
         const sourceName =
-          cpa.sourceName ||
-          cpa.credential?.source_name ||
-          sourceNameMap.get(sourceId) ||
-          'CPA'
+          row.credential?.source_name || sourceNameMap.get(sourceId) || 'CPA'
+        const name =
+          row.credential?.email?.trim() ||
+          row.credential?.account?.trim() ||
+          row.credential?.label?.trim() ||
+          row.name ||
+          row.credential?.name ||
+          row.credential?.auth_index ||
+          ''
         return {
-          ...cpa,
+          kind: 'cpa',
           sourceId,
           sourceName,
-          sourceKey:
-            cpa.sourceKey || (raw.source_key as string) || `cpa:${sourceId}`,
-          sourceLabel:
-            cpa.sourceLabel ||
-            cpa.source_label ||
-            (raw.source_label as string) ||
-            `CPA · ${sourceName}`,
+          sourceKey: row.source_key || `cpa:${sourceId}`,
+          sourceLabel: row.source_label || `CPA · ${sourceName}`,
           rowId:
-            cpa.rowId ||
-            cpa.row_id ||
-            (raw.row_id as string) ||
-            `cpa:${sourceId}:${cpa.credential?.auth_index ?? cpa.name}`,
-          name:
-            cpa.credential?.email?.trim() ||
-            cpa.credential?.account?.trim() ||
-            cpa.credential?.label?.trim() ||
-            cpa.name ||
-            cpa.credential?.name ||
-            cpa.credential?.auth_index ||
-            '',
-          platform: canonicalPlatform(cpa.platform || ''),
-          type: cpa.type || cpaRowType(cpa.credential),
-          status: cpa.status || cpaRowStatus(cpa.credential),
-          pinned: Boolean(raw.pinned),
-          hidden: Boolean(raw.hidden),
-          group_name: typeof raw.group_name === 'string' ? raw.group_name : '',
-          tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
+            row.row_id ||
+            `cpa:${sourceId}:${row.credential?.auth_index ?? name}`,
+          name,
+          platform: canonicalPlatform(row.platform || ''),
+          type: row.type || cpaRowType(row.credential),
+          status: row.status || cpaRowStatus(row.credential),
+          pinned: Boolean(row.pinned),
+          hidden: Boolean(row.hidden),
+          group_name: typeof row.group_name === 'string' ? row.group_name : '',
+          tags: Array.isArray(row.tags) ? row.tags : [],
+          credential: row.credential,
           usage_snapshot: freshCpaUsage(
-            `cpa:${sourceId}:${cpa.credential?.auth_index ?? ''}`,
-            cpa.usage_snapshot ?? cpa.credential?.usage_snapshot
+            `cpa:${sourceId}:${row.credential?.auth_index ?? ''}`,
+            row.usage_snapshot ?? row.credential?.usage_snapshot
           ),
           usage_supported:
-            cpa.usage_supported ?? cpa.credential?.usage_supported,
+            row.usage_supported ?? row.credential?.usage_supported,
         }
       }
       // Contract kind is "local"; map it onto the existing native row shape.
-      const account = (raw.account ?? raw) as Account
-      const accountId = account.id ?? (raw.account_id as number)
-      const local = row as unknown as Extract<
-        UnifiedAccountRow,
-        { kind: 'native' }
-      >
+      const account = row.account
+      const accountId = account?.id ?? row.account_id ?? 0
       return {
         kind: 'native',
-        rowId:
-          local.rowId ||
-          local.row_id ||
-          (raw.row_id as string) ||
-          `native:${accountId}`,
+        rowId: row.row_id || `native:${accountId}`,
         sourceKey: 'local',
-        sourceLabel:
-          local.sourceLabel || (raw.source_label as string) || t('Local'),
-        name: local.name || account.name || '',
-        platform: canonicalPlatform(local.platform || account.platform || ''),
-        type: local.type || account.type || '',
-        status: local.status || account.status || '',
-        pinned: Boolean(raw.pinned),
-        hidden: Boolean(raw.hidden),
-        group_name: typeof raw.group_name === 'string' ? raw.group_name : '',
-        tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
+        sourceLabel: row.source_label || t('Local'),
+        name: row.name || account?.name || '',
+        platform: canonicalPlatform(row.platform || account?.platform || ''),
+        type: row.type || account?.type || '',
+        status: row.status || account?.status || '',
+        pinned: Boolean(row.pinned),
+        hidden: Boolean(row.hidden),
+        group_name: typeof row.group_name === 'string' ? row.group_name : '',
+        tags: Array.isArray(row.tags) ? row.tags : [],
         account: {
           ...account,
           id: accountId,
           usage_snapshot:
-            freshUsage(`local:${accountId}`, account.usage_snapshot) ?? null,
+            freshUsage(`local:${accountId}`, account?.usage_snapshot) ?? null,
         },
         cnb:
-          canonicalPlatform(local.platform || account.platform || '') === 'cnb'
+          canonicalPlatform(row.platform || account?.platform || '') === 'cnb'
             ? cnbByAccountId.get(accountId)
             : undefined,
       }
@@ -873,10 +854,8 @@ export function AccountsTable() {
           (previous) => {
             if (!previous || !Array.isArray(previous.items)) return undefined
             const items = previous.items.map((row) => {
-              if (row.kind === 'native') {
-                const account = (row as Record<string, unknown>).account as
-                  | Account
-                  | undefined
+              if (row.kind === 'local') {
+                const account = row.account
                 const snapshot = account ? byAccount.get(account.id) : undefined
                 if (!account || !snapshot) return row
                 return {
@@ -888,9 +867,8 @@ export function AccountsTable() {
                   },
                 }
               }
-              const credential = (
-                row as Extract<UnifiedAccountRow, { kind: 'cpa' }>
-              ).credential
+              const credential = row.credential
+              if (!credential) return row
               const sourceId = credential.source_id
               if (!sourceId) return row
               const snapshot = byCredential.get(

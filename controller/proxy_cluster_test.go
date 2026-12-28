@@ -20,6 +20,8 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	t.Cleanup(func() { common.NodeName = prevNodeName })
 	_, identity, _ := setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
+	// Wait for any background reconcile before the fixture restores model.DB.
+	t.Cleanup(service.WaitLocalMihomoBackground)
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
 
 	prevStart := common.StartTime
@@ -105,6 +107,8 @@ func TestManagedProxyNodeRuntimeRequiresClusterEngineAndInstanceHeartbeat(t *tes
 	t.Cleanup(func() { common.NodeName = prevNodeName })
 	_, identity, _ := setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
+	// Wait for any background reconcile before the fixture restores model.DB.
+	t.Cleanup(service.WaitLocalMihomoBackground)
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
 	require.NoError(t, model.DB.Where("node_name <> ''").Delete(&model.SystemInstance{}).Error)
 	prevStart := common.StartTime
@@ -185,6 +189,8 @@ func TestProxyClusterViewReportsProgressAndReasons(t *testing.T) {
 	t.Cleanup(func() { common.NodeName = prevNodeName })
 	setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
+	// Wait for any background reconcile before the fixture restores model.DB.
+	t.Cleanup(service.WaitLocalMihomoBackground)
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
 	now := common.GetTimestamp()
 	_, err := model.UpdateProxyMihomoSettings(t.Context(), model.ProxyMihomoSettingsInput{
@@ -236,6 +242,8 @@ func TestProxyClusterViewReportsMasterLocalAndSkippedNodes(t *testing.T) {
 	t.Cleanup(func() { common.NodeName = prevNodeName })
 	setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
+	// Wait for any background reconcile before the fixture restores model.DB.
+	t.Cleanup(service.WaitLocalMihomoBackground)
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}, &model.SystemInstance{}))
 	require.NoError(t, model.DB.Where("node_name IN ?", []string{"cluster-node-a", "zzz-master", "gamma-skipped", "cluster-node-local"}).Delete(&model.SystemInstance{}).Error)
 	now := common.GetTimestamp()

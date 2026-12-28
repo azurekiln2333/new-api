@@ -31,6 +31,7 @@ import type { CNBOrganization } from '../../cnb-types'
 import { Accounts } from '../../index'
 import { accountFormDefaults, accountFormPayload } from '../../lib/account-form'
 import type { Account, AccountUsage } from '../../types'
+import { platformIconKey } from '../account-platform'
 import { AccountUsageCell } from '../account-usage-cell'
 import { AccountsDetailsDialog } from '../accounts-details-dialog'
 import { AccountsImportResult } from '../accounts-import-dialog'
@@ -1323,6 +1324,15 @@ test('changing account type drops hidden credentials instead of submitting stale
   expect(accountFormPayload(values).credentials).toEqual({
     token: 'synthetic-setup-token',
   })
+})
+
+test('platform icon keys stay visible in both themes', () => {
+  // Kimi's color glyph is a white-filled letter for dark backgrounds; it uses
+  // the monochrome currentColor variant. Other dedicated logos keep .Color.
+  expect(platformIconKey('kimi')).toBe('Kimi')
+  expect(platformIconKey('Kimi')).toBe('Kimi')
+  expect(platformIconKey('anthropic')).toBe('Claude.Color')
+  expect(platformIconKey('openai')).toBe('OpenAI.Color')
 })
 
 test('raw extra metadata preserves large JSON integers through the drawer payload', () => {
