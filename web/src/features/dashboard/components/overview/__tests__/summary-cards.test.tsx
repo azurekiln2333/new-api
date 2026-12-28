@@ -258,7 +258,7 @@ test('zero site totals render a zero share without non-finite values', async () 
   expect(screen.queryByText(/NaN|Infinity/)).not.toBeInTheDocument()
 })
 
-test('partial site coverage labels observed totals and suppresses an unsupported percentage', async () => {
+test('partial site coverage labels site totals and suppresses an unsupported percentage', async () => {
   if (!siteSummary) throw new Error('Missing site fixture')
   siteSummary.recent_coverage = {
     ...completeCoverage,
@@ -272,7 +272,7 @@ test('partial site coverage labels observed totals and suppresses an unsupported
   }
   renderCards()
 
-  const labels = await screen.findAllByText('Site-wide (observed)')
+  const labels = await screen.findAllByText('Site-wide')
   expect(labels).toHaveLength(4)
   const usage = within(screen.getByRole('article', { name: 'Last 24h usage' }))
   expect(usage.getByText('$2')).toBeVisible()
@@ -424,14 +424,12 @@ test('long site comparisons wrap without hiding the total or personal share', ()
       valueLabel='Personal'
       description='Observed requests'
       icon={Activity}
-      details={[
-        { label: 'Site-wide (observed)', value: comparison, tone: 'muted' },
-      ]}
+      details={[{ label: 'Site-wide', value: comparison, tone: 'muted' }]}
       compactMobile
     />
   )
   const card = screen.getByRole('article', { name: 'Requests' })
-  const label = within(card).getByText('Site-wide (observed)')
+  const label = within(card).getByText('Site-wide')
   const detail = within(card).getByText(comparison)
   expect(label).not.toHaveClass('truncate')
   expect(detail).not.toHaveClass('truncate')

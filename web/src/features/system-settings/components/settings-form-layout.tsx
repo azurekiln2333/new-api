@@ -53,7 +53,9 @@ export function SettingsFormGrid(props: SettingsFormGridProps) {
     <div
       data-settings-form-span='full'
       className={cn(
-        'grid min-w-0 gap-x-5 gap-y-6 lg:grid-cols-2',
+        // items-start keeps each grid row's controls top-aligned so a long
+        // description on one field never stretches and misaligns its neighbor.
+        'grid min-w-0 items-start gap-x-5 gap-y-6 lg:grid-cols-2',
         'lg:[&>[data-settings-form-span=full]]:col-span-2',
         '[&>[data-slot=form-item]]:min-w-0',
         'lg:[&>[data-slot=form-item]:has(textarea)]:col-span-2',
