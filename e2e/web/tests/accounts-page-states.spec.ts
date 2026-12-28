@@ -109,12 +109,7 @@ interface Row {
 function local(
   item: ReturnType<typeof account>,
   group: StatGroup,
-  meta: {
-    pinned?: boolean
-    hidden?: boolean
-    group_name?: string
-    tags?: string[]
-  } = {}
+  meta: { pinned?: boolean; hidden?: boolean; group_name?: string; tags?: string[] } = {}
 ): Row {
   return {
     group,
@@ -330,9 +325,11 @@ const ROWS: Row[] = [
     status: 'disabled',
     expires_at: iso(NOW - 3 * DAY),
   }),
-  local(account(107, 'archived@example.com', { plan_type: 'pro' }), 'normal', {
-    hidden: true,
-  }),
+  local(
+    account(107, 'archived@example.com', { plan_type: 'pro' }),
+    'normal',
+    { hidden: true }
+  ),
 ]
 
 const GROUPS: Record<string, StatGroup> = {
@@ -450,7 +447,9 @@ for (const size of [DESKTOP, PHONE]) {
       page.getByText('Waiting for the first refresh', { exact: true })
     ).toBeVisible()
     await expect(
-      page.getByRole('button', { name: '+1 more windows', exact: true }).first()
+      page
+        .getByRole('button', { name: '+1 more windows', exact: true })
+        .first()
     ).toBeVisible()
     await expectPlatformIcons(page)
     await capture(page, testInfo, 'accounts', true)
@@ -560,9 +559,7 @@ for (const size of [DESKTOP, PHONE]) {
 
     // The list keeps its place when the actions take over the filters.
     if (wide) {
-      expect(
-        Math.abs((selected?.height ?? 0) - (before?.height ?? 0))
-      ).toBeLessThanOrEqual(2)
+      expect(Math.abs((selected?.height ?? 0) - (before?.height ?? 0))).toBeLessThanOrEqual(2)
     }
   })
 
@@ -593,9 +590,7 @@ for (const size of [DESKTOP, PHONE]) {
       name: 'CPA sources',
       exact: true,
     })
-    await expect(
-      sources.getByText('cpa.example.com', { exact: true })
-    ).toBeVisible()
+    await expect(sources.getByText('cpa.example.com', { exact: true })).toBeVisible()
     await capture(page, testInfo, 'cpa-sources')
     await sources
       .locator('[data-slot=dialog-footer]')

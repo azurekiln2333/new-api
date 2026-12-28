@@ -94,13 +94,10 @@ test.describe('audit actions and instance controls', () => {
   }, testInfo) => {
     test.setTimeout(120_000)
     await loginAsRoot(page)
-    await page.route(
-      (url) => url.pathname === `${BASE}/prehash`,
-      async (route) => {
-        if (route.request().method() !== 'GET') return route.continue()
-        await route.fulfill({ json: PREHASH_FIXTURE })
-      }
-    )
+    await page.route((url) => url.pathname === `${BASE}/prehash`, async (route) => {
+      if (route.request().method() !== 'GET') return route.continue()
+      await route.fulfill({ json: PREHASH_FIXTURE })
+    })
     for (const viewport of VIEWPORTS) {
       await page.setViewportSize({
         width: viewport.width,

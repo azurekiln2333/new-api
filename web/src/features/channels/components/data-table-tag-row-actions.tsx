@@ -60,6 +60,7 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
   return (
     <RowIconActions
       menuLabel={t('Open menu')}
+      maxInline={2}
       actions={[
         {
           id: 'edit-tag',
@@ -83,7 +84,6 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
           id: 'disable-all',
           label: t('Disable All'),
           icon: <PowerOff className='size-4' aria-hidden='true' />,
-          destructive: true,
           onSelect: handleDisableAll,
         },
       ]}

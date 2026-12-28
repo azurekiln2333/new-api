@@ -110,14 +110,8 @@ for (const width of [1440, 375]) {
       .filter({ hasText: endpoint.source_key })
       .first()
     await expect(endpointRow).toBeVisible()
-    await page
-      .getByRole('button', { name: 'Create region group', exact: true })
-      .first()
-      .click()
-    const editor = page.getByRole('dialog', {
-      name: 'Create region group',
-      exact: true,
-    })
+    await page.getByRole('button', { name: 'Create region group', exact: true }).first().click()
+    const editor = page.getByRole('dialog', { name: 'Create region group', exact: true })
     await expect(editor).toBeVisible()
     await editor.getByLabel('Name', { exact: true }).fill(groupName)
     await editor
@@ -150,13 +144,8 @@ for (const width of [1440, 375]) {
     await page.reload()
     await proxyTab(page, 'IP / Egress').click()
     await expect(page.getByText(groupName, { exact: true })).toBeVisible()
-    await page
-      .getByRole('button', { name: `Edit group ${groupName}`, exact: true })
-      .click()
-    const edit = page.getByRole('dialog', {
-      name: 'Edit region group',
-      exact: true,
-    })
+    await page.getByRole('button', { name: `Edit group ${groupName}`, exact: true }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit region group', exact: true })
     await expect(edit).toBeVisible()
     await edit.getByLabel('Name', { exact: true }).fill(`${groupName}-edited`)
     const updateResponse = page.waitForResponse(
@@ -169,48 +158,30 @@ for (const width of [1440, 375]) {
     await expectNoStepUp(page)
     expect((await updateResponse).ok()).toBe(true)
     await expect(edit).toHaveCount(0)
-    await expect(
-      page.getByText(`${groupName}-edited`, { exact: true })
-    ).toBeVisible()
+    await expect(page.getByText(`${groupName}-edited`, { exact: true })).toBeVisible()
     const updated = await apiRequest<{ items: EgressGroupView[] }>(
       page,
       '/api/proxy/egress/groups',
       { params: { p: 1, page_size: 100 } }
     )
-    expect(
-      updated.data?.items.find((item) => item.id === group!.id)
-    ).toMatchObject({
+    expect(updated.data?.items.find((item) => item.id === group!.id)).toMatchObject({
       name: `${groupName}-edited`,
       endpoint_ids: [endpoint.id],
       revision: group!.revision + 1,
     })
-    await page
-      .getByRole('button', {
-        name: `Actions for ${groupName}-edited`,
-        exact: true,
-      })
-      .click()
-    await page
-      .getByRole('menuitem', {
-        name: `Delete group ${groupName}-edited`,
-        exact: true,
-      })
-      .click()
+    await page.getByRole('button', { name: `Actions for ${groupName}-edited`, exact: true }).click()
+    await page.getByRole('menuitem', { name: `Delete group ${groupName}-edited`, exact: true }).click()
     const confirm = page.getByRole('alertdialog')
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
     await expectNoStepUp(page)
-    await expect(
-      page.getByText(`${groupName}-edited`, { exact: true })
-    ).toHaveCount(0)
+    await expect(page.getByText(`${groupName}-edited`, { exact: true })).toHaveCount(0)
     expect(stepUps).toEqual([])
     const remaining = await apiRequest<{ items: EgressGroupView[] }>(
       page,
       '/api/proxy/egress/groups',
       { params: { p: 1, page_size: 100 } }
     )
-    expect(remaining.data?.items.some((item) => item.id === group!.id)).toBe(
-      false
-    )
+    expect(remaining.data?.items.some((item) => item.id === group!.id)).toBe(false)
   })
 
   test(`egress channel policy ${width}: save, reopen, invalid input blocks PUT`, async ({
@@ -257,10 +228,7 @@ async function runChannelPolicy(
   await expect(row).toBeVisible()
   const open = async (): Promise<Locator> => {
     await row.getByRole('button', { name: 'Edit', exact: true }).click()
-    const editor = page.getByRole('dialog', {
-      name: 'Edit Channel',
-      exact: true,
-    })
+    const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true })
     await editor.getByRole('tab', { name: /Other Settings/ }).click()
     await expect(
       editor.getByRole('combobox', { name: 'Egress node policy' })
@@ -270,10 +238,7 @@ async function runChannelPolicy(
   let editor = await open()
   await chooseMode(editor, 'Avoid selected nodes or groups')
   await editor
-    .getByRole('combobox', {
-      name: 'Egress nodes or region groups',
-      exact: true,
-    })
+    .getByRole('combobox', { name: 'Egress nodes or region groups', exact: true })
     .click()
   const candidate = page
     .getByRole('option', { name: new RegExp(endpoint.source_key) })
@@ -281,9 +246,7 @@ async function runChannelPolicy(
   await expect(candidate).toBeVisible()
   await candidate.click()
   await page.keyboard.press('Escape')
-  await editor
-    .getByRole('button', { name: 'Update Channel', exact: true })
-    .click()
+  await editor.getByRole('button', { name: 'Update Channel', exact: true }).click()
   await expect(editor).toHaveCount(0)
   const stored = await apiRequest<{ setting: string }>(
     page,
@@ -314,9 +277,7 @@ async function runChannelPolicy(
     if (request.method() === 'PUT') updateRequests.push(request.url())
   }
   page.on('request', onRequest)
-  await editor
-    .getByRole('button', { name: 'Update Channel', exact: true })
-    .click()
+  await editor.getByRole('button', { name: 'Update Channel', exact: true }).click()
   await expect(editor.getByRole('alert').first()).toContainText(
     'Select at least one egress node or group'
   )
@@ -325,9 +286,7 @@ async function runChannelPolicy(
   page.off('request', onRequest)
   await page.goto('/proxies')
   await proxyTab(page, 'IP / Egress').click()
-  await expect(
-    page.getByText(endpoint.source_key, { exact: true }).first()
-  ).toBeVisible()
+  await expect(page.getByText(endpoint.source_key, { exact: true }).first()).toBeVisible()
   const testResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname ===

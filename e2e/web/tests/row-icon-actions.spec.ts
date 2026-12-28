@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { randomUUID } from 'node:crypto'
 
 import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
@@ -27,11 +28,29 @@ import { loginAsRoot } from './helpers/auth'
 // table keeps every original action; these tests pin the layout at desktop
 // and mobile widths and guard against horizontal scrolling.
 
+// At 390px the data table swaps to the mobile card list, whose entries have no
+// row role, so locate the entry by its text plus a button only that row has.
+function tableEntry(
+  page: Page,
+  text: string,
+  mobile: boolean,
+  marker: string
+) {
+  if (mobile) {
+    return page
+      .locator('div', { hasText: text })
+      .filter({ has: page.getByRole('button', { name: marker, exact: true }) })
+      .last()
+  }
+  return page.getByRole('row').filter({ hasText: text }).first()
+}
+
 for (const width of [1440, 390]) {
   test(`row icon actions on four tables at ${width}px`, async ({
     page,
   }, testInfo) => {
     test.setTimeout(300_000)
+    const mobile = width < 640
     await loginAsRoot(page)
     await page.setViewportSize({ width, height: 1000 })
     const suffix = randomUUID().slice(0, 8)
@@ -55,7 +74,7 @@ for (const width of [1440, 390]) {
     await page
       .getByPlaceholder('Search vendor names or descriptions')
       .fill(vendorName)
-    const vendorRow = page.getByRole('row').filter({ hasText: vendorName })
+    const vendorRow = tableEntry(page, vendorName, mobile, 'Edit')
     await expect(vendorRow).toHaveCount(1)
     await expect(
       vendorRow.getByRole('button', { name: 'Edit', exact: true })
@@ -112,7 +131,7 @@ for (const width of [1440, 390]) {
     await page
       .getByPlaceholder('Filter by username, name or email...')
       .fill(userName)
-    const userRow = page.getByRole('row').filter({ hasText: userName })
+    const userRow = tableEntry(page, userName, mobile, 'Edit')
     await expect(userRow).toHaveCount(1)
     await expect(
       userRow.getByRole('button', { name: 'Edit', exact: true })
@@ -158,7 +177,7 @@ for (const width of [1440, 390]) {
       localStorage.setItem('channel-status-filter', 'all')
     })
     await page.goto(`/channels/?filter=${tag}`)
-    const tagRow = page.getByRole('row').filter({ hasText: tag }).first()
+    const tagRow = tableEntry(page, tag, mobile, 'Edit Tag')
     await expect(tagRow).toBeVisible()
     await expect(
       tagRow.getByRole('button', { name: 'Edit Tag', exact: true })

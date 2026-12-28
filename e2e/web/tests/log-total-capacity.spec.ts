@@ -24,9 +24,7 @@ type LogStorageSummary = {
   }
 }
 
-test('total log capacity saves, reloads and renders estimated and disk usage', async ({
-  page,
-}) => {
+test('total log capacity saves, reloads and renders estimated and disk usage', async ({ page }) => {
   await loginAsRoot(page)
   const original = await apiRequest<SavedOption[]>(page, '/api/option/')
   const restore = (original.data ?? []).filter(
@@ -82,7 +80,9 @@ test('total log capacity saves, reloads and renders estimated and disk usage', a
     // Usage is measured by the minute sweep while a limit is set, so a fresh
     // server still reports that it has no measurement.
     await expect(
-      page.getByText(/^Estimated usage(: | has not been measured yet)/).first()
+      page
+        .getByText(/^Estimated usage(: | has not been measured yet)/)
+        .first()
     ).toBeVisible()
     await expect(
       page.getByText('Database disk size: ', { exact: false }).first()
@@ -97,17 +97,12 @@ test('total log capacity saves, reloads and renders estimated and disk usage', a
   } finally {
     await apiRequest(page, '/api/option/batch', {
       method: 'PUT',
-      data: {
-        options:
-          restore.length > 0 ? restore : [{ key: totalCapacityKey, value: 0 }],
-      },
+      data: { options: restore.length > 0 ? restore : [{ key: totalCapacityKey, value: 0 }] },
     })
   }
 })
 
-test('total log capacity validation rejects invalid values', async ({
-  page,
-}) => {
+test('total log capacity validation rejects invalid values', async ({ page }) => {
   await loginAsRoot(page)
   const original = await apiRequest<SavedOption[]>(page, '/api/option/')
   const restore = (original.data ?? []).filter(
@@ -147,18 +142,13 @@ test('total log capacity validation rejects invalid values', async ({
   } finally {
     await apiRequest(page, '/api/option/batch', {
       method: 'PUT',
-      data: {
-        options:
-          restore.length > 0 ? restore : [{ key: totalCapacityKey, value: 0 }],
-      },
+      data: { options: restore.length > 0 ? restore : [{ key: totalCapacityKey, value: 0 }] },
     })
   }
 })
 
 for (const width of [1440, 390]) {
-  test(`total log capacity summary fits the ${width}px viewport`, async ({
-    page,
-  }) => {
+  test(`total log capacity summary fits the ${width}px viewport`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await loginAsRoot(page)
     await apiRequest(page, '/api/option/batch', {

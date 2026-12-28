@@ -214,7 +214,11 @@ for (const width of [1440, 375]) {
         | undefined
       try {
         await createCodeStates(page, suffix, fixtures)
-        await consumeInvitation(page, fixtures[1].codes[2].key, registeredUser)
+        await consumeInvitation(
+          page,
+          fixtures[1].codes[2].key,
+          registeredUser
+        )
         userContext = await browser.newContext({
           locale: 'en-US',
           baseURL: new URL(page.url()).origin,
@@ -276,59 +280,37 @@ for (const width of [1440, 375]) {
           // Wait for the real page/row entrance and finite CSS/WAAPI motion to
           // settle; never force styles or fast-forward production animations.
           const paintedRows = page.getByRole(width === 375 ? 'group' : 'row', {
-            name: new RegExp(
-              `^Details #\\d+: cc-${suffix}-(active|disabled|used|expired)$`
-            ),
+            name: new RegExp(`^Details #\\d+: cc-${suffix}-(active|disabled|used|expired)$`),
           })
-          await expect
-            .poll(
-              () =>
-                paintedRows.evaluateAll((rows) => {
-                  if (rows.length !== 4) return false
-                  const nodes = new Set<Element>()
-                  for (const row of rows) {
-                    const bounds = row.getBoundingClientRect()
-                    if (bounds.width === 0 || bounds.height === 0) return false
-                    for (
-                      let node: Element | null = row;
-                      node;
-                      node = node.parentElement
-                    ) {
-                      const style = getComputedStyle(node)
-                      if (
-                        Number(style.opacity) < 0.999 ||
-                        style.visibility !== 'visible' ||
-                        style.display === 'none' ||
-                        style.filter !== 'none'
-                      )
-                        return false
-                      nodes.add(node)
-                    }
-                    for (const descendant of Array.from(
-                      row.querySelectorAll('*')
-                    )) {
-                      nodes.add(descendant)
-                    }
-                  }
-                  return [...nodes].every((node) =>
-                    node.getAnimations().every((animation) => {
-                      const endTime =
-                        animation.effect?.getComputedTiming().endTime
-                      const finite =
-                        typeof endTime === 'number' && Number.isFinite(endTime)
-                      return (
-                        !finite ||
-                        (!animation.pending &&
-                          animation.playState !== 'running')
-                      )
-                    })
-                  )
-                }),
-              {
-                message: `${fixture.kind} code rows and their page ancestors are fully painted`,
+          await expect.poll(
+            () => paintedRows.evaluateAll((rows) => {
+              if (rows.length !== 4) return false
+              const nodes = new Set<Element>()
+              for (const row of rows) {
+                const bounds = row.getBoundingClientRect()
+                if (bounds.width === 0 || bounds.height === 0) return false
+                for (let node: Element | null = row; node; node = node.parentElement) {
+                  const style = getComputedStyle(node)
+                  if (
+                    Number(style.opacity) < 0.999 ||
+                    style.visibility !== 'visible' ||
+                    style.display === 'none' ||
+                    style.filter !== 'none'
+                  ) return false
+                  nodes.add(node)
+                }
+                for (const descendant of Array.from(row.querySelectorAll('*'))) {
+                  nodes.add(descendant)
+                }
               }
-            )
-            .toBe(true)
+              return [...nodes].every((node) => node.getAnimations().every((animation) => {
+                const endTime = animation.effect?.getComputedTiming().endTime
+                const finite = typeof endTime === 'number' && Number.isFinite(endTime)
+                return !finite || (!animation.pending && animation.playState !== 'running')
+              }))
+            }),
+            { message: `${fixture.kind} code rows and their page ancestors are fully painted` }
+          ).toBe(true)
           await page.screenshot({
             path: testInfo.outputPath(
               `codes-${fixture.kind}-${width}-${theme}.png`
@@ -345,25 +327,15 @@ for (const width of [1440, 375]) {
             name: 'Details #' + used.id + ': ' + used.name,
             exact: true,
           })
-          await expect(
-            usedRow.getByRole('button', { name: 'Edit', exact: true })
-          ).toBeDisabled()
-          await expect(
-            usedRow.getByRole('button', { name: 'Enable', exact: true })
-          ).toBeDisabled()
+          await expect(usedRow.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
+          await expect(usedRow.getByRole('button', { name: 'Enable', exact: true })).toBeDisabled()
           // Edit and Enable/Disable live on inline icon buttons; Download
           // and Delete live in the row's overflow menu. Assert each action
           // only at its real position.
-          await usedRow
-            .getByRole('button', { name: 'Open menu', exact: true })
-            .click()
+          await usedRow.getByRole('button', { name: 'Open menu', exact: true }).click()
           const usedMenu = page.getByRole('menu')
-          await expect(
-            usedMenu.getByRole('menuitem', { name: 'Download', exact: true })
-          ).toBeEnabled()
-          await expect(
-            usedMenu.getByRole('menuitem', { name: 'Delete', exact: true })
-          ).toBeEnabled()
+          await expect(usedMenu.getByRole('menuitem', { name: 'Download', exact: true })).toBeEnabled()
+          await expect(usedMenu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeEnabled()
           await page.keyboard.press('Escape')
 
           const expired = fixture.codes[3]
@@ -371,79 +343,42 @@ for (const width of [1440, 375]) {
             name: 'Details #' + expired.id + ': ' + expired.name,
             exact: true,
           })
-          await expect(
-            expiredRow.getByTitle('Expired', { exact: true })
-          ).toBeVisible()
+          await expect(expiredRow.getByTitle('Expired', { exact: true })).toBeVisible()
           await page.mouse.move(0, 0)
-          const expiredColor = await expiredRow.evaluate(
-            (element) => getComputedStyle(element).backgroundColor
-          )
-          await expect(
-            expiredRow.getByRole('button', { name: 'Edit', exact: true })
-          ).toBeEnabled()
-          await expiredRow
-            .getByRole('button', { name: 'Disable', exact: true })
-            .click()
-          await expect(
-            expiredRow.getByTitle('Disabled', { exact: true })
-          ).toBeVisible()
+          const expiredColor = await expiredRow.evaluate((element) => getComputedStyle(element).backgroundColor)
+          await expect(expiredRow.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
+          await expiredRow.getByRole('button', { name: 'Disable', exact: true }).click()
+          await expect(expiredRow.getByTitle('Disabled', { exact: true })).toBeVisible()
           await page.mouse.move(0, 0)
           await expect(expiredRow).toHaveCSS('background-color', expiredColor)
-          await expect(
-            expiredRow.getByRole('button', { name: 'Edit', exact: true })
-          ).toBeEnabled()
-          await expiredRow
-            .getByRole('button', { name: 'Open menu', exact: true })
-            .click()
+          await expect(expiredRow.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
+          await expiredRow.getByRole('button', { name: 'Open menu', exact: true }).click()
           const expiredMenu = page.getByRole('menu')
-          await expiredMenu
-            .getByRole('menuitem', { name: 'Enable', exact: true })
-            .click()
-          await expect(
-            expiredRow.getByTitle('Expired', { exact: true })
-          ).toBeVisible()
+          await expiredMenu.getByRole('menuitem', { name: 'Enable', exact: true }).click()
+          await expect(expiredRow.getByTitle('Expired', { exact: true })).toBeVisible()
           await page.mouse.move(0, 0)
           await expect(expiredRow).toHaveCSS('background-color', expiredColor)
-          await expiredRow
-            .getByRole('button', { name: 'Edit', exact: true })
-            .click()
+          await expiredRow.getByRole('button', { name: 'Edit', exact: true }).click()
           const editDialog = page.getByRole('dialog', {
-            name:
-              fixture.kind === 'invitation'
-                ? 'Edit invitation code'
-                : 'Update Redemption Code',
+            name: fixture.kind === 'invitation' ? 'Edit invitation code' : 'Update Redemption Code',
             exact: true,
           })
           await expect(editDialog).toBeVisible()
-          const edited = page.waitForResponse(
-            (response) =>
-              new URL(response.url()).pathname ===
-                '/api/' + fixture.kind + '/' &&
-              response.request().method() === 'PUT' &&
-              !new URL(response.url()).searchParams.has('status_only')
+          const edited = page.waitForResponse((response) =>
+            new URL(response.url()).pathname === '/api/' + fixture.kind + '/' &&
+            response.request().method() === 'PUT' &&
+            !new URL(response.url()).searchParams.has('status_only')
           )
           if (fixture.kind === 'invitation') {
-            await editDialog
-              .getByLabel('Expiration time', { exact: true })
-              .fill('')
-            await editDialog
-              .getByRole('button', { name: 'Save', exact: true })
-              .click()
+            await editDialog.getByLabel('Expiration time', { exact: true }).fill('')
+            await editDialog.getByRole('button', { name: 'Save', exact: true }).click()
           } else {
-            await editDialog
-              .getByRole('button', { name: '1 Day', exact: true })
-              .click()
-            await editDialog
-              .getByRole('button', { name: 'Save changes', exact: true })
-              .click()
+            await editDialog.getByRole('button', { name: '1 Day', exact: true }).click()
+            await editDialog.getByRole('button', { name: 'Save changes', exact: true }).click()
           }
-          expect(
-            ((await (await edited).json()) as { success: boolean }).success
-          ).toBe(true)
+          expect((await (await edited).json() as { success: boolean }).success).toBe(true)
           await expect(editDialog).toHaveCount(0)
-          await expect(
-            expiredRow.getByTitle('Unused', { exact: true })
-          ).toBeVisible()
+          await expect(expiredRow.getByTitle('Unused', { exact: true })).toBeVisible()
 
           const active = fixture.codes[0]
           const row = page.getByRole(width === 375 ? 'group' : 'row', {
@@ -470,7 +405,9 @@ for (const width of [1440, 375]) {
           }
           await row.getByRole('button', { name: 'Disable' }).click()
           await expect(row.getByTitle('Disabled')).toBeVisible()
-          await expect(row.getByRole('button', { name: 'Edit' })).toBeEnabled()
+          await expect(
+            row.getByRole('button', { name: 'Edit' })
+          ).toBeEnabled()
           await row.getByRole('button', { name: 'Open menu' }).click()
           const menu = page.getByRole('menu')
           await expect(

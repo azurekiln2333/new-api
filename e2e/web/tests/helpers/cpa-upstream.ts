@@ -1,10 +1,5 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
-import {
-  createServer,
-  type IncomingMessage,
-  type Server,
-  type ServerResponse,
-} from 'node:http'
 
 // Local fake CPA management server used by real-backend E2E tests. It speaks
 // the subset of /v0/management that the gateway calls: auth-files listing,
@@ -45,44 +40,22 @@ const usageBodies: Record<string, string> = {
   }),
   codex: JSON.stringify({
     rate_limit: {
-      primary_window: {
-        used_percent: 21,
-        limit_window_seconds: 18000,
-        reset_at: 1900000000,
-      },
-      secondary_window: {
-        used_percent: 48,
-        limit_window_seconds: 604800,
-        reset_at: 1900000001,
-      },
+      primary_window: { used_percent: 21, limit_window_seconds: 18000, reset_at: 1900000000 },
+      secondary_window: { used_percent: 48, limit_window_seconds: 604800, reset_at: 1900000001 },
     },
   }),
   kimi: JSON.stringify({
-    limits: [
-      {
-        detail: {
-          limit: 100,
-          remaining: 40,
-          resetTime: '2030-01-02T03:04:05Z',
-        },
-      },
-    ],
+    limits: [{ detail: { limit: 100, remaining: 40, resetTime: '2030-01-02T03:04:05Z' } }],
     usage: { limit: 200, remaining: 150, resetTime: '2030-01-05T00:00:00Z' },
   }),
   xai: JSON.stringify({
-    config: {
-      currentPeriod: { type: 'weekly', end: '2030-01-08T00:00:00Z' },
-      creditUsagePercent: 42.5,
-    },
+    config: { currentPeriod: { type: 'weekly', end: '2030-01-08T00:00:00Z' }, creditUsagePercent: 42.5 },
   }),
   antigravity: JSON.stringify({
     models: {
       'gemini-2.5-pro': {
         displayName: 'Gemini 2.5 Pro',
-        quotaInfo: {
-          remainingFraction: 0.25,
-          resetTime: '2030-01-02T03:04:05Z',
-        },
+        quotaInfo: { remainingFraction: 0.25, resetTime: '2030-01-02T03:04:05Z' },
       },
     },
   }),
@@ -98,11 +71,7 @@ async function readBody(request: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8')
 }
 
-function sendJson(
-  response: ServerResponse,
-  status: number,
-  body: unknown
-): void {
+function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json' })
   response.end(JSON.stringify(body))
 }
@@ -112,8 +81,7 @@ export async function startFakeCpaUpstream(
   credentials: FakeCpaCredential[]
 ): Promise<FakeCpaUpstream> {
   const usage = new Map<string, CpaUsageResponse>()
-  const statusCalls: { name: string; auth_index: string; disabled: boolean }[] =
-    []
+  const statusCalls: { name: string; auth_index: string; disabled: boolean }[] = []
   const apiCalls: Record<string, unknown>[] = []
   const byIndex = new Map(credentials.map((item) => [item.auth_index, item]))
   const state: Pick<FakeCpaUpstream, 'failStatusAuthIndex'> = {
@@ -127,56 +95,34 @@ export async function startFakeCpaUpstream(
       return
     }
     const raw = await readBody(request)
-    if (
-      url.pathname === '/v0/management/auth-files' &&
-      request.method === 'GET'
-    ) {
+    if (url.pathname === '/v0/management/auth-files' && request.method === 'GET') {
       sendJson(response, 200, { files: [...byIndex.values()] })
       return
     }
-    if (
-      url.pathname === '/v0/management/api-call' &&
-      request.method === 'POST'
-    ) {
+    if (url.pathname === '/v0/management/api-call' && request.method === 'POST') {
       const input = JSON.parse(raw) as Record<string, unknown>
       apiCalls.push(input)
       const authIndex = String(input.auth_index ?? '')
       const credential = byIndex.get(authIndex)
       if (!credential || credential.disabled) {
-        sendJson(response, 200, {
-          status_code: 404,
-          body: '{"error":"unavailable"}',
-        })
+        sendJson(response, 200, { status_code: 404, body: '{"error":"unavailable"}' })
         return
       }
       const headers = input.header as Record<string, string> | undefined
       if (headers?.Authorization !== 'Bearer $TOKEN$') {
-        sendJson(response, 200, {
-          status_code: 401,
-          body: '{"error":"missing token placeholder"}',
-        })
+        sendJson(response, 200, { status_code: 401, body: '{"error":"missing token placeholder"}' })
         return
       }
       const configured = usage.get(authIndex)
       if (configured) {
         sendJson(response, 200, configured)
       } else {
-        sendJson(response, 200, {
-          status_code: 200,
-          body: defaultUsageBody(credential.provider),
-        })
+        sendJson(response, 200, { status_code: 200, body: defaultUsageBody(credential.provider) })
       }
       return
     }
-    if (
-      url.pathname === '/v0/management/auth-files/status' &&
-      request.method === 'PATCH'
-    ) {
-      const input = JSON.parse(raw) as {
-        name?: string
-        auth_index?: string
-        disabled?: boolean
-      }
+    if (url.pathname === '/v0/management/auth-files/status' && request.method === 'PATCH') {
+      const input = JSON.parse(raw) as { name?: string; auth_index?: string; disabled?: boolean }
       const entry = byIndex.get(String(input.auth_index ?? ''))
       const call = {
         name: String(input.name ?? ''),
@@ -206,8 +152,7 @@ export async function startFakeCpaUpstream(
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const address = server.address()
-  if (!address || typeof address === 'string')
-    throw new Error('No loopback address for fake CPA upstream')
+  if (!address || typeof address === 'string') throw new Error('No loopback address for fake CPA upstream')
   return {
     url: `http://127.0.0.1:${address.port}`,
     managementKey,
