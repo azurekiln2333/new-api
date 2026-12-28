@@ -427,7 +427,9 @@ function UserSubscriptionsHost(props: Props & { identity: string }) {
               onPlanChange={setSelectedPlanId}
               deductBalance={deductBalance}
               onDeductBalanceChange={setDeductBalance}
-              disabled={loading || busy || loadError !== null || !canManageTarget}
+              disabled={
+                loading || busy || loadError !== null || !canManageTarget
+              }
               action={
                 <Button
                   onClick={handleCreate}

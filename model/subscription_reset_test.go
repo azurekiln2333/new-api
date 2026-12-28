@@ -839,8 +839,6 @@ func TestAdminResetPlanSubscriptionsNoMatchSucceeds(t *testing.T) {
 	assert.Empty(t, result.AffectedUserIds)
 }
 
-// A non-root operator's plan-wide reset skips peers and higher tiers and
-// reports how many users were skipped; root resets everyone.
 // testManageTargetGuard mirrors the console hierarchy rule that
 // controller.canManageTargetRole enforces: a root operator manages every role,
 // a non-root administrator manages only strictly lower tiers.
@@ -851,6 +849,8 @@ func testManageTargetGuard(operatorRole int, targetRole int) bool {
 	return common.IsAdminRole(operatorRole) && operatorRole > targetRole
 }
 
+// A non-root operator's plan-wide reset skips peers and higher tiers and
+// reports how many users were skipped; root resets everyone.
 func TestAdminResetPlanSubscriptionsForOperatorSkipsUnmanagedTiers(t *testing.T) {
 	truncateTables(t)
 

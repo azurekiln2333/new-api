@@ -338,9 +338,24 @@ describe('effective subscription users table', () => {
 
   it('disables cancel for rows owned by same-or-higher-tier users and keeps lower tiers cancellable', async () => {
     const tieredRows: EffectiveSubscriptionUser[] = [
-      { ...rows[0], subscription_id: 401, username: 'peer-admin', role: ROLE.ADMIN },
-      { ...rows[0], subscription_id: 402, username: 'root-user', role: ROLE.SUPER_ADMIN },
-      { ...rows[0], subscription_id: 403, username: 'common-user', role: ROLE.USER },
+      {
+        ...rows[0],
+        subscription_id: 401,
+        username: 'peer-admin',
+        role: ROLE.ADMIN,
+      },
+      {
+        ...rows[0],
+        subscription_id: 402,
+        username: 'root-user',
+        role: ROLE.SUPER_ADMIN,
+      },
+      {
+        ...rows[0],
+        subscription_id: 403,
+        username: 'common-user',
+        role: ROLE.USER,
+      },
     ]
     vi.mocked(api.get).mockImplementation(async (url) => {
       if (url === '/api/subscription/admin/plans') {
