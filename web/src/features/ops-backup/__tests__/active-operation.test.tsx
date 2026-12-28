@@ -102,7 +102,9 @@ it.each([
     })
     await renderPage()
     expect(
-      await screen.findByText(new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+      await screen.findByText(
+        new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      )
     ).toBeInTheDocument()
     expect(
       screen.queryByText(new RegExp(`running: ${reason}`))
@@ -120,7 +122,12 @@ it('polls every 5 seconds while a maintenance operation runs and stops after it 
           success: true,
           data: backupList(
             active
-              ? { id: 'op-1', owner: 'root', reason: 'backup_create', expires_at: 0 }
+              ? {
+                  id: 'op-1',
+                  owner: 'root',
+                  reason: 'backup_create',
+                  expires_at: 0,
+                }
               : null
           ),
         },
