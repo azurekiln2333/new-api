@@ -10705,6 +10705,7 @@
     "{{count}} nodes are waiting for the engine": "{{count}} nodes are waiting for the engine",
     "{{count}} nodes failed to synchronize": "{{count}} nodes failed to synchronize",
     "{{created}} nodes added, {{updated}} nodes updated": "{{created}} nodes added, {{updated}} nodes updated",
-    "{{online}} online": "{{online}} online"
+    "{{online}} online": "{{online}} online",
+    "{{count}} instances failed to start": "{{count}} instances failed to start"
   }
 }

@@ -1,5 +1,5 @@
 import type { ColumnDef } from '@tanstack/react-table'
-import { useMemo, type ReactNode } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Checkbox } from '@/components/ui/checkbox'
@@ -15,24 +15,9 @@ import {
   AccountRowScheduling,
   AccountRowSource,
   AccountRowUsage,
+  CellContent,
 } from './account-row-cells'
 import { AccountStatusCell } from './account-status'
-
-/**
- * In the auto-layout table a cell keeps the width the colgroup gives it only
- * when its content does not take part in sizing: `w-0 min-w-full` shrinks the
- * wrapper to zero and stretches it back to the cell, so long text truncates
- * instead of pushing the column wider. Only the table columns get this; the
- * card view renders the same cells inside flex rows that must size to their
- * content.
- */
-function CellContent(props: { children: ReactNode }) {
-  return (
-    <div data-cell-clamped='true' className='w-0 min-w-full'>
-      {props.children}
-    </div>
-  )
-}
 
 /**
  * Columns of the credential list. The cells read the page state from the row

@@ -201,7 +201,7 @@ export function ClashImportDialog(props: {
       }
     >
       {preview ? (
-        <fieldset disabled={busy} className='space-y-4'>
+        <fieldset disabled={busy} className='min-w-0 space-y-4'>
           <ClashImportPreview
             preview={preview}
             selection={selection}
@@ -231,7 +231,7 @@ export function ClashImportDialog(props: {
             showPreview()
           }}
         >
-          <fieldset disabled={busy} className='space-y-4'>
+          <fieldset disabled={busy} className='min-w-0 space-y-4'>
             <ClashImportSource
               source={source}
               onChange={(change) =>

@@ -10705,6 +10705,7 @@
     "{{count}} nodes are waiting for the engine": "{{count}} nœuds attendent le moteur",
     "{{count}} nodes failed to synchronize": "Échec de synchronisation de {{count}} nœuds",
     "{{created}} nodes added, {{updated}} nodes updated": "{{created}} nœuds ajoutés, {{updated}} nœuds mis à jour",
-    "{{online}} online": "{{online}} en ligne"
+    "{{online}} online": "{{online}} en ligne",
+    "{{count}} instances failed to start": "{{count}} instances n’ont pas démarré"
   }
 }

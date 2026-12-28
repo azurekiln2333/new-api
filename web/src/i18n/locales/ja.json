@@ -10705,6 +10705,7 @@
     "{{count}} nodes are waiting for the engine": "{{count}} 個のノードがエンジンの読み込みを待っています",
     "{{count}} nodes failed to synchronize": "{{count}} 個のノードを同期できませんでした",
     "{{created}} nodes added, {{updated}} nodes updated": "{{created}} 個のノードを追加、{{updated}} 個を更新",
-    "{{online}} online": "オンライン {{online}} 件"
+    "{{online}} online": "オンライン {{online}} 件",
+    "{{count}} instances failed to start": "{{count}} 個のインスタンスの起動に失敗しました"
   }
 }

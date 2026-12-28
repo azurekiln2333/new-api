@@ -10705,6 +10705,7 @@
     "{{count}} nodes are waiting for the engine": "Узлов ожидают движок: {{count}}",
     "{{count}} nodes failed to synchronize": "Не удалось синхронизировать узлов: {{count}}",
     "{{created}} nodes added, {{updated}} nodes updated": "Добавлено узлов: {{created}}, обновлено: {{updated}}",
-    "{{online}} online": "Онлайн: {{online}}"
+    "{{online}} online": "Онлайн: {{online}}",
+    "{{count}} instances failed to start": "Не удалось запустить экземпляры: {{count}}"
   }
 }

@@ -10705,6 +10705,7 @@
     "{{count}} nodes are waiting for the engine": "{{count}} nút đang chờ engine tải",
     "{{count}} nodes failed to synchronize": "{{count}} nút đồng bộ thất bại",
     "{{created}} nodes added, {{updated}} nodes updated": "Đã thêm {{created}} nút, cập nhật {{updated}} nút",
-    "{{online}} online": "{{online}} đang trực tuyến"
+    "{{online}} online": "{{online}} đang trực tuyến",
+    "{{count}} instances failed to start": "{{count}} phiên bản khởi động thất bại"
   }
 }

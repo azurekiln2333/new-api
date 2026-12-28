@@ -1,3 +1,5 @@
+import type { CpaCredential, CpaUsageSnapshot } from './cpa-types'
+
 export interface AccountUsage {
   quota_buckets?: import('./quota-types').AccountQuotaWireBucket[]
   five_hour?: { utilization: number | null; resets_at?: string }
@@ -182,8 +184,46 @@ export interface AccountStatCounts {
   hidden: number
 }
 
+// One raw credential row exactly as the server returns it. A local account
+// carries `kind: 'local'` and its `account`; a CPA credential carries
+// `kind: 'cpa'` and its `credential`. `unifiedRows` re-labels the local kind
+// to `native`, so the cached rows must never be typed as `UnifiedAccountRow`.
+export type AccountCredentialListItem =
+  | {
+      kind: 'local'
+      row_id?: string
+      source_label?: string
+      name?: string
+      platform?: string
+      type?: string
+      status?: string
+      pinned?: boolean
+      hidden?: boolean
+      group_name?: string
+      tags?: string[]
+      account_id?: number
+      account: Account
+    }
+  | {
+      kind: 'cpa'
+      row_id?: string
+      source_key?: string
+      source_label?: string
+      name?: string
+      platform?: string
+      type?: string
+      status?: string
+      pinned?: boolean
+      hidden?: boolean
+      group_name?: string
+      tags?: string[]
+      credential: CpaCredential
+      usage_snapshot?: CpaUsageSnapshot | null
+      usage_supported?: boolean
+    }
+
 export interface AccountCredentialListResponse {
-  items: UnifiedAccountRow[]
+  items: AccountCredentialListItem[]
   total: number
   page: number
   page_size: number

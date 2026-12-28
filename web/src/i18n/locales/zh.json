@@ -10705,6 +10705,7 @@
     "{{count}} nodes are waiting for the engine": "{{count}} 个节点正在等引擎加载",
     "{{count}} nodes failed to synchronize": "{{count}} 个节点同步失败",
     "{{created}} nodes added, {{updated}} nodes updated": "新增 {{created}} 个节点，更新 {{updated}} 个节点",
-    "{{online}} online": "{{online}} 个在线"
+    "{{online}} online": "{{online}} 个在线",
+    "{{count}} instances failed to start": "{{count}} 个实例启动失败"
   }
 }

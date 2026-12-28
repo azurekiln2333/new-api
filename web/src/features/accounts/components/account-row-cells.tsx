@@ -30,6 +30,7 @@ import {
   Trash2,
   Wrench,
 } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -54,6 +55,22 @@ import type { Account, UnifiedAccountRow } from '../types'
 import { AccountIdentity } from './account-identity'
 import { AccountUsageMeter } from './account-usage-meter'
 import { cpaErrorMessageKey } from './cpa-source-utils'
+
+/**
+ * In the auto-layout table a cell keeps the width the colgroup gives it only
+ * when its content does not take part in sizing: `w-0 min-w-full` shrinks the
+ * wrapper to zero and stretches it back to the cell, so long text truncates
+ * instead of pushing the column wider. Only the table columns get this; the
+ * card view renders the same cells inside flex rows that must size to their
+ * content.
+ */
+export function CellContent(props: { children: ReactNode }) {
+  return (
+    <div data-cell-clamped='true' className='w-0 min-w-full'>
+      {props.children}
+    </div>
+  )
+}
 
 export function AccountRowIdentity(props: { row: UnifiedAccountRow }) {
   const { marks } = useAccountRowActions()
