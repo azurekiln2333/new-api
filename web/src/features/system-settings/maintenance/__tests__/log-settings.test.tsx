@@ -213,6 +213,30 @@ beforeEach(() => {
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
 })
 
+test('the storage retention grid top-aligns its rows so a long description never misaligns a neighbor input', async () => {
+  await renderSettings()
+  const retention = screen.getByRole('group', { name: 'Storage retention' })
+  const usageLogRetention = within(retention).getByRole('spinbutton', {
+    name: 'Usage log retention (days)',
+  })
+  const grid = usageLogRetention.closest('[data-settings-form-span="full"]')
+  expect(grid).not.toBeNull()
+  expect(grid).toHaveClass('items-start')
+  expect(grid).toHaveClass('lg:grid-cols-2')
+  // A neighbor with a long description shares the grid and must not stretch
+  // the row: top alignment keeps every input on the same baseline.
+  expect(
+    within(retention).getByRole('spinbutton', {
+      name: 'Usage event detail retention (days)',
+    })
+  ).toBeVisible()
+  expect(
+    within(retention).getByText(
+      /Usage events older than this are rolled into hourly totals/
+    )
+  ).toBeVisible()
+})
+
 test('the page shows the log modules in order, each with its own controls', async () => {
   await renderSettings()
 
