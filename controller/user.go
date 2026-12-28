@@ -469,7 +469,9 @@ func GetUser(c *gin.Context) {
 		return
 	}
 	myRole := c.GetInt("role")
-	if !canManageTargetRole(myRole, user.Role) {
+	// Reading one's own row is always allowed so administrators can open their
+	// own entry from the user list; hierarchy rules apply to other targets.
+	if id != c.GetInt("id") && !canManageTargetRole(myRole, user.Role) {
 		common.ApiErrorT(c, "No permission to access users of same or higher level")
 		return
 	}
@@ -777,9 +779,27 @@ func UpdateUser(c *gin.Context) {
 	}
 	updatedUser.Role = originUser.Role
 	myRole := c.GetInt("role")
-	if !canManageTargetRole(myRole, originUser.Role) {
+	selfEdit := updatedUser.Id == c.GetInt("id")
+	// Administrators may update their own profile fields from the user list.
+	// The role is locked to the stored value above, and credential or
+	// permission-matrix changes still require the sensitive tier below.
+	if !selfEdit && !canManageTargetRole(myRole, originUser.Role) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
+	}
+	if selfEdit {
+		// Changing one's own password here would bypass the current-password
+		// re-authentication of the security settings flow.
+		if updatedUser.Password != "" {
+			common.ApiErrorT(c, "Change your password in Security & Access")
+			return
+		}
+		if myRole != common.RoleRootUser {
+			// A non-root administrator cannot reassign its own group, and the
+			// admin remark on its row is written by a higher tier.
+			updatedUser.Group = originUser.Group
+			updatedUser.Remark = originUser.Remark
+		}
 	}
 	// Resetting a password or rewriting the permission matrix is reserved for
 	// the sensitive tier (L1 and root).

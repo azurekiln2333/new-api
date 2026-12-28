@@ -128,6 +128,17 @@ export function UsersMutateDrawer({
   const isUpdate = !!currentRow
   const { triggerRefresh, requestVerification } = useUsers()
   const currentUser = useAuthStore((s) => s.auth.user)
+  const isSelf =
+    !!currentRow && !!currentUser && currentRow.id === currentUser.id
+  // Root keeps the pre-R97 ability to manage its own row (group, quota, rate
+  // limit); other administrators only edit their own display name and remark
+  // stays reserved for notes written by a higher tier.
+  const isSelfRestricted = isSelf && currentUser?.role !== ROLE.SUPER_ADMIN
+  const canManageSelfRow = isSelf && currentUser?.role === ROLE.SUPER_ADMIN
+  const canManageRow =
+    !currentRow ||
+    canManageUserTarget(currentUser?.role, currentRow.role) ||
+    canManageSelfRow
   const [isSubmitting, setIsSubmitting] = useState(false)
   // Matrix as loaded from the server; an unchanged matrix is not resubmitted so
   // routine edits of an administrator do not require step-up verification.
@@ -285,10 +296,11 @@ export function UsersMutateDrawer({
     )?.key ?? 'senior_admin'
   const canEditProfile =
     hasPermission(currentUser, 'user_admin', 'operate') &&
-    (!currentRow || canManageUserTarget(currentUser?.role, currentRow.role))
+    (canManageRow || isSelf)
   const canAdjustQuota =
     hasPermission(currentUser, 'user_admin', 'quota') &&
-    (!currentRow || canManageUserTarget(currentUser?.role, currentRow.role))
+    !isSelfRestricted &&
+    canManageRow
   const tierChanged =
     canEditAdminPermissions &&
     isUpdate &&
@@ -300,6 +312,12 @@ export function UsersMutateDrawer({
     normalizedCurrentRole !== nextRole
 
   const sid = useAuthStore((state) => state.auth.session?.sid)
+  let passwordPlaceholder = t('Leave empty to keep unchanged')
+  if (!isUpdate) {
+    passwordPlaceholder = t('Enter password (8–128 characters)')
+  } else if (isSelf) {
+    passwordPlaceholder = t('Change your password in Security & Access')
+  }
   const roleOperationEpoch = useRef(0)
   useLayoutEffect(() => {
     roleOperationEpoch.current += 1
@@ -394,10 +412,10 @@ export function UsersMutateDrawer({
         isUpdate ? selectedRoleKey : undefined
       )
 
-      if (!canEditAdminPermissions) delete payload.admin_permissions
+      if (!canEditAdminPermissions || isSelf) delete payload.admin_permissions
       if (
         isUpdate &&
-        !hasPermission(currentUser, 'user_admin', 'sensitive_write')
+        (isSelf || !hasPermission(currentUser, 'user_admin', 'sensitive_write'))
       ) {
         delete payload.password
       }
@@ -740,18 +758,15 @@ export function UsersMutateDrawer({
                         value={field.value ?? ''}
                         disabled={
                           isUpdate &&
-                          !hasPermission(
-                            currentUser,
-                            'user_admin',
-                            'sensitive_write'
-                          )
+                          (isSelf ||
+                            !hasPermission(
+                              currentUser,
+                              'user_admin',
+                              'sensitive_write'
+                            ))
                         }
                         autoComplete='new-password'
-                        placeholder={
-                          isUpdate
-                            ? t('Leave empty to keep unchanged')
-                            : t('Enter password (8–128 characters)')
-                        }
+                        placeholder={passwordPlaceholder}
                       />
                     </FormControl>
                     <PasswordStrength
@@ -786,8 +801,23 @@ export function UsersMutateDrawer({
                           value={field.value}
                           className='w-full'
                           placeholder={t('Select a group')}
+                          disabled={isSelfRestricted}
                         />
                       </FormControl>
+                      {isSelfRestricted && (
+                        <FormDescription>
+                          {t(
+                            'Your group can only be changed by another administrator'
+                          )}
+                        </FormDescription>
+                      )}
+                      {canManageSelfRow && (
+                        <FormDescription>
+                          {t(
+                            'Changing your own group signs you out on every device'
+                          )}
+                        </FormDescription>
+                      )}
                       <FormMessage />
                     </FormItem>
                   )}
@@ -810,6 +840,7 @@ export function UsersMutateDrawer({
                             type='number'
                             step={tokensOnly ? 1 : getEditableQuotaStep()}
                             value={field.value ?? 0}
+                            readOnly={isSelfRestricted}
                             onChange={(event) =>
                               field.onChange(
                                 Number.parseFloat(event.target.value) || 0
@@ -818,21 +849,25 @@ export function UsersMutateDrawer({
                             className='flex-1'
                           />
                         </FormControl>
-                        <Button
-                          type='button'
-                          variant='outline'
-                          disabled={
-                            !canAdjustQuota ||
-                            !isUserReady ||
-                            isAdjustingQuota ||
-                            loadedQuota.current?.id !== currentRow?.id ||
-                            parseQuotaFromDollars(currentQuotaRaw) ===
-                              loadedQuota.current?.value
-                          }
-                          onClick={handleConfirmQuota}
-                        >
-                          {isAdjustingQuota ? t('Processing...') : t('Confirm')}
-                        </Button>
+                        {!isSelfRestricted && (
+                          <Button
+                            type='button'
+                            variant='outline'
+                            disabled={
+                              !canAdjustQuota ||
+                              !isUserReady ||
+                              isAdjustingQuota ||
+                              loadedQuota.current?.id !== currentRow?.id ||
+                              parseQuotaFromDollars(currentQuotaRaw) ===
+                                loadedQuota.current?.value
+                            }
+                            onClick={handleConfirmQuota}
+                          >
+                            {isAdjustingQuota
+                              ? t('Processing...')
+                              : t('Confirm')}
+                          </Button>
+                        )}
                       </div>
                       <FormDescription>
                         {formatQuota(parseQuotaFromDollars(field.value || 0))}
@@ -855,8 +890,14 @@ export function UsersMutateDrawer({
                             'Admin notes (only visible to admins)'
                           )}
                           rows={3}
+                          readOnly={isSelfRestricted}
                         />
                       </FormControl>
+                      {isSelfRestricted && (
+                        <FormDescription>
+                          {t('Remarks are written by a higher administrator')}
+                        </FormDescription>
+                      )}
                       <FormMessage />
                     </FormItem>
                   )}
@@ -865,7 +906,7 @@ export function UsersMutateDrawer({
             )}
 
             {/* Rate limiting (update only) */}
-            {isUpdate && currentRow && (
+            {isUpdate && currentRow && !isSelfRestricted && (
               <SideDrawerSection>
                 <h3 className='text-sm font-medium'>{t('Rate Limiting')}</h3>
                 <UserRateLimitSection
@@ -876,6 +917,7 @@ export function UsersMutateDrawer({
             )}
 
             {canEditAdminPermissions &&
+              !isSelf &&
               targetIsAdmin &&
               permissionCatalog.resources.length > 0 && (
                 <SideDrawerSection>
@@ -926,6 +968,7 @@ export function UsersMutateDrawer({
 
             {canEditAdminPermissions &&
               isUpdate &&
+              !isSelf &&
               currentRow?.id !== currentUser?.id &&
               normalizedCurrentRole !== ROLE.SUPER_ADMIN &&
               roleOptions.length > 0 && (

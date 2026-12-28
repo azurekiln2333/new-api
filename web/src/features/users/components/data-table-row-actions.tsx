@@ -190,8 +190,16 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   const actor = useAuthStore((state) => state.auth.user)
+  const isSelf = !!actor && user.id === actor.id
   const canOperate = hasPermission(actor, 'user_admin', 'operate')
-  const canManageTarget = !!actor && canManageUserTarget(actor.role, user.role)
+  // Root manages every row including its own (the pre-R97 behavior); other
+  // administrators only get the edit entry on their own row, without the
+  // destructive action menu.
+  const canManageTarget =
+    !!actor &&
+    (canManageUserTarget(actor.role, user.role) ||
+      (isSelf && actor.role === ROLE.SUPER_ADMIN))
+  const canEditRow = canOperate && (canManageTarget || isSelf)
   const canManageSensitive =
     hasPermission(actor, 'user_admin', 'sensitive_write') && canManageTarget
   const canManageSubscriptions = hasPermission(actor, 'subscription', 'write')
@@ -206,11 +214,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     return null
   }
 
-  if (!canManageTarget) return null
+  if (!canManageTarget && !isSelf) return null
 
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
-      {canOperate && (
+      {canEditRow && (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -228,123 +236,125 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         </Tooltip>
       )}
 
-      <DataTableRowActionMenu
-        ariaLabel={t('Open menu')}
-        contentClassName='w-48'
-      >
-        {canManageStatus &&
-          (isDisabled ? (
-            <DropdownMenuItem onClick={() => handleManage('enable')}>
-              {t('Enable')}
+      {canManageTarget && (
+        <DataTableRowActionMenu
+          ariaLabel={t('Open menu')}
+          contentClassName='w-48'
+        >
+          {canManageStatus &&
+            (isDisabled ? (
+              <DropdownMenuItem onClick={() => handleManage('enable')}>
+                {t('Enable')}
+                <DropdownMenuShortcut>
+                  <Power size={16} />
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem
+                onClick={() => handleManage('disable')}
+                disabled={isRoot}
+              >
+                {t('Disable')}
+                <DropdownMenuShortcut>
+                  <PowerOff size={16} />
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+            ))}
+
+          {canChangeRole && isAdmin && !isRoot && (
+            <DropdownMenuItem onClick={() => handleManage('demote')}>
+              {t('Demote')}
               <DropdownMenuShortcut>
-                <Power size={16} />
+                <ArrowDown size={16} />
               </DropdownMenuShortcut>
             </DropdownMenuItem>
-          ) : (
+          )}
+
+          {canChangeRole && !isAdmin && (
+            <DropdownMenuItem onClick={() => handleManage('promote')}>
+              {t('Promote')}
+              <DropdownMenuShortcut>
+                <ArrowUp size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+
+          {canManageBindings && (
             <DropdownMenuItem
-              onClick={() => handleManage('disable')}
+              onSelect={(event) => {
+                event.preventDefault()
+                setBindingDialogOpen(true)
+              }}
+            >
+              {t('Manage Bindings')}
+              <DropdownMenuShortcut>
+                <Link2 size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+
+          {canManageSubscriptions && (
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault()
+                setSubscriptionsDialogOpen(true)
+              }}
+            >
+              {t('Manage Subscriptions')}
+              <DropdownMenuShortcut>
+                <CreditCard size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+
+          {canManageSensitive && <DropdownMenuSeparator />}
+
+          {canManageSensitive && (
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault()
+                setResetPasskeyOpen(true)
+              }}
               disabled={isRoot}
             >
-              {t('Disable')}
+              {t('Reset Passkey')}
               <DropdownMenuShortcut>
-                <PowerOff size={16} />
+                <KeyRound size={16} />
               </DropdownMenuShortcut>
             </DropdownMenuItem>
-          ))}
+          )}
 
-        {canChangeRole && isAdmin && !isRoot && (
-          <DropdownMenuItem onClick={() => handleManage('demote')}>
-            {t('Demote')}
-            <DropdownMenuShortcut>
-              <ArrowDown size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
+          {canManageSensitive && (
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault()
+                setResetTwoFAOpen(true)
+              }}
+              disabled={isRoot}
+            >
+              {t('Reset 2FA')}
+              <DropdownMenuShortcut>
+                <ShieldAlert size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
 
-        {canChangeRole && !isAdmin && (
-          <DropdownMenuItem onClick={() => handleManage('promote')}>
-            {t('Promote')}
-            <DropdownMenuShortcut>
-              <ArrowUp size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
+          {canManageSensitive && <DropdownMenuSeparator />}
 
-        {canManageBindings && (
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault()
-              setBindingDialogOpen(true)
-            }}
-          >
-            {t('Manage Bindings')}
-            <DropdownMenuShortcut>
-              <Link2 size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
-
-        {canManageSubscriptions && (
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault()
-              setSubscriptionsDialogOpen(true)
-            }}
-          >
-            {t('Manage Subscriptions')}
-            <DropdownMenuShortcut>
-              <CreditCard size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
-
-        {canManageSensitive && <DropdownMenuSeparator />}
-
-        {canManageSensitive && (
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault()
-              setResetPasskeyOpen(true)
-            }}
-            disabled={isRoot}
-          >
-            {t('Reset Passkey')}
-            <DropdownMenuShortcut>
-              <KeyRound size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
-
-        {canManageSensitive && (
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault()
-              setResetTwoFAOpen(true)
-            }}
-            disabled={isRoot}
-          >
-            {t('Reset 2FA')}
-            <DropdownMenuShortcut>
-              <ShieldAlert size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
-
-        {canManageSensitive && <DropdownMenuSeparator />}
-
-        {canManageSensitive && (
-          <DropdownMenuItem
-            onClick={handleDelete}
-            className='text-destructive focus:text-destructive'
-            disabled={isRoot}
-          >
-            {t('Delete')}
-            <DropdownMenuShortcut>
-              <Trash2 size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
-      </DataTableRowActionMenu>
+          {canManageSensitive && (
+            <DropdownMenuItem
+              onClick={handleDelete}
+              className='text-destructive focus:text-destructive'
+              disabled={isRoot}
+            >
+              {t('Delete')}
+              <DropdownMenuShortcut>
+                <Trash2 size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+        </DataTableRowActionMenu>
+      )}
 
       <ConfirmDialog
         open={resetPasskeyOpen && !verificationActive}
