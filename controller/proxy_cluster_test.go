@@ -18,6 +18,7 @@ func TestProxyClusterDomainAndLocalMihomoEndpoints(t *testing.T) {
 	prevNodeName := common.NodeName
 	common.NodeName = "cluster-node-a"
 	t.Cleanup(func() { common.NodeName = prevNodeName })
+	t.Cleanup(service.WaitLocalMihomoIdle)
 	_, identity, _ := setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
@@ -103,6 +104,7 @@ func TestManagedProxyNodeRuntimeRequiresClusterEngineAndInstanceHeartbeat(t *tes
 	prevNodeName := common.NodeName
 	common.NodeName = "runtime-node-a"
 	t.Cleanup(func() { common.NodeName = prevNodeName })
+	t.Cleanup(service.WaitLocalMihomoIdle)
 	_, identity, _ := setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
@@ -183,6 +185,7 @@ func TestProxyClusterViewReportsProgressAndReasons(t *testing.T) {
 	prevNodeName := common.NodeName
 	common.NodeName = "cluster-node-local"
 	t.Cleanup(func() { common.NodeName = prevNodeName })
+	t.Cleanup(service.WaitLocalMihomoIdle)
 	setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
@@ -234,6 +237,7 @@ func TestProxyClusterViewReportsMasterLocalAndSkippedNodes(t *testing.T) {
 	prevNodeName := common.NodeName
 	common.NodeName = "cluster-node-local"
 	t.Cleanup(func() { common.NodeName = prevNodeName })
+	t.Cleanup(service.WaitLocalMihomoIdle)
 	setupAdminUserTest(t)
 	prepareProxyEgressHandlerTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}, &model.SystemInstance{}))

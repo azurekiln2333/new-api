@@ -145,13 +145,19 @@ func NodeRelayDomainSecret() []byte {
 }
 
 type localMihomoManager struct {
-	mu           sync.Mutex
-	reconcileMu  sync.Mutex
-	process      *ManagedMihomoProcess
-	lifecycleCtx context.Context
-	status       SystemInstanceMihomoInfo
-	trigger      chan struct{}
-	started      bool
+	mu            sync.Mutex
+	reconcileMu   sync.Mutex
+	process       *ManagedMihomoProcess
+	lifecycleCtx  context.Context
+	managerCtx    context.Context
+	managerCancel context.CancelFunc
+	status        SystemInstanceMihomoInfo
+	trigger       chan struct{}
+	started       bool
+	// wg tracks every background goroutine this manager starts so a stop can
+	// wait for the in-flight reconcile before the caller's resources (for a
+	// test, the swapped model.DB) go away.
+	wg sync.WaitGroup
 }
 
 var defaultLocalMihomoManager = &localMihomoManager{
@@ -225,9 +231,12 @@ func StartLocalMihomoManager(ctx context.Context) {
 		return
 	}
 	defaultLocalMihomoManager.started = true
+	defaultLocalMihomoManager.managerCtx, defaultLocalMihomoManager.managerCancel = context.WithCancel(ctx)
 	defaultLocalMihomoManager.mu.Unlock()
 
+	defaultLocalMihomoManager.wg.Add(1)
 	go func() {
+		defer defaultLocalMihomoManager.wg.Done()
 		reconcileAndReport := func() {
 			if ctx.Err() != nil {
 				return
@@ -246,7 +255,6 @@ func StartLocalMihomoManager(ctx context.Context) {
 		for {
 			select {
 			case <-ctx.Done():
-				StopLocalMihomoManager()
 				return
 			case <-defaultLocalMihomoManager.trigger:
 				reconcileAndReport()
@@ -265,17 +273,38 @@ func TriggerLocalMihomoReconcile() {
 	}
 }
 
-// StopLocalMihomoManager stops the local managed kernel child process and resets
-// local readiness. It never deletes any files.
-func StopLocalMihomoManager() {
+// stopLocalMihomo stops the child process, resets readiness and waits for any
+// background reconcile this manager started, so a caller's resources are never
+// touched after it returns.
+func stopLocalMihomo() {
 	defaultLocalMihomoManager.mu.Lock()
+	if defaultLocalMihomoManager.managerCancel != nil {
+		defaultLocalMihomoManager.managerCancel()
+		defaultLocalMihomoManager.managerCancel = nil
+		defaultLocalMihomoManager.managerCtx = nil
+	}
 	process := defaultLocalMihomoManager.process
 	defaultLocalMihomoManager.status = SystemInstanceMihomoInfo{Status: LocalMihomoStatusDisabled, Applied: 0}
 	defaultLocalMihomoManager.mu.Unlock()
 	if process != nil {
 		process.Stop()
 	}
+	defaultLocalMihomoManager.wg.Wait()
 	model.ClearLocalMihomoReady()
+}
+
+// StopLocalMihomoManager stops the local managed kernel child process and resets
+// local readiness. It never deletes any files.
+func StopLocalMihomoManager() {
+	stopLocalMihomo()
+}
+
+// WaitLocalMihomoIdle stops the managed kernel and blocks until every
+// background reconcile this manager launched has finished. Tests call it in
+// cleanup before restoring a swapped model.DB so a goroutine that outlives the
+// test never reads a torn-down database handle.
+func WaitLocalMihomoIdle() {
+	stopLocalMihomo()
 }
 
 // ReconcileLocalMihomoNow aligns this instance's managed Mihomo process and
@@ -376,11 +405,22 @@ func localMihomoSyncFailureInfo(err error) SystemInstanceMihomoInfo {
 // persisted. The HTTP handler returns before the kernel starts, so the dialog
 // can close and each instance reports progress through its heartbeat.
 func ReconcileLocalMihomoAsync() {
-	go func() {
-		ctx, cancel := context.WithTimeout(defaultLifecycleContext(), ReconcileLocalMihomoTimeout)
+	defaultLocalMihomoManager.mu.Lock()
+	base := defaultLocalMihomoManager.managerCtx
+	if base == nil {
+		base = defaultLocalMihomoManager.lifecycleCtx
+	}
+	if base == nil {
+		base = context.Background()
+	}
+	defaultLocalMihomoManager.wg.Add(1)
+	defaultLocalMihomoManager.mu.Unlock()
+	go func(ctx context.Context) {
+		defer defaultLocalMihomoManager.wg.Done()
+		callCtx, cancel := context.WithTimeout(ctx, ReconcileLocalMihomoTimeout)
 		defer cancel()
-		ReconcileLocalMihomoNow(ctx)
-	}()
+		ReconcileLocalMihomoNow(callCtx)
+	}(base)
 	TriggerLocalMihomoReconcile()
 }
 
