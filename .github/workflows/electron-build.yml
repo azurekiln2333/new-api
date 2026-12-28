@@ -219,10 +219,6 @@ jobs:
             runner: ubuntu-latest
             targets: linux --x64
             optional: false
-          - platform: macos
-            runner: macos-15-intel
-            targets: mac --x64
-            optional: true
     permissions:
       contents: read
     steps:
@@ -347,9 +343,123 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The unsigned x64 macOS installer needs an Intel runner, which is often
+  # unschedulable. Keep it out of the required installers job: a cancelled or
+  # failed leg here must never hold back the Windows/Linux release, and the
+  # caller treats the whole Electron workflow as best-effort.
+  installers_macos:
+    name: Package macos desktop installers
+    needs: [prepare, frontend]
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.4'
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: electron/package-lock.json
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+      - name: Download validated packaging config
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: electron-release-config-${{ needs.prepare.outputs.sha }}
+          path: electron/.release-inputs
+      - name: Download built frontend
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: electron-frontend-${{ needs.prepare.outputs.sha }}
+          path: web/dist
+      - name: Install pinned Electron dependencies
+        working-directory: electron
+        run: npm ci --no-audit --no-fund
+      - name: Set Electron package version for installer metadata
+        working-directory: electron
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: npm version "$APP_VERSION" --no-git-tag-version --allow-same-version --ignore-scripts
+      - name: Build exact-tag Go backend with the fork update source
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          UPDATE_SOURCE_REPOSITORY: ${{ needs.prepare.outputs.repository }}
+          CGO_ENABLED: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PGO_DIR=$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)
+          go build -pgo="$PGO_DIR/default.pgo" -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$RELEASE_TAG' -X 'github.com/QuantumNous/new-api/setting/system_setting.UpdateSourceBuildDefaultRepository=$UPDATE_SOURCE_REPOSITORY'" -o new-api .
+          test -x new-api
+          go version -m new-api
+      - name: Package platform installer and updater manifests
+        working-directory: electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm exec -- electron-builder --config .release-inputs/electron-release-config.json --mac --x64 --publish never
+          RESOURCES=dist/mac/New-API-App.app/Contents/Resources
+          BINARY=new-api
+          MANIFEST=latest-mac.yml
+          UPDATE_ASSET="New-API-App-${RELEASE_TAG}-mac-x64.zip"
+          test -s "dist/New-API-App-${RELEASE_TAG}-mac-x64.dmg"
+          cmp "../$BINARY" "$RESOURCES/bin/$BINARY"
+          test -s "$RESOURCES/app.asar"
+          for LICENSE_FILE in LICENSE NOTICE THIRD-PARTY-LICENSES.md; do
+            cmp "../$LICENSE_FILE" "$RESOURCES/licenses/$LICENSE_FILE"
+          done
+          test -s "$RESOURCES/licenses/electron/LICENSE"
+          test -s "$RESOURCES/licenses/electron/LICENSES.chromium.html"
+          grep -Fxq 'provider: generic' "$RESOURCES/app-update.yml"
+          grep -Fq "https://github.com/$GITHUB_REPOSITORY/releases/latest/download" "$RESOURCES/app-update.yml"
+          test -s "dist/$UPDATE_ASSET"
+          grep -Fxq "version: $APP_VERSION" "dist/$MANIFEST"
+          grep -Fq "$UPDATE_ASSET" "dist/$MANIFEST"
+          (
+            cd dist
+            shasum -a 256 New-API-App-"$RELEASE_TAG"-* latest*.yml > checksums-electron-macos.txt
+            test -s checksums-electron-macos.txt
+          )
+      - name: Upload immutable platform installers and checksums
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: electron-installers-${{ needs.prepare.outputs.sha }}-macos
+          path: |
+            electron/dist/New-API-App-*
+            electron/dist/latest*.yml
+            electron/dist/checksums-electron-*.txt
+          if-no-files-found: error
+          retention-days: 1
+
   release_installers:
     name: Attach desktop installers to the fork release
-    needs: [prepare, installers]
+    needs: [prepare, installers, installers_macos]
+    # Wait for the macOS leg to settle so its artifact is visible, but never
+    # gate on it: cancelled (unschedulable Intel runner), failure or success
+    # all proceed, and the verification step treats macOS as optional.
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.attach_release == 'true' && needs.installers.result == 'success' }}
     concurrency:
       group: electron-assets-${{ github.repository }}-${{ needs.prepare.outputs.tag }}

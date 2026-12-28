@@ -102,7 +102,7 @@ jobs:
             echo "::warning::Release $CUSTOM_VERSION differs from main in .github/workflows; draft creation may require workflow write permission."
           fi
           NOTES="$RUNNER_TEMP/fork-release-notes.md"
-          printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nWindows and Linux Electron installers, updater manifests and SHA-256 checksums are attached. macOS x64 DMG/ZIP assets are also attached when the optional unsigned macOS job succeeds.\n\nLinux, macOS, and Windows server and usage-statistics operator binaries and SHA-256 checksums are attached.\n' \
+          printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nWindows and Linux Electron installers, updater manifests and SHA-256 checksums are attached. macOS x64 DMG/ZIP assets are also attached when the optional unsigned macOS job succeeds.\n\nLinux, macOS, and Windows server and usage-statistics operator binaries and SHA-256 checksums are attached. macOS server binaries are attached when the optional macOS job can be scheduled.\n' \
             "$RELEASE_SOURCE_SHA" "$IMAGE" "$CUSTOM_VERSION" > "$NOTES"
           gh release create "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" \
             --target "$RELEASE_SOURCE_SHA" --draft --title "new-api $CUSTOM_VERSION" --notes-file "$NOTES"
@@ -124,11 +124,15 @@ jobs:
     needs: [prepare, draft_release, release_binaries]
     # R58 gate: server uploads must finish before Electron touches the shared
     # draft; a published same-tag recovery skips uploads but still fills gaps.
+    # A cancelled release_binaries means a runner could not be scheduled
+    # (fail-fast is off and builds never cancel); Linux/Windows failures still
+    # report failure and block here.
     if: >-
       !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.draft_release.result == 'success' &&
       (needs.release_binaries.result == 'success' ||
+       needs.release_binaries.result == 'cancelled' ||
        (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true'))
     permissions:
       contents: write
@@ -146,8 +150,10 @@ jobs:
       !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.draft_release.result == 'success' &&
-      needs.electron_installers.result == 'success' &&
+      (needs.electron_installers.result == 'success' ||
+       needs.electron_installers.result == 'cancelled') &&
       (needs.release_binaries.result == 'success' ||
+       needs.release_binaries.result == 'cancelled' ||
        (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -168,11 +174,13 @@ jobs:
         run: |
           set -euo pipefail
           ASSETS=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          # Linux/Windows server binaries and Electron installers are required;
+          # a missing one still blocks the release.
           for ASSET in "new-api-$CUSTOM_VERSION" "new-api-arm64-$CUSTOM_VERSION" \
-            "new-api-macos-$CUSTOM_VERSION" "new-api-$CUSTOM_VERSION.exe" \
+            "new-api-$CUSTOM_VERSION.exe" \
             "usage-statistics-$CUSTOM_VERSION" "usage-statistics-arm64-$CUSTOM_VERSION" \
-            "usage-statistics-macos-$CUSTOM_VERSION" "usage-statistics-$CUSTOM_VERSION.exe" \
-            checksums-linux.txt checksums-macos.txt checksums-windows.txt \
+            "usage-statistics-$CUSTOM_VERSION.exe" \
+            checksums-linux.txt checksums-windows.txt \
             "New-API-App-$CUSTOM_VERSION-windows-x64-setup.exe" \
             "New-API-App-$CUSTOM_VERSION-windows-x64-portable.exe" \
             "New-API-App-$CUSTOM_VERSION-linux-x86_64.AppImage" \
@@ -183,6 +191,23 @@ jobs:
               exit 1
             fi
           done
+          # macOS assets are optional: the Apple Silicon/Intel runner pools can
+          # be unschedulable, and a cancelled macOS job must not hold the
+          # release. A partial pair is always an error; a missing pair is
+          # recorded in the release notes so a rerun can fill the gap.
+          MISSING_MACOS=()
+          if grep -Fxq "new-api-macos-$CUSTOM_VERSION" <<< "$ASSETS" || \
+            grep -Fxq "usage-statistics-macos-$CUSTOM_VERSION" <<< "$ASSETS"; then
+            for MACOS_ASSET in "new-api-macos-$CUSTOM_VERSION" \
+              "usage-statistics-macos-$CUSTOM_VERSION" checksums-macos.txt; do
+              if ! grep -Fxq "$MACOS_ASSET" <<< "$ASSETS"; then
+                echo "::error::Partial macOS server assets: missing $MACOS_ASSET"
+                exit 1
+              fi
+            done
+          else
+            MISSING_MACOS+=('macOS server binaries')
+          fi
           if grep -Fxq "New-API-App-$CUSTOM_VERSION-mac-x64.dmg" <<< "$ASSETS" && \
             grep -Fxq "New-API-App-$CUSTOM_VERSION-mac-x64.zip" <<< "$ASSETS"; then
             for OPTIONAL_ASSET in latest-mac.yml checksums-electron-macos.txt; do
@@ -191,6 +216,23 @@ jobs:
                 exit 1
               fi
             done
+          elif grep -Fxq "New-API-App-$CUSTOM_VERSION-mac-x64.dmg" <<< "$ASSETS" || \
+            grep -Fxq "New-API-App-$CUSTOM_VERSION-mac-x64.zip" <<< "$ASSETS"; then
+            echo '::error::Partial macOS desktop installer assets'
+            exit 1
+          else
+            MISSING_MACOS+=('macOS desktop installer (unsigned x64 DMG/ZIP)')
+          fi
+          if [[ ${#MISSING_MACOS[@]} -gt 0 ]]; then
+            NOTE="macOS downloads are not attached to this release yet ($(IFS=', '; echo "${MISSING_MACOS[*]}")); rerun the release workflow to add them."
+            echo "::warning::$NOTE"
+            # Only annotate a release this run publishes; a recovery run must
+            # never rewrite an already-published release.
+            if [[ '${{ needs.draft_release.outputs.published }}' != true ]]; then
+              gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+              printf '\n> %s\n' "$NOTE" >> "$RUNNER_TEMP/notes.md"
+              gh release edit "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+            fi
           fi
           # The main image workflow cannot finish another push during promotion.
           NEWEST_IMAGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker-fork.yml/runs?branch=main&status=success&per_page=1" \
