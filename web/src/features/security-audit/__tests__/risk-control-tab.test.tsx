@@ -914,6 +914,75 @@ describe('risk control settings form', () => {
       })
     )
   })
+
+  it('keeps the operator window edit as a pair when the saved policy refreshes to another unit', async () => {
+    let current = runtime({
+      auto_ban: { enabled: true, threshold: 3, window_seconds: 3600 },
+    })
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === INSTANCE_PATH) return envelope({ instances: [instance()] })
+      if (url !== RUNTIME_PATH) throw new Error(`Unexpected GET ${url}`)
+      return envelope(current)
+    })
+    const client = renderTab()
+    const panel = await screen.findByRole('region', { name: 'Automatic ban' })
+    const windowInput = await within(panel).findByRole('spinbutton', {
+      name: 'Violation window',
+    })
+    const windowUnit = within(panel).getByRole('combobox', {
+      name: 'Violation window unit',
+    })
+    expect(windowInput).toHaveValue(1)
+    expect(windowUnit).toHaveValue('hour')
+    // The operator edits the value only; the pair stays together in the patch.
+    await userEvent.clear(windowInput)
+    await userEvent.type(windowInput, '2')
+    // Someone else saves a 3-day window and the tab refetches with it.
+    current = runtime({
+      auto_ban: { enabled: true, threshold: 3, window_seconds: 259200 },
+    })
+    await act(() =>
+      client.invalidateQueries({ queryKey: ['security-audit-risk-control'] })
+    )
+    await within(panel).findByText('3 confirmed violations within 3 days')
+    // The operator's edit must not be re-interpreted as 2 days: the form
+    // still shows the edited value with its own unit.
+    expect(windowInput).toHaveValue(2)
+    expect(windowUnit).toHaveValue('hour')
+  })
+
+  it('does not confirm a threshold-only widening when the saved window is not a whole minute', async () => {
+    mockApi(
+      runtime({
+        auto_ban: { enabled: true, threshold: 3, window_seconds: 90 },
+      })
+    )
+    const put = vi.spyOn(api, 'put').mockImplementation(async (url) => {
+      if (url === '/api/option/batch') return { data: { success: true } }
+      throw new Error(`Unexpected PUT ${url}`)
+    })
+    renderTab()
+    const panel = await screen.findByRole('region', { name: 'Automatic ban' })
+    expect(
+      await within(panel).findByText('3 confirmed violations within 90 seconds')
+    ).toBeVisible()
+    const threshold = within(panel).getByRole('spinbutton', {
+      name: 'Confirmed violations before a ban',
+    })
+    await userEvent.clear(threshold)
+    await userEvent.type(threshold, '5')
+    await userEvent.click(
+      within(panel).getByRole('button', { name: 'Save risk control settings' })
+    )
+    // Widening the threshold loosens the policy, so no confirmation opens and
+    // the exact 90-second window is never rewritten from the rounded display.
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/option/batch', {
+        options: [{ key: 'security_audit.auto_ban_threshold', value: 5 }],
+      })
+    )
+  })
 })
 
 describe('runtime number formatting', () => {

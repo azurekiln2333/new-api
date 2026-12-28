@@ -298,26 +298,45 @@ export function AuditRiskSettingsCard(props: {
       Object.assign(merged, next)
     }
     // Compare the effective value against the latest saved policy so undoing
-    // an edit drops it from the request body.
+    // an edit drops it from the request body. The window value and unit only
+    // leave the patch together: dropping just one would let a later unit
+    // change elsewhere re-interpret the kept half (1 hour edited to 2 must
+    // not become 2 days after someone saves a 3-day window).
     const effective = { ...saved, ...merged }
+    const windowTouched =
+      merged.windowValue !== undefined || merged.windowUnit !== undefined
     for (const key of Object.keys(merged) as (keyof RiskSettingsDraft)[]) {
+      if (key === 'windowValue' || key === 'windowUnit') continue
       if (effective[key] === saved[key]) delete merged[key]
+    }
+    if (
+      windowTouched &&
+      effective.windowValue === saved.windowValue &&
+      effective.windowUnit === saved.windowUnit
+    ) {
+      delete merged.windowValue
+      delete merged.windowUnit
     }
     setPatch(merged)
   }
 
-  const savedParsed = saved
+  const savedParsedRaw = saved
     ? parseRiskSettingsDraft(saved, t, locale).settings
     : null
+  // The display rounds a non-minute window, so re-derive the saved window
+  // from the runtime's exact seconds. Otherwise a 90-second window reads as
+  // 120 here and a threshold-only widening would look stricter than the saved
+  // policy.
+  const exactWindowSeconds = runtime?.auto_ban.window_seconds
+  const savedParsed =
+    savedParsedRaw && exactWindowSeconds !== undefined
+      ? { ...savedParsedRaw, windowSeconds: exactWindowSeconds }
+      : savedParsedRaw
 
-  // The input rounds a saved non-minute window for display, so the parsed
-  // window only differs from the saved one when the operator actually edited
-  // the window fields. Use the runtime's exact seconds otherwise so a
-  // threshold edit never writes a rounded window back or shows the wrong
-  // policy in the confirmation.
+  // Same rounding on the parsed draft: only trust its window when the
+  // operator edited the window fields, else use the exact runtime seconds.
   const windowEdited =
     patch.windowValue !== undefined || patch.windowUnit !== undefined
-  const exactWindowSeconds = runtime?.auto_ban.window_seconds
   const effectiveParsed =
     parsed && exactWindowSeconds !== undefined && !windowEdited
       ? { ...parsed, windowSeconds: exactWindowSeconds }
@@ -332,12 +351,7 @@ export function AuditRiskSettingsCard(props: {
     if (settings.threshold !== savedParsed.threshold) {
       updates.push({ key: AUTO_BAN_THRESHOLD_KEY, value: settings.threshold })
     }
-    // Compare against the exact runtime window: the parsed saved window is
-    // rounded for display and would falsely flag a threshold-only edit.
-    if (
-      exactWindowSeconds !== undefined &&
-      settings.windowSeconds !== exactWindowSeconds
-    ) {
+    if (settings.windowSeconds !== savedParsed.windowSeconds) {
       updates.push({
         key: AUTO_BAN_WINDOW_SECONDS_KEY,
         value: settings.windowSeconds,
