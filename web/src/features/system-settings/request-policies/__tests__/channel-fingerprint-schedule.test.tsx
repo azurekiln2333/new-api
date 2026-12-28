@@ -34,6 +34,76 @@ import { ChannelFingerprintSection } from '../channel-fingerprint-section'
 const originalAuth = useAuthStore.getState().auth
 let client: QueryClient
 
+const CHANNELS = [
+  { id: 3, name: 'OpenAI main', models: ['gpt-4o', 'gpt-4.1'] },
+  { id: 5, name: 'Anthropic relay', models: ['claude-sonnet-4'] },
+]
+
+function settingsData(whitelist: { channel_id: number; model_name: string }[]) {
+  return {
+    enabled: true,
+    interval_hours: 12,
+    concurrency: 2,
+    whitelist,
+  }
+}
+
+function mockApis(
+  stored: { current: ReturnType<typeof settingsData> },
+  putError?: Error
+) {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/option/channel_fingerprints') {
+      return { data: { success: true, data: stored.current } }
+    }
+    if (url === '/api/channel/options') {
+      const params = (config?.params ?? {}) as {
+        ids?: string
+        keyword?: string
+        include_models?: boolean
+      }
+      let items = CHANNELS
+      if (params.ids) {
+        const ids = new Set(params.ids.split(',').map(Number))
+        items = CHANNELS.filter((channel) => ids.has(channel.id))
+      } else if (params.keyword) {
+        const needle = params.keyword.toLowerCase()
+        items = CHANNELS.filter(
+          (channel) =>
+            channel.name.toLowerCase().includes(needle) ||
+            String(channel.id).includes(needle)
+        )
+      }
+      const includeModels = params.include_models !== false
+      return {
+        data: {
+          success: true,
+          data: {
+            items: items.map((channel) => ({
+              id: channel.id,
+              name: channel.name,
+              models: includeModels ? channel.models : [],
+            })),
+            page: 1,
+            page_size: 30,
+            has_more: false,
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: {} } }
+  })
+  const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
+    if (url === '/api/option/channel_fingerprints') {
+      if (putError) throw putError
+      stored.current = body as typeof stored.current
+      return { data: { success: true, data: stored.current } }
+    }
+    return { data: { success: true, data: {} } }
+  })
+  return { get, put }
+}
+
 async function renderSection() {
   const i18n = createInstance()
   await i18n.init({
@@ -48,6 +118,24 @@ async function renderSection() {
         <Toaster />
       </QueryClientProvider>
     </I18nextProvider>
+  )
+}
+
+async function pickChannel(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string
+) {
+  await act(async () => {
+    await user.click(screen.getByLabelText('Channel'))
+  })
+  await act(async () => {
+    await user.click(
+      await screen.findByRole('option', { name: new RegExp(name) })
+    )
+  })
+  // Wait until the selected channel (with its model catalog) has resolved.
+  await waitFor(() =>
+    expect(screen.getByLabelText('Models')).not.toBeDisabled()
   )
 }
 
@@ -69,51 +157,39 @@ afterEach(() => {
   useAuthStore.setState({ auth: originalAuth })
 })
 
-it('loads and saves fingerprint schedule settings', async () => {
-  let stored = {
-    enabled: true,
-    interval_hours: 12,
-    concurrency: 2,
-    whitelist: [
+it('loads settings, shows whitelist pairs as channel name and model, and saves', async () => {
+  const stored = {
+    current: settingsData([
       { channel_id: 3, model_name: 'gpt-4o' },
-      { channel_id: 5, model_name: 'gpt-4.1' },
-    ],
+      { channel_id: 5, model_name: 'claude-sonnet-4' },
+      // A deleted channel stays listed and removable by id.
+      { channel_id: 99, model_name: 'gone-model' },
+    ]),
   }
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/option/channel_fingerprints') {
-      return { data: { success: true, data: stored } }
-    }
-    return { data: { success: true, data: {} } }
-  })
-  const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
-    if (url === '/api/option/channel_fingerprints') {
-      stored = body as typeof stored
-      return { data: { success: true, data: stored } }
-    }
-    return { data: { success: true, data: {} } }
-  })
+  const { put } = mockApis(stored)
+  const user = userEvent.setup()
   await renderSection()
   expect(
     await screen.findByRole('switch', { name: 'Scheduled fingerprint checks' })
   ).toBeChecked()
-  // Select trigger shows the current value as its displayed text.
-  const intervalTrigger = screen.getByRole('combobox', {
-    name: 'Interval (hours)',
-  })
-  expect(intervalTrigger).toHaveTextContent('12')
-  const concurrencyTrigger = screen.getByRole('combobox', {
-    name: 'Concurrency',
-  })
-  expect(concurrencyTrigger).toHaveTextContent('2')
-  expect(screen.getByDisplayValue('3')).toBeInTheDocument()
-  expect(screen.getByDisplayValue('gpt-4o')).toBeInTheDocument()
-  expect(screen.getByDisplayValue('5')).toBeInTheDocument()
-  expect(screen.getByDisplayValue('gpt-4.1')).toBeInTheDocument()
+  expect(
+    screen.getByRole('combobox', { name: 'Interval (hours)' })
+  ).toHaveTextContent('12')
+  expect(
+    screen.getByRole('combobox', { name: 'Probe concurrency' })
+  ).toHaveTextContent('2')
+  expect(await screen.findByText('OpenAI main')).toBeInTheDocument()
+  expect(screen.getByText('gpt-4o')).toBeInTheDocument()
+  expect(screen.getByText('Anthropic relay')).toBeInTheDocument()
+  expect(screen.getByText('claude-sonnet-4')).toBeInTheDocument()
+  expect(screen.getByText('Deleted channel #99')).toBeInTheDocument()
+  expect(screen.getByText('gone-model')).toBeInTheDocument()
 
   // Change concurrency from 2 to 1 and save.
-  const user = userEvent.setup()
   await act(async () => {
-    await user.click(concurrencyTrigger)
+    await user.click(
+      screen.getByRole('combobox', { name: 'Probe concurrency' })
+    )
   })
   await act(async () => {
     await user.click(screen.getByRole('option', { name: '1' }))
@@ -132,106 +208,100 @@ it('loads and saves fingerprint schedule settings', async () => {
         concurrency: 1,
         whitelist: [
           { channel_id: 3, model_name: 'gpt-4o' },
-          { channel_id: 5, model_name: 'gpt-4.1' },
+          { channel_id: 5, model_name: 'claude-sonnet-4' },
+          { channel_id: 99, model_name: 'gone-model' },
         ],
       })
     )
   )
 })
 
-it('adds and removes whitelist pairs', async () => {
-  let stored = {
-    enabled: false,
-    interval_hours: 24,
-    concurrency: 1,
-    whitelist: [],
-  }
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/option/channel_fingerprints') {
-      return { data: { success: true, data: stored } }
-    }
-    return { data: { success: true, data: {} } }
-  })
-  const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
-    if (url === '/api/option/channel_fingerprints') {
-      stored = body as typeof stored
-      return { data: { success: true, data: stored } }
-    }
-    return { data: { success: true, data: {} } }
-  })
+it('adds pairs through the channel dropdown and model multi-select, then removes one', async () => {
+  const stored = { current: settingsData([]) }
+  stored.current.enabled = false
+  const { put } = mockApis(stored)
+  const user = userEvent.setup()
   await renderSection()
   expect(
     await screen.findByRole('switch', { name: 'Scheduled fingerprint checks' })
   ).not.toBeChecked()
 
-  const channelInput = screen.getByPlaceholderText('Channel ID')
-  const modelInput = screen.getByPlaceholderText('Model name')
-  await userEvent.setup().type(channelInput, '7')
-  await userEvent.setup().type(modelInput, 'claude-sonnet-4')
+  await pickChannel(user, 'OpenAI main')
+  // Pick both models of the channel through the multi-select.
   await act(async () => {
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'Add pair' }))
+    await user.click(screen.getByLabelText('Models'))
   })
-  expect(screen.getByDisplayValue('7')).toBeInTheDocument()
-  expect(screen.getByDisplayValue('claude-sonnet-4')).toBeInTheDocument()
-
-  // Save and confirm the whitelist was sent.
   await act(async () => {
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'Save fingerprint settings' }))
+    await user.click(await screen.findByRole('option', { name: 'gpt-4o' }))
+  })
+  await act(async () => {
+    await user.click(screen.getByLabelText('Models'))
+  })
+  await act(async () => {
+    await user.click(await screen.findByRole('option', { name: 'gpt-4.1' }))
+  })
+  const addPairButton = () =>
+    screen.getByText('Add pair').closest('button') as HTMLButtonElement
+  await act(async () => {
+    await user.click(addPairButton())
+  })
+  expect((await screen.findAllByText('OpenAI main')).length).toBeGreaterThan(0)
+  expect(screen.getByText('gpt-4o')).toBeInTheDocument()
+  expect(screen.getByText('gpt-4.1')).toBeInTheDocument()
+
+  await act(async () => {
+    await user.click(
+      screen.getByRole('button', { name: 'Save fingerprint settings' })
+    )
   })
   await waitFor(() =>
     expect(put).toHaveBeenCalledWith(
       '/api/option/channel_fingerprints',
       expect.objectContaining({
-        whitelist: [{ channel_id: 7, model_name: 'claude-sonnet-4' }],
+        whitelist: [
+          { channel_id: 3, model_name: 'gpt-4o' },
+          { channel_id: 3, model_name: 'gpt-4.1' },
+        ],
       })
     )
   )
 
-  // Remove the pair.
+  // Remove the first pair and save again.
   await act(async () => {
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'Remove pair 1' }))
+    await user.click(screen.getByRole('button', { name: 'Remove pair 1' }))
   })
-  expect(screen.queryByDisplayValue('claude-sonnet-4')).not.toBeInTheDocument()
+  expect(screen.queryByText('gpt-4o')).not.toBeInTheDocument()
+  await act(async () => {
+    await user.click(
+      screen.getByRole('button', { name: 'Save fingerprint settings' })
+    )
+  })
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/option/channel_fingerprints',
+      expect.objectContaining({
+        whitelist: [{ channel_id: 3, model_name: 'gpt-4.1' }],
+      })
+    )
+  )
 })
 
 it('shows the server error message when saving fails', async () => {
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/option/channel_fingerprints') {
-      return {
-        data: {
-          success: true,
-          data: {
-            enabled: false,
-            interval_hours: 24,
-            concurrency: 1,
-            whitelist: [],
-          },
-        },
-      }
-    }
-    return { data: { success: true, data: {} } }
-  })
-  vi.spyOn(api, 'put').mockRejectedValue(
-    new Error('interval_hours must be 12 or 24')
-  )
+  const stored = { current: settingsData([]) }
+  stored.current.enabled = false
+  mockApis(stored, new Error('interval_hours must be 12 or 24'))
+  const user = userEvent.setup()
   await renderSection()
   const enableSwitch = await screen.findByRole('switch', {
     name: 'Scheduled fingerprint checks',
   })
-  // Change something so the save button actually submits.
   await act(async () => {
-    await userEvent.setup().click(enableSwitch)
+    await user.click(enableSwitch)
   })
   await act(async () => {
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'Save fingerprint settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save fingerprint settings' })
+    )
   })
   expect(
     await screen.findByText(/interval_hours must be 12 or 24/, undefined, {
@@ -240,38 +310,61 @@ it('shows the server error message when saving fails', async () => {
   ).toBeInTheDocument()
 })
 
-it('rejects duplicate whitelist pairs before saving', async () => {
-  let stored = {
-    enabled: false,
-    interval_hours: 24,
-    concurrency: 1,
-    whitelist: [{ channel_id: 3, model_name: 'gpt-4o' }],
+it('rejects pairs already in the whitelist', async () => {
+  const stored = {
+    current: settingsData([{ channel_id: 3, model_name: 'gpt-4o' }]),
   }
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/option/channel_fingerprints') {
-      return { data: { success: true, data: stored } }
-    }
-    return { data: { success: true, data: {} } }
-  })
-  vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
-    if (url === '/api/option/channel_fingerprints') {
-      stored = body as typeof stored
-      return { data: { success: true, data: stored } }
-    }
-    return { data: { success: true, data: {} } }
-  })
+  mockApis(stored)
+  const user = userEvent.setup()
   await renderSection()
-  expect(await screen.findByDisplayValue('gpt-4o')).toBeInTheDocument()
-  const channelInput = screen.getByPlaceholderText('Channel ID')
-  const modelInput = screen.getByPlaceholderText('Model name')
-  await userEvent.setup().type(channelInput, '3')
-  await userEvent.setup().type(modelInput, 'gpt-4o')
+  expect(await screen.findByText('OpenAI main')).toBeInTheDocument()
+  await pickChannel(user, 'OpenAI main')
   await act(async () => {
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'Add pair' }))
+    await user.click(screen.getByLabelText('Models'))
+  })
+  await act(async () => {
+    await user.click(await screen.findByRole('option', { name: 'gpt-4o' }))
+  })
+  await act(async () => {
+    await user.click(
+      screen.getByText('Add pair').closest('button') as HTMLButtonElement
+    )
   })
   expect(
     await screen.findByText(/already in the whitelist/)
   ).toBeInTheDocument()
+})
+
+it('keeps unsaved whitelist edits when the settings query refetches', async () => {
+  const stored = { current: settingsData([]) }
+  stored.current.enabled = false
+  mockApis(stored)
+  const user = userEvent.setup()
+  await renderSection()
+  expect(
+    await screen.findByRole('switch', { name: 'Scheduled fingerprint checks' })
+  ).not.toBeChecked()
+  await pickChannel(user, 'OpenAI main')
+  await act(async () => {
+    await user.click(screen.getByLabelText('Models'))
+  })
+  await act(async () => {
+    await user.click(await screen.findByRole('option', { name: 'gpt-4o' }))
+  })
+  await act(async () => {
+    await user.click(
+      screen.getByText('Add pair').closest('button') as HTMLButtonElement
+    )
+  })
+  expect(await screen.findByText('gpt-4o')).toBeInTheDocument()
+
+  // A background refetch (e.g. window focus or invalidation) must not drop
+  // the unsaved pair.
+  await act(async () => {
+    await client.invalidateQueries({
+      queryKey: ['channel-fingerprint-settings'],
+    })
+  })
+  await waitFor(() => expect(screen.getByText('gpt-4o')).toBeInTheDocument())
+  expect(screen.getByText('OpenAI main')).toBeInTheDocument()
 })

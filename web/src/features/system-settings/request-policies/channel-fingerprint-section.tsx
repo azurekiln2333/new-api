@@ -17,15 +17,33 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, X } from 'lucide-react'
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { Loader2, Plus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
+import { ErrorState } from '@/components/error-state'
+import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
+import {
+  Combobox,
+  ComboboxCollection,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxGroup,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  useComboboxAnchor,
+} from '@/components/ui/combobox'
 import {
   Form,
   FormControl,
@@ -35,7 +53,6 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
-import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -44,7 +61,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { getChannelOptions } from '@/features/channels/api'
+import type { ChannelOption } from '@/features/channels/types'
+import { useDebounce } from '@/hooks/use-debounce'
 import { handleServerError } from '@/lib/handle-server-error'
+import {
+  getServerErrorMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import {
   SettingsControlGroup,
@@ -53,7 +77,6 @@ import {
   SettingsSwitchField,
 } from '../components/settings-form-layout'
 import { SettingsSection } from '../components/settings-section'
-
 import {
   getChannelFingerprintSettings,
   saveChannelFingerprintSettings,
@@ -88,8 +111,6 @@ function normalizePairs(pairs: ChannelFingerprintWhitelistPair[]) {
 export function ChannelFingerprintSection() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const [newChannelId, setNewChannelId] = useState('')
-  const [newModelName, setNewModelName] = useState('')
   const [addError, setAddError] = useState('')
   const baselineRef = useRef<ChannelFingerprintSettings | null>(null)
 
@@ -97,9 +118,149 @@ export function ChannelFingerprintSection() {
     queryKey: ['channel-fingerprint-settings'],
     queryFn: ({ signal }) => getChannelFingerprintSettings(signal),
     retry: false,
+    refetchOnWindowFocus: false,
   })
 
   const [pairs, setPairs] = useState<ChannelFingerprintWhitelistPair[]>([])
+  // Edits stay local until saved: a background settings refetch must not
+  // discard pairs the administrator has added or removed but not saved yet.
+  const [pairsDirty, setPairsDirty] = useState(false)
+
+  // Channel picker: searchable dropdown fed by the lightweight admin
+  // projection, exactly like the service-status fingerprint console.
+  const [channelOpen, setChannelOpen] = useState(false)
+  const channelAnchor = useComboboxAnchor()
+  const [keyword, setKeyword] = useState('')
+  const debouncedKeyword = useDebounce(keyword, 300)
+  const searchPending = keyword !== debouncedKeyword
+  const [channelId, setChannelId] = useState('')
+  const [selectedModels, setSelectedModels] = useState<string[]>([])
+
+  const channelsQuery = useInfiniteQuery({
+    queryKey: ['fingerprint-schedule-channels', debouncedKeyword],
+    initialPageParam: 1,
+    queryFn: async ({ signal, pageParam }) =>
+      requireServerSuccess(
+        await getChannelOptions(
+          {
+            p: pageParam,
+            page_size: 30,
+            include_models: true,
+            ...(debouncedKeyword.trim()
+              ? { keyword: debouncedKeyword.trim() }
+              : {}),
+          },
+          signal
+        )
+      ),
+    getNextPageParam: (lastPage) =>
+      lastPage.data?.has_more ? lastPage.data.page + 1 : undefined,
+    enabled: channelOpen && !searchPending,
+    staleTime: 60_000,
+    meta: { errorToast: false },
+  })
+  const channels = useMemo(() => {
+    const byId = new Map<number, ChannelOption>()
+    for (const page of channelsQuery.data?.pages ?? []) {
+      for (const channel of page.data?.items ?? []) {
+        byId.set(channel.id, channel)
+      }
+    }
+    return [...byId.values()]
+  }, [channelsQuery.data])
+
+  // Resolve the names of every whitelisted channel, including ones outside
+  // the current search page. Deleted channels stay removable by id.
+  const whitelistIdsKey = useMemo(
+    () =>
+      [
+        ...new Set(
+          pairs
+            .map((pair) => pair.channel_id)
+            .filter((id) => Number.isInteger(id) && id > 0)
+        ),
+      ]
+        .sort((a, b) => a - b)
+        .join(','),
+    [pairs]
+  )
+  const whitelistChannelsQuery = useQuery({
+    queryKey: ['fingerprint-schedule-whitelist-channels', whitelistIdsKey],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(
+        await getChannelOptions(
+          {
+            p: 1,
+            page_size: 100,
+            ids: whitelistIdsKey,
+            include_models: false,
+          },
+          signal
+        )
+      ),
+    enabled: whitelistIdsKey.length > 0,
+    staleTime: 60_000,
+    retry: false,
+    meta: { errorToast: false },
+  })
+  const channelNames = useMemo(() => {
+    const map = new Map<number, string>()
+    for (const channel of channels) map.set(channel.id, channel.name)
+    for (const channel of whitelistChannelsQuery.data?.data?.items ?? []) {
+      map.set(channel.id, channel.name)
+    }
+    return map
+  }, [channels, whitelistChannelsQuery.data])
+
+  const selectedChannelQuery = useQuery({
+    queryKey: ['fingerprint-schedule-selected-channel', channelId],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(
+        await getChannelOptions(
+          {
+            p: 1,
+            page_size: 1,
+            ids: channelId,
+            keyword: channelId,
+            include_models: true,
+          },
+          signal
+        )
+      ),
+    enabled: !!channelId,
+    staleTime: 60_000,
+    retry: false,
+    meta: { errorToast: false },
+  })
+  const selectedChannel =
+    selectedChannelQuery.isSuccess && !selectedChannelQuery.isFetching
+      ? selectedChannelQuery.data?.data?.items.find(
+          (channel) => String(channel.id) === channelId
+        )
+      : undefined
+  const selectedChannelLabel = selectedChannel
+    ? `#${channelId} ${selectedChannel.name}`
+    : `#${channelId}`
+
+  const channelItems = useMemo(
+    () =>
+      (searchPending || channelsQuery.isError ? [] : channels).map(
+        (channel) => ({
+          value: String(channel.id),
+          label: `#${channel.id} ${channel.name}`,
+        })
+      ),
+    [channels, channelsQuery.isError, searchPending]
+  )
+
+  const channelModelOptions = useMemo(
+    () =>
+      [...new Set(selectedChannel?.models ?? [])].map((name) => ({
+        label: name,
+        value: name,
+      })),
+    [selectedChannel]
+  )
 
   const form = useForm<FingerprintFormValues>({
     resolver: zodResolver(schema),
@@ -110,38 +271,39 @@ export function ChannelFingerprintSection() {
     },
   })
 
-  const formDefaults = useMemo(() => {
-    if (!query.data) return undefined
-    return {
-      enabled: query.data.enabled,
-      interval_hours: query.data.interval_hours as 12 | 24,
-      concurrency: query.data.concurrency as 1 | 2,
-    }
-  }, [query.data])
-
+  const data = query.data
   useEffect(() => {
-    if (!formDefaults || !query.data) return
-    form.reset(formDefaults)
-    const normalized = normalizePairs(query.data.whitelist)
-    setPairs(normalized)
+    if (!data) return
+    form.reset({
+      enabled: data.enabled,
+      interval_hours: data.interval_hours as 12 | 24,
+      concurrency: data.concurrency as 1 | 2,
+    })
+    const normalized = normalizePairs(data.whitelist)
     baselineRef.current = {
-      ...formDefaults,
+      enabled: data.enabled,
+      interval_hours: data.interval_hours,
+      concurrency: data.concurrency,
       whitelist: normalized,
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formDefaults, query.data])
+    setPairs((current) => (pairsDirty ? current : normalized))
+  }, [data, form, pairsDirty])
 
   const mutation = useMutation({
     mutationFn: (settings: ChannelFingerprintSettings) =>
       saveChannelFingerprintSettings(settings),
-    onSuccess: (data) => {
-      queryClient.setQueryData(['channel-fingerprint-settings'], data)
+    onSuccess: (saved) => {
+      queryClient.setQueryData(['channel-fingerprint-settings'], saved)
       toast.success(t('Saved successfully'))
+      const normalized = normalizePairs(saved.whitelist)
       baselineRef.current = {
-        ...data,
-        whitelist: normalizePairs(data.whitelist),
+        enabled: saved.enabled,
+        interval_hours: saved.interval_hours,
+        concurrency: saved.concurrency,
+        whitelist: normalized,
       }
-      setPairs(normalizePairs(data.whitelist))
+      setPairs(normalized)
+      setPairsDirty(false)
     },
     onError: (error) => handleServerError(error),
   })
@@ -156,39 +318,45 @@ export function ChannelFingerprintSection() {
     return null
   }, [pairs])
 
-  const addPair = () => {
+  const addPairs = () => {
     setAddError('')
-    const channelId = Number(newChannelId.trim())
-    const modelName = newModelName.trim()
-    if (!Number.isInteger(channelId) || channelId <= 0) {
-      setAddError(t('Enter a positive channel ID'))
+    const id = Number(channelId)
+    if (!Number.isInteger(id) || id <= 0 || !selectedChannel) {
+      setAddError(t('Choose a channel first'))
       return
     }
-    if (!modelName) {
-      setAddError(t('Enter a model name'))
+    if (selectedModels.length === 0) {
+      setAddError(t('Choose at least one model'))
       return
     }
-    if (pairs.length >= MAX_WHITELIST) {
+    const incoming: ChannelFingerprintWhitelistPair[] = []
+    const existing = new Set(
+      pairs.map((pair) => `${pair.channel_id}:${pair.model_name}`)
+    )
+    for (const modelName of selectedModels) {
+      const key = `${id}:${modelName}`
+      if (existing.has(key)) continue
+      existing.add(key)
+      incoming.push({ channel_id: id, model_name: modelName })
+    }
+    if (incoming.length === 0) {
+      setAddError(t('This channel and model pair is already in the whitelist'))
+      return
+    }
+    if (pairs.length + incoming.length > MAX_WHITELIST) {
       setAddError(
         t('Whitelist cannot exceed {{max}} pairs', { max: MAX_WHITELIST })
       )
       return
     }
-    if (
-      pairs.some(
-        (pair) => pair.channel_id === channelId && pair.model_name === modelName
-      )
-    ) {
-      setAddError(t('This channel and model pair is already in the whitelist'))
-      return
-    }
-    setPairs([...pairs, { channel_id: channelId, model_name: modelName }])
-    setNewChannelId('')
-    setNewModelName('')
+    setPairs([...pairs, ...incoming])
+    setPairsDirty(true)
+    setSelectedModels([])
   }
 
   const removePair = (index: number) => {
     setPairs(pairs.filter((_, i) => i !== index))
+    setPairsDirty(true)
   }
 
   const onSubmit = async (values: FingerprintFormValues) => {
@@ -216,16 +384,16 @@ export function ChannelFingerprintSection() {
   if (query.isError) {
     return (
       <SettingsSection title={t('Channel fingerprint schedule')}>
-        <p className='text-destructive text-sm'>
-          {query.error instanceof Error
-            ? query.error.message
-            : t('Failed to load fingerprint settings')}
-        </p>
+        <ErrorState
+          title={t('Failed to load fingerprint settings')}
+          description={getServerErrorMessage(query.error)}
+          onRetry={() => void query.refetch()}
+        />
       </SettingsSection>
     )
   }
 
-  if (!query.data) {
+  if (!data) {
     return (
       <SettingsSection title={t('Channel fingerprint schedule')}>
         <p className='text-muted-foreground text-sm'>{t('Loading...')}</p>
@@ -307,7 +475,7 @@ export function ChannelFingerprintSection() {
                 name='concurrency'
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>{t('Concurrency')}</FormLabel>
+                    <FormLabel>{t('Probe concurrency')}</FormLabel>
                     <Select
                       items={[
                         { value: '1', label: '1' },
@@ -321,7 +489,7 @@ export function ChannelFingerprintSection() {
                       <FormControl>
                         <SelectTrigger
                           className='w-full'
-                          aria-label={t('Concurrency')}
+                          aria-label={t('Probe concurrency')}
                         >
                           <SelectValue />
                         </SelectTrigger>
@@ -334,7 +502,9 @@ export function ChannelFingerprintSection() {
                       </SelectContent>
                     </Select>
                     <FormDescription>
-                      {t('Maximum number of probes running at the same time (1-2)')}
+                      {t(
+                        'Maximum number of probes running at the same time (1-2)'
+                      )}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>
@@ -358,86 +528,175 @@ export function ChannelFingerprintSection() {
                 {t('No whitelist pairs. Add a channel and model below.')}
               </div>
             ) : (
-              <div className='space-y-2'>
-                {pairs.map((pair, index) => (
-                  <div
-                    key={`${pair.channel_id}:${pair.model_name}`}
-                    className='flex items-center gap-2'
-                  >
-                    <Input
-                      aria-label={t('Whitelist channel ID {{index}}', {
-                        index: index + 1,
-                      })}
-                      value={String(pair.channel_id)}
-                      readOnly
-                      className='w-28 font-mono'
-                    />
-                    <Input
-                      aria-label={t('Whitelist model name {{index}}', {
-                        index: index + 1,
-                      })}
-                      value={pair.model_name}
-                      readOnly
-                      className='min-w-0 flex-1 font-mono'
-                    />
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='icon-sm'
-                      aria-label={t('Remove pair {{index}}', {
-                        index: index + 1,
-                      })}
-                      onClick={() => removePair(index)}
+              <ul className='space-y-2'>
+                {pairs.map((pair, index) => {
+                  const name = channelNames.get(pair.channel_id)
+                  return (
+                    <li
+                      key={`${pair.channel_id}:${pair.model_name}`}
+                      className='bg-muted/20 flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2'
                     >
-                      <X className='size-3.5' />
-                    </Button>
-                  </div>
-                ))}
-              </div>
+                      <span className='min-w-0 flex-1 truncate text-sm'>
+                        <span className='font-medium'>
+                          {name ??
+                            t('Deleted channel #{{id}}', {
+                              id: pair.channel_id,
+                            })}
+                        </span>
+                        <span className='text-muted-foreground'>{' · '}</span>
+                        <span className='font-mono text-xs break-all'>
+                          {pair.model_name}
+                        </span>
+                      </span>
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        size='icon-sm'
+                        aria-label={t('Remove pair {{index}}', {
+                          index: index + 1,
+                        })}
+                        onClick={() => removePair(index)}
+                      >
+                        <X className='size-3.5' />
+                      </Button>
+                    </li>
+                  )
+                })}
+              </ul>
             )}
-            <div className='flex flex-col gap-2 sm:flex-row sm:items-end'>
-              <div className='w-full sm:w-32'>
-                <label
-                  htmlFor='fingerprint-new-channel'
-                  className='text-muted-foreground mb-1 block text-xs'
-                >
-                  {t('Channel ID')}
-                </label>
-                <Input
-                  id='fingerprint-new-channel'
-                  type='number'
-                  min={1}
-                  step={1}
-                  placeholder={t('Channel ID')}
-                  value={newChannelId}
-                  onChange={(event) => setNewChannelId(event.target.value)}
-                />
-              </div>
-              <div className='min-w-0 flex-1'>
-                <label
-                  htmlFor='fingerprint-new-model'
-                  className='text-muted-foreground mb-1 block text-xs'
-                >
-                  {t('Model name')}
-                </label>
-                <Input
-                  id='fingerprint-new-model'
-                  placeholder={t('Model name')}
-                  value={newModelName}
-                  onChange={(event) => setNewModelName(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault()
-                      addPair()
+            <div className='grid min-w-0 gap-3 lg:grid-cols-2'>
+              <div className='space-y-2'>
+                <FormLabel htmlFor='fingerprint-schedule-channel'>
+                  {t('Channel')}
+                </FormLabel>
+                <Combobox
+                  items={channelItems}
+                  value={
+                    channelId
+                      ? { value: channelId, label: selectedChannelLabel }
+                      : null
+                  }
+                  open={channelOpen}
+                  filter={null}
+                  isItemEqualToValue={(item, value) =>
+                    item.value === value.value
+                  }
+                  onOpenChange={(open) => {
+                    setChannelOpen(open)
+                    if (!open) {
+                      setKeyword('')
+                      void queryClient.cancelQueries({
+                        queryKey: ['fingerprint-schedule-channels'],
+                      })
                     }
                   }}
+                  onInputValueChange={(value, details) => {
+                    if (details.reason !== 'input-change') return
+                    setKeyword(value)
+                    void queryClient.cancelQueries({
+                      queryKey: ['fingerprint-schedule-channels'],
+                    })
+                  }}
+                  onValueChange={(item) => {
+                    if (!item || item.value === channelId) return
+                    setChannelId(item.value)
+                    setSelectedModels([])
+                  }}
+                >
+                  <div ref={channelAnchor} className='min-w-0'>
+                    <ComboboxInput
+                      id='fingerprint-schedule-channel'
+                      placeholder={t('Search channels')}
+                      title={channelId ? selectedChannelLabel : undefined}
+                      className='w-full'
+                    />
+                  </div>
+                  <ComboboxContent
+                    anchor={channelAnchor}
+                    className='max-w-[calc(100vw-2rem)]'
+                  >
+                    {channelsQuery.isError && (
+                      <ErrorState
+                        className='min-h-0 p-3'
+                        description={getServerErrorMessage(channelsQuery.error)}
+                        onRetry={() => void channelsQuery.refetch()}
+                      />
+                    )}
+                    {!channelsQuery.isError && (
+                      <>
+                        <ComboboxEmpty>
+                          {t(
+                            searchPending || channelsQuery.isFetching
+                              ? 'Loading'
+                              : 'No results found'
+                          )}
+                        </ComboboxEmpty>
+                        <ComboboxList>
+                          <ComboboxGroup>
+                            <ComboboxCollection>
+                              {(item: { value: string; label: string }) => (
+                                <ComboboxItem key={item.value} value={item}>
+                                  <span className='min-w-0 [overflow-wrap:anywhere] whitespace-normal'>
+                                    {item.label}
+                                  </span>
+                                </ComboboxItem>
+                              )}
+                            </ComboboxCollection>
+                          </ComboboxGroup>
+                        </ComboboxList>
+                      </>
+                    )}
+                    {channelsQuery.hasNextPage && !channelsQuery.isError && (
+                      <div className='border-t p-2'>
+                        <Button
+                          variant='outline'
+                          size='sm'
+                          className='w-full'
+                          onClick={() => {
+                            if (!searchPending && !channelsQuery.isFetching) {
+                              void channelsQuery.fetchNextPage()
+                            }
+                          }}
+                          disabled={searchPending || channelsQuery.isFetching}
+                        >
+                          {channelsQuery.isFetchingNextPage && (
+                            <Loader2
+                              className='animate-spin'
+                              aria-hidden='true'
+                            />
+                          )}
+                          {t('Load more')}
+                        </Button>
+                      </div>
+                    )}
+                  </ComboboxContent>
+                </Combobox>
+              </div>
+              <div className='space-y-2'>
+                <FormLabel htmlFor='fingerprint-schedule-models'>
+                  {t('Models')}
+                </FormLabel>
+                <MultiSelect
+                  id='fingerprint-schedule-models'
+                  options={channelModelOptions}
+                  selected={selectedModels}
+                  onChange={setSelectedModels}
+                  placeholder={
+                    channelId
+                      ? t('Select models...')
+                      : t('Choose a channel to list its models')
+                  }
+                  disabled={!selectedChannel}
+                  ariaLabel={t('Models')}
                 />
               </div>
+            </div>
+            <div>
               <Button
                 type='button'
                 variant='outline'
-                onClick={addPair}
-                disabled={!newChannelId.trim() || !newModelName.trim()}
+                onClick={addPairs}
+                disabled={!selectedChannel || selectedModels.length === 0}
               >
                 <Plus className='mr-1 size-3.5' />
                 {t('Add pair')}
