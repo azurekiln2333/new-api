@@ -46,6 +46,8 @@ describe('CPA refresh failure classification', () => {
     ['not_found', 'Content not found.'],
     ['CPA_TIMEOUT', 'Request timed out. Try again later.'],
     ['timeout', 'Request timed out. Try again later.'],
+    ['CPA_CANCELED', 'Refresh canceled'],
+    ['canceled', 'Refresh canceled'],
   ])('%s is credential-level with message key %s', (code, key) => {
     const entry: AccountUsageBatchItem = {
       kind: 'cpa',

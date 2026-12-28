@@ -9,6 +9,9 @@ export function cpaErrorMessageKey(code?: string): string {
     case 'CPA_TIMEOUT':
     case 'timeout':
       return 'Request timed out. Try again later.'
+    case 'CPA_CANCELED':
+    case 'canceled':
+      return 'Refresh canceled'
     case 'CPA_RATE_LIMITED':
     case 'rate_limit':
       return 'Too many requests'

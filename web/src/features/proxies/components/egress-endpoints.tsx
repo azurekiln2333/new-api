@@ -21,14 +21,9 @@ import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenuItem,
-  DropdownMenuShortcut,
-} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import {
@@ -660,26 +655,6 @@ function EndpointRowActions(props: {
           <TooltipContent>{t('Edit domain')}</TooltipContent>
         </Tooltip>
       </TooltipProvider>
-      <DataTableRowActionMenu ariaLabel={t('Open menu')} modal={false}>
-        <DropdownMenuItem
-          disabled={!props.endpoint.enabled || props.testing}
-          onClick={props.onTest}
-        >
-          {t('Test')}
-          <DropdownMenuShortcut>
-            <TestTube2 className='size-4' aria-hidden='true' />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={props.editDomainDisabled}
-          onClick={props.onEditDomain}
-        >
-          {t('Edit domain')}
-          <DropdownMenuShortcut>
-            <Pencil className='size-4' aria-hidden='true' />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-      </DataTableRowActionMenu>
     </div>
   )
 }

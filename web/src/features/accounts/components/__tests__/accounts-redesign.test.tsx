@@ -1145,3 +1145,34 @@ test('stat chip counts match the status each chip filters, and rate limit is sep
     ).toHaveAttribute('aria-pressed', 'true')
   )
 })
+
+test('the rate-limited status filter is answered by the server across pages', async () => {
+  const user = userEvent.setup()
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/credentials') {
+      return credentialsResponse([localRow(localAccount)])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+
+  await mountAccounts()
+  await screen.findByRole('row', { name: /Local Claude/ })
+  await user.click(screen.getByRole('button', { name: 'Expand' }))
+  await user.click(screen.getByRole('button', { name: 'Status' }))
+  await user.click(await screen.findByRole('option', { name: 'Rate limited' }))
+  await waitFor(() => {
+    const calls = get.mock.calls.filter(
+      ([url]) => url === '/api/account/credentials'
+    )
+    // The server, not the current page, applies the derived condition.
+    expect(calls.at(-1)?.[1]?.params).toMatchObject({
+      status: 'rate_limited',
+    })
+  })
+})

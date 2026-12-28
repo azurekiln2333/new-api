@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -300,6 +301,9 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 	filtered := make([]AccountCredentialRow, 0, len(rows))
 	stats := AccountCredentialStats{}
 	keyword := strings.ToLower(query.Keyword)
+	// One timestamp for the whole query so a row cannot flip between normal
+	// and abnormal while the list is being classified and paged.
+	now := time.Now().Unix()
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -310,10 +314,18 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 		if row.GroupName != "" {
 			groups[row.GroupName] = struct{}{}
 		}
-		// An account paused for its quota needs attention like a failed one.
+		// Classify once so the stat chips and the status filter agree: an
+		// account paused for its quota or still inside a rate-limit cooldown
+		// needs attention like a failed one, and a disabled account stays
+		// disabled even while a cooldown is running.
 		status := row.Status
-		if status == "active" && row.local != nil && row.local.QuotaPaused {
-			status = "error"
+		rateLimited := false
+		if status != "disabled" && row.local != nil {
+			rateLimited = status == "active" &&
+				max(row.local.RateLimitResetAt, row.local.TempUnschedulableUntil) > now
+			if row.local.QuotaPaused || rateLimited {
+				status = "error"
+			}
 		}
 		if query.Pinned != nil && row.Pinned != *query.Pinned ||
 			query.GroupName != nil && row.GroupName != *query.GroupName || query.Tag != "" && !slices.Contains(row.Tags, query.Tag) ||
@@ -360,7 +372,16 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 				stats.Normal++
 			}
 		}
-		if query.Status != "" && status != query.Status || query.Visibility == "visible" && row.Hidden || query.Visibility == "hidden" && !row.Hidden {
+		// The derived rate-limited condition is matched like any other status:
+		// status=active lists only normal rows, status=error lists every
+		// abnormal row (failures, quota pauses and cooldowns), status=rate_limited
+		// lists only the rows still inside a cooldown. Every matching row is
+		// counted and paged instead of only the page.
+		matchesStatus := status == query.Status
+		if query.Status == "rate_limited" {
+			matchesStatus = rateLimited
+		}
+		if query.Status != "" && !matchesStatus || query.Visibility == "visible" && row.Hidden || query.Visibility == "hidden" && !row.Hidden {
 			continue
 		}
 		if query.Sort == "quota_remaining" {

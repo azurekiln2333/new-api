@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -522,10 +523,17 @@ func refreshLocalAccountUsage(c *gin.Context, ids []int) []gin.H {
 func refreshCPAUsageItems(c *gin.Context, targets []cpaUsageTarget) []gin.H {
 	items := make([]gin.H, 0, len(targets))
 	for _, target := range targets {
-		if c.Request.Context().Err() != nil {
+		if err := c.Request.Context().Err(); err != nil {
+			// A navigated-away browser cancels the request; a slow upstream
+			// exhausts its deadline. The two read differently so the operator
+			// knows whether to retry.
+			code, class, message := "CPA_CANCELED", "canceled", "Refresh canceled"
+			if errors.Is(err, context.DeadlineExceeded) {
+				code, class, message = "CPA_TIMEOUT", "timeout", "Request timed out. Try again later."
+			}
 			items = append(items, gin.H{
 				"kind": "cpa", "source_id": target.SourceID, "auth_index": target.AuthIndex,
-				"success": false, "code": "CPA_TIMEOUT", "error_class": "timeout", "message": "Request failed",
+				"success": false, "code": code, "error_class": class, "message": message,
 			})
 			continue
 		}
