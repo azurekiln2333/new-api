@@ -239,14 +239,6 @@ func ReportCurrentSystemInstance() error {
 }
 
 func reportSystemInstanceWithLog() {
-	// A background report can outlive a test that swapped and then restored a
-	// nil model.DB; a panic here would take the whole test process down, so it
-	// is contained to a warning.
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			logger.LogWarn(context.Background(), common.LogText("system instance report panicked: %v", recovered))
-		}
-	}()
 	if err := ReportCurrentSystemInstance(); err != nil {
 		model.InvalidateUserSessionSigningKeyLease()
 		// Name the failing branch only. The wrapped error can carry driver
