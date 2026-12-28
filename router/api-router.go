@@ -269,6 +269,7 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(optionRoute, http.MethodPost, "/model_pricing/convert", authz.PricingRead, controller.PreviewModelPricingConversion)
 			handlePermissionRoute(optionRoute, http.MethodPost, "/model_pricing/preview", authz.PricingRead, controller.PreviewModelPricing)
 			handlePermissionRoute(optionRoute, http.MethodPost, "/payment_compliance", authz.SystemSettingWrite, controller.ConfirmPaymentCompliance)
+			handlePermissionRoute(optionRoute, http.MethodPost, "/worker/test", authz.SystemSettingWrite, middleware.CriticalRateLimit(), middleware.DisableCache(), controller.TestWorkerConnection)
 			handlePermissionRoute(optionRoute, http.MethodGet, "/channel_affinity_cache", authz.SystemSettingRead, controller.GetChannelAffinityCacheStats)
 			handlePermissionRoute(optionRoute, http.MethodDelete, "/channel_affinity_cache", authz.SystemSettingWrite, controller.ClearChannelAffinityCache)
 			handlePermissionRoute(optionRoute, http.MethodPost, "/rest_model_ratio", authz.PricingWrite, controller.ResetModelRatio)

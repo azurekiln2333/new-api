@@ -17,10 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useMutation } from '@tanstack/react-query'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
+import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
@@ -32,7 +35,9 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
+import { testWorkerConnection } from '../api'
 import {
   SettingsForm,
   SettingsSwitchContent,
@@ -75,6 +80,34 @@ export function WorkerSettingsSection({
 
   useResetForm(form, defaultValues)
 
+  // The probe only uses saved settings; an unsaved edit must not be tested.
+  const isDirty = form.formState.isDirty
+  const [testOutcome, setTestOutcome] = useState<
+    | { kind: 'success'; latencyMs: number }
+    | { kind: 'failure'; message: string }
+    | null
+  >(null)
+
+  const testMutation = useMutation({
+    mutationFn: testWorkerConnection,
+    onSuccess: (response) => {
+      if (response.success && response.data) {
+        setTestOutcome({
+          kind: 'success',
+          latencyMs: response.data.latency_ms,
+        })
+        return
+      }
+      setTestOutcome({ kind: 'failure', message: response.message })
+    },
+    onError: (error) => {
+      setTestOutcome({
+        kind: 'failure',
+        message: getServerErrorMessage(error),
+      })
+    },
+  })
+
   const onSubmit = async (values: WorkerFormValues) => {
     const sanitizedUrl = removeTrailingSlash(values.WorkerUrl)
     const sanitizedKey = values.WorkerValidKey.trim()
@@ -102,6 +135,11 @@ export function WorkerSettingsSection({
     }
 
     await updateOption.mutateAsync(updates)
+  }
+
+  const onTestConnection = () => {
+    setTestOutcome(null)
+    testMutation.mutate()
   }
 
   return (
@@ -186,6 +224,42 @@ export function WorkerSettingsSection({
               </SettingsSwitchItem>
             )}
           />
+
+          <div className='space-y-2'>
+            <div className='flex flex-wrap items-center gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={onTestConnection}
+                disabled={isDirty || testMutation.isPending}
+              >
+                {testMutation.isPending
+                  ? t('Testing connection...')
+                  : t('Test connection')}
+              </Button>
+              {isDirty && (
+                <span className='text-muted-foreground text-xs'>
+                  {t('Save changes to test the connection')}
+                </span>
+              )}
+            </div>
+            <p className='text-muted-foreground text-xs'>
+              {t('The test asks the saved worker to fetch a fixed public URL.')}
+            </p>
+            {testOutcome?.kind === 'success' && (
+              <p role='status' className='text-sm text-green-600'>
+                {t('Connection successful ({{latency}} ms)', {
+                  latency: testOutcome.latencyMs,
+                })}
+              </p>
+            )}
+            {testOutcome?.kind === 'failure' && (
+              <p role='alert' className='text-destructive text-sm'>
+                {t(testOutcome.message)}
+              </p>
+            )}
+          </div>
         </SettingsForm>
       </Form>
     </SettingsSection>

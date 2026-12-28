@@ -34,6 +34,7 @@ import type {
   UpstreamChannelsResponse,
   UpstreamRatiosResponse,
   UsageStatisticsVerificationTask,
+  WorkerConnectionTestResponse,
 } from './types'
 
 export async function getLogStorageSummary(signal?: AbortSignal) {
@@ -79,6 +80,13 @@ export async function confirmPaymentCompliance() {
   const res = await api.post<ConfirmPaymentComplianceResponse>(
     '/api/option/payment_compliance',
     { confirmed: true }
+  )
+  return res.data
+}
+
+export async function testWorkerConnection() {
+  const res = await api.post<WorkerConnectionTestResponse>(
+    '/api/option/worker/test'
   )
   return res.data
 }
