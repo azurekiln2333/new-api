@@ -915,6 +915,137 @@ func TestAdminSubscriptionHierarchyGuardKeepsDeletedOwnersManageable(t *testing.
 	})
 }
 
+// Root edits only its own display name, resubmitting the stored group. A
+// routine profile edit must not be treated as an authentication change, so the
+// auth version stays put and the operator's own session is not revoked.
+func TestRootSelfEditDisplayNameKeepsSession(t *testing.T) {
+	operator, identity, _ := setupAdminUserTest(t)
+	require.NoError(t, model.DB.Model(operator).Updates(map[string]any{"role": common.RoleRootUser, "group": "default"}).Error)
+	require.NoError(t, model.PublishUserAuthCache(operator.Id))
+	bundle, err := service.CreateLoginSession(operator.Id, "password", "127.0.0.1", "root-self-edit")
+	require.NoError(t, err)
+	before, err := model.GetUserById(operator.Id, false)
+	require.NoError(t, err)
+
+	body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Root Renamed","group":"default"}`, operator.Id, operator.Username)
+	response := adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleRootUser, nil, UpdateUser)
+	var result securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+
+	stored, err := model.GetUserById(operator.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Root Renamed", stored.DisplayName)
+	assert.Equal(t, "default", stored.Group)
+	assert.Equal(t, before.AuthVersion, stored.AuthVersion, "a display-name-only self edit must not bump the auth version")
+	sessionIdentity, err := service.ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	_, _, err = service.ValidateLoginSession(sessionIdentity)
+	assert.NoError(t, err, "a routine self edit must not revoke the operator's session")
+	drainControllerAuditOutbox(t)
+}
+
+// A self edit that omits the group and remark fields (the profile-restore call
+// sends only id, username and display name) decodes them as absent. That must
+// not be read as "clear them": the stored group and remark stay, and the auth
+// version and session stay put.
+func TestSelfEditWithoutGroupFieldKeepsSession(t *testing.T) {
+	operator, identity, _ := setupAdminUserTest(t)
+	require.NoError(t, model.DB.Model(operator).Updates(map[string]any{"role": common.RoleRootUser, "group": "vip", "remark": "keep me"}).Error)
+	require.NoError(t, model.PublishUserAuthCache(operator.Id))
+	bundle, err := service.CreateLoginSession(operator.Id, "password", "127.0.0.1", "self-edit-no-group")
+	require.NoError(t, err)
+	before, err := model.GetUserById(operator.Id, false)
+	require.NoError(t, err)
+
+	body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Restored Name"}`, operator.Id, operator.Username)
+	response := adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleRootUser, nil, UpdateUser)
+	var result securityEnrollmentResponse
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+
+	stored, err := model.GetUserById(operator.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Restored Name", stored.DisplayName)
+	assert.Equal(t, "vip", stored.Group, "omitting the group field must keep the stored group")
+	assert.Equal(t, "keep me", stored.Remark, "omitting the remark field must keep the stored remark")
+	assert.Equal(t, before.AuthVersion, stored.AuthVersion, "omitting the group field must not bump the auth version")
+	sessionIdentity, err := service.ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	_, _, err = service.ValidateLoginSession(sessionIdentity)
+	assert.NoError(t, err, "omitting the group field must not revoke the operator's session")
+	drainControllerAuditOutbox(t)
+}
+
+// An explicit empty remark or display name is a real clear, an explicit empty
+// group is treated as unchanged, and only a real group change bumps the auth
+// version and revokes the session. A non-root administrator editing its own row
+// keeps both the stored group and the stored remark.
+func TestSelfEditFieldSemantics(t *testing.T) {
+	t.Run("explicit empty group and remark", func(t *testing.T) {
+		operator, identity, _ := setupAdminUserTest(t)
+		require.NoError(t, model.DB.Model(operator).Updates(map[string]any{"role": common.RoleRootUser, "group": "vip", "remark": "note"}).Error)
+		require.NoError(t, model.PublishUserAuthCache(operator.Id))
+		before, err := model.GetUserById(operator.Id, false)
+		require.NoError(t, err)
+
+		body := fmt.Sprintf(`{"id":%d,"username":%q,"group":"","remark":""}`, operator.Id, operator.Username)
+		response := adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleRootUser, nil, UpdateUser)
+		var result securityEnrollmentResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		stored, err := model.GetUserById(operator.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, "vip", stored.Group, "an explicit empty group must not clear the stored group")
+		assert.Equal(t, "", stored.Remark, "an explicit empty remark clears the stored remark")
+		assert.Equal(t, before.AuthVersion, stored.AuthVersion, "an explicit empty group must not bump the auth version")
+		drainControllerAuditOutbox(t)
+	})
+
+	t.Run("a real group change revokes the session", func(t *testing.T) {
+		operator, identity, _ := setupAdminUserTest(t)
+		require.NoError(t, model.DB.Model(operator).Updates(map[string]any{"role": common.RoleRootUser, "group": "default"}).Error)
+		require.NoError(t, model.PublishUserAuthCache(operator.Id))
+		bundle, err := service.CreateLoginSession(operator.Id, "password", "127.0.0.1", "self-edit-group-change")
+		require.NoError(t, err)
+		before, err := model.GetUserById(operator.Id, false)
+		require.NoError(t, err)
+
+		body := fmt.Sprintf(`{"id":%d,"username":%q,"group":"vip"}`, operator.Id, operator.Username)
+		response := adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleRootUser, nil, UpdateUser)
+		var result securityEnrollmentResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		stored, err := model.GetUserById(operator.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, "vip", stored.Group)
+		assert.Greater(t, stored.AuthVersion, before.AuthVersion, "a real group change must bump the auth version")
+		sessionIdentity, err := service.ParseAccessToken(bundle.AccessToken)
+		require.NoError(t, err)
+		_, _, err = service.ValidateLoginSession(sessionIdentity)
+		assert.Error(t, err, "a real group change must revoke the operator's session")
+		drainControllerAuditOutbox(t)
+	})
+
+	t.Run("non-root self edit keeps stored group and remark", func(t *testing.T) {
+		operator, identity, _ := setupAdminUserTest(t)
+		require.NoError(t, model.DB.Model(operator).Updates(map[string]any{"role": common.RoleAdminUser, "group": "vip", "remark": "manager note"}).Error)
+		require.NoError(t, model.PublishUserAuthCache(operator.Id))
+
+		body := fmt.Sprintf(`{"id":%d,"username":%q,"display_name":"Self Renamed","group":"forged-group","remark":"forged remark"}`, operator.Id, operator.Username)
+		response := adminUserRequest(http.MethodPut, "/api/user/", body, "", identity, common.RoleAdminUser, nil, UpdateUser)
+		var result securityEnrollmentResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		stored, err := model.GetUserById(operator.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, "Self Renamed", stored.DisplayName)
+		assert.Equal(t, "vip", stored.Group, "a non-root self edit must keep the stored group")
+		assert.Equal(t, "manager note", stored.Remark, "a non-root self edit must keep the stored remark")
+		drainControllerAuditOutbox(t)
+	})
+}
+
 func TestAdminUserVerificationPolicy(t *testing.T) {
 	t.Run("requires an administrator", func(t *testing.T) {
 		_, identity := setupSecurityEnrollmentTest(t)
