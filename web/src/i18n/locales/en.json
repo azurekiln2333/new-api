@@ -26,8 +26,6 @@
     "Failed to load fingerprint settings": "Failed to load fingerprint settings",
     "How often the scheduled probe runs (12 or 24 hours)": "How often the scheduled probe runs (12 or 24 hours)",
     "Cannot connect to the worker": "Cannot connect to the worker",
-    "Check-in export has no accounts": "Check-in export has no accounts",
-    "Check-in tool export (gateway-checkin)": "Check-in tool export (gateway-checkin)",
     "Connection successful ({{latency}} ms)": "Connection successful ({{latency}} ms)",
     "External API settings": "External API settings",
     "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.",

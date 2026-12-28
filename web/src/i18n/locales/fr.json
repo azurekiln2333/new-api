@@ -26,8 +26,6 @@
     "Failed to load fingerprint settings": "Échec du chargement des paramètres d'empreinte",
     "How often the scheduled probe runs (12 or 24 hours)": "Fréquence d'exécution de la sonde programmée (12 ou 24 heures)",
     "Cannot connect to the worker": "Impossible de se connecter au worker",
-    "Check-in export has no accounts": "L'export de check-in ne contient aucun compte",
-    "Check-in tool export (gateway-checkin)": "Export de l'outil de check-in (gateway-checkin)",
     "Connection successful ({{latency}} ms)": "Connexion réussie ({{latency}} ms)",
     "External API settings": "Paramètres de l'API externe",
     "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "Importer les comptes exportés par l'outil Gateway Check-In. Les types de site correspondent aux plateformes Sub2API ou New API.",

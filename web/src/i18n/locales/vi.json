@@ -26,8 +26,6 @@
     "Failed to load fingerprint settings": "Không tải được cài đặt dấu vân tay",
     "How often the scheduled probe runs (12 or 24 hours)": "Tần suất chạy thăm dò theo lịch (12 hoặc 24 giờ)",
     "Cannot connect to the worker": "Không thể kết nối tới worker",
-    "Check-in export has no accounts": "Tệp xuất điểm danh không có tài khoản",
-    "Check-in tool export (gateway-checkin)": "Xuất công cụ điểm danh (gateway-checkin)",
     "Connection successful ({{latency}} ms)": "Kết nối thành công ({{latency}} ms)",
     "External API settings": "Cài đặt API bên ngoài",
     "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "Nhập các tài khoản do công cụ Gateway Check-In xuất ra. Loại trang tương ứng với nền tảng Sub2API hoặc New API.",

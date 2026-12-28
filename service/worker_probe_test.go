@@ -24,6 +24,7 @@ const workerProbeTraceBody = "fl=1f1\nh=www.cloudflare.com\nip=203.0.113.10\nts=
 // settings at it. It restores the client and the settings afterwards.
 func installWorkerProbe(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
+	InitHttpClient()
 	server := httptest.NewServer(handler)
 	previousClient := httpClient
 	previousURL, previousKey := system_setting.WorkerUrl, system_setting.WorkerValidKey

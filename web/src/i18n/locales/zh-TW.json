@@ -26,8 +26,6 @@
     "Failed to load fingerprint settings": "載入指紋設定失敗",
     "How often the scheduled probe runs (12 or 24 hours)": "定時探測的運行頻率（12 或 24 小時）",
     "Cannot connect to the worker": "無法連線到 Worker",
-    "Check-in export has no accounts": "簽到匯出檔案裡沒有帳號",
-    "Check-in tool export (gateway-checkin)": "簽到工具匯出（gateway-checkin）",
     "Connection successful ({{latency}} ms)": "連線成功（{{latency}} 毫秒）",
     "External API settings": "外部 API 設定",
     "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "匯入簽到工具匯出的帳號。站點類型對應 Sub2API 或 New API 平台。",

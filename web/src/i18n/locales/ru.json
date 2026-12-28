@@ -26,8 +26,6 @@
     "Failed to load fingerprint settings": "Не удалось загрузить настройки отпечатков",
     "How often the scheduled probe runs (12 or 24 hours)": "Как часто запускается плановая проверка (12 или 24 часа)",
     "Cannot connect to the worker": "Не удаётся подключиться к воркеру",
-    "Check-in export has no accounts": "В экспорте чек-ина нет аккаунтов",
-    "Check-in tool export (gateway-checkin)": "Экспорт инструмента чек-ина (gateway-checkin)",
     "Connection successful ({{latency}} ms)": "Подключение успешно ({{latency}} мс)",
     "External API settings": "Настройки внешнего API",
     "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "Импортировать аккаунты из экспорта инструмента Gateway Check-In. Типы сайтов соответствуют платформам Sub2API или New API.",

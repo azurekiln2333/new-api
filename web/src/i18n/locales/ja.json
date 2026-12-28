@@ -26,8 +26,6 @@
     "Failed to load fingerprint settings": "フィンガープリント設定の読み込みに失敗しました",
     "How often the scheduled probe runs (12 or 24 hours)": "スケジュールされたプローブの実行頻度（12 または 24 時間）",
     "Cannot connect to the worker": "Worker に接続できません",
-    "Check-in export has no accounts": "チェックインのエクスポートにアカウントがありません",
-    "Check-in tool export (gateway-checkin)": "チェックインツールのエクスポート（gateway-checkin）",
     "Connection successful ({{latency}} ms)": "接続に成功しました（{{latency}} ミリ秒）",
     "External API settings": "外部 API 設定",
     "Import accounts exported by the Gateway Check-In tool. Site types map to Sub2API or New API platforms.": "Gateway Check-In ツールがエクスポートしたアカウントをインポートします。サイト種別は Sub2API または New API プラットフォームに対応します。",

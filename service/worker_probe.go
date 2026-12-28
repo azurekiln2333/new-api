@@ -91,9 +91,6 @@ func ProbeWorkerConnection(ctx context.Context) WorkerProbeResult {
 	// Use the same client DoWorkerRequest uses so proxy and TLS settings match
 	// the real download path; the 10s budget comes from the request context.
 	client := GetHttpClient()
-	if client == nil {
-		client = http.DefaultClient
-	}
 
 	start := time.Now()
 	response, err := client.Do(request)
