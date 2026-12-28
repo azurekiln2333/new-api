@@ -885,7 +885,7 @@ jobs:
           output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
           required = {
               "TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation",
-              "TestCPASettingsRequireRootBrowserAndScopedSingleUseProof",
+              "TestCPASettingsRequireRootBrowserSession",
               "TestCPASettingsValidationAndAtomicAuditFailure",
               "TestCPARequestGateUsesDatabaseAndKeepsUncertainOutcomesClosed",
               "TestCPAClientListsSafeCredentialsAndUsesExactUsageRequests",
