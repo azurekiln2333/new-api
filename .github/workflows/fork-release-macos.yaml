@@ -1,0 +1,102 @@
+name: Back-fill macOS release assets
+
+# The Apple runner pools are frequently unschedulable, so the macOS server and
+# desktop assets live in their own workflow. fork-release-assets.yml triggers
+# this after it publishes a Linux/Windows release; an operator can also run it
+# by hand. A cancelled or failed run here never touches the published release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release tag (custom-YYYYMMDD-<sha7>)
+        required: true
+        type: string
+      source_sha:
+        description: Exact 40-char commit the release was published from
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# One run per release tag. Never cancel: an older run may still be uploading
+# assets for the same published release that a duplicate trigger must not
+# clobber mid-flight.
+concurrency:
+  group: fork-release-macos-${{ inputs.release_tag }}
+  cancel-in-progress: false
+  queue: max
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  RELEASE_SOURCE_SHA: ${{ inputs.source_sha }}
+
+jobs:
+  verify:
+    name: Verify the published release target
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the exact source commit
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm the release is published and points at source_sha
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::source_sha must be a full 40-char commit, got $RELEASE_SOURCE_SHA"
+            exit 1
+          }
+          test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE_SHA"
+          # The tag must be the custom fork format this workflow back-fills.
+          if [[ ! "$RELEASE_TAG" =~ ^custom-[0-9]{8}-[0-9a-f]{7}$ ]]; then
+            echo "::error::release_tag must match custom-YYYYMMDD-<sha7>, got $RELEASE_TAG"
+            exit 1
+          fi
+          if [[ "${RELEASE_TAG: -7}" != "${RELEASE_SOURCE_SHA:0:7}" ]]; then
+            echo "::error::release_tag $RELEASE_TAG does not embed the first 7 chars of source_sha"
+            exit 1
+          fi
+          RELEASE=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,targetCommitish,isDraft)
+          jq -e --arg tag "$RELEASE_TAG" --arg sha "$RELEASE_SOURCE_SHA" \
+            '.tagName == $tag and .targetCommitish == $sha and .isDraft == false' \
+            <<< "$RELEASE" > /dev/null || {
+            echo "::error::Release $RELEASE_TAG is not a published release targeting $RELEASE_SOURCE_SHA"
+            exit 1
+          }
+          echo "Back-filling macOS assets onto published release $RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  release_binaries_macos:
+    name: Build macOS server binaries
+    needs: verify
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      version_tag: ${{ inputs.release_tag }}
+      source_sha: ${{ inputs.source_sha }}
+      platforms: macos
+    secrets: inherit
+
+  electron_installers_macos:
+    name: Build macOS desktop installer
+    needs: verify
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/electron-build.yml
+    with:
+      release_tag: ${{ inputs.release_tag }}
+      source_sha: ${{ inputs.source_sha }}
+      defer_publish: true
+      platforms: macos

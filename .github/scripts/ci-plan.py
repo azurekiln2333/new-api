@@ -27,6 +27,7 @@ CONTRACT_FILES = [
     ".github/workflows/ci.yml",
     ".github/workflows/docker-fork.yml",
     ".github/workflows/fork-release-assets.yml",
+    ".github/workflows/fork-release-macos.yaml",
     ".github/workflows/sync-release-to-gitcode.yml",
     ".github/workflows/release.yml",
     ".github/workflows/electron-build.yml",

@@ -25,9 +25,32 @@ fi
 # endpoint returns 404 and must not cause another release to be created.
 RELEASE=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
   --json tagName,targetCommitish,isDraft,assets)
-jq -e --arg tag "$VERSION" --arg sha "$RELEASE_SHA" \
-  '.tagName == $tag and .targetCommitish == $sha and .isDraft == true' \
-  <<< "$RELEASE" > /dev/null
+
+# By default only a draft may be uploaded to. The macOS split workflow
+# back-fills its assets after the release is already published; only that
+# caller sets UPLOAD_TO_PUBLISHED_MACOS, and only macOS-named files are then
+# allowed so a published Linux/Windows asset can never be clobbered.
+ALLOW_PUBLISHED="${UPLOAD_TO_PUBLISHED_MACOS:-}"
+if [[ "$ALLOW_PUBLISHED" == '1' ]]; then
+  jq -e --arg tag "$VERSION" --arg sha "$RELEASE_SHA" \
+    '.tagName == $tag and .targetCommitish == $sha and .isDraft == false' \
+    <<< "$RELEASE" > /dev/null
+  for ASSET in "$@"; do
+    NAME="${ASSET##*/}"
+    case "$NAME" in
+      new-api-macos-* | usage-statistics-macos-* | checksums-macos.txt | \
+      *-mac-x64.dmg | *-mac-x64.zip | latest-mac.yml | checksums-electron-macos.txt) ;;
+      *)
+        echo "::error::Refusing to upload non-macOS asset to a published release: $NAME" >&2
+        exit 1
+        ;;
+    esac
+  done
+else
+  jq -e --arg tag "$VERSION" --arg sha "$RELEASE_SHA" \
+    '.tagName == $tag and .targetCommitish == $sha and .isDraft == true' \
+    <<< "$RELEASE" > /dev/null
+fi
 
 for ASSET in "$@"; do
   if [ ! -f "$ASSET" ] || [ ! -s "$ASSET" ]; then
@@ -40,9 +63,15 @@ gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber "$@"
 
 RELEASE=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
   --json tagName,targetCommitish,isDraft,assets)
-jq -e --arg tag "$VERSION" --arg sha "$RELEASE_SHA" \
-  '.tagName == $tag and .targetCommitish == $sha and .isDraft == true' \
-  <<< "$RELEASE" > /dev/null
+if [[ "$ALLOW_PUBLISHED" == '1' ]]; then
+  jq -e --arg tag "$VERSION" --arg sha "$RELEASE_SHA" \
+    '.tagName == $tag and .targetCommitish == $sha and .isDraft == false' \
+    <<< "$RELEASE" > /dev/null
+else
+  jq -e --arg tag "$VERSION" --arg sha "$RELEASE_SHA" \
+    '.tagName == $tag and .targetCommitish == $sha and .isDraft == true' \
+    <<< "$RELEASE" > /dev/null
+fi
 for ASSET in "$@"; do
   SIZE=$(wc -c < "$ASSET" | tr -d '[:space:]')
   jq -e --arg name "${ASSET##*/}" --argjson size "$SIZE" \
