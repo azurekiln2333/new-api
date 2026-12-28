@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { MoreHorizontal } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
@@ -98,6 +99,12 @@ export function RowIconActions(props: {
   actions: RowIconAction[]
   maxInline?: number
   menuLabel: string
+  /**
+   * Disable only the overflow menu trigger, leaving inline actions usable.
+   * A row that is being re-sorted by a save keeps its refresh icon clickable
+   * while its menu cannot open into a list that is about to move.
+   */
+  menuDisabled?: boolean
   menuContentClassName?: string
   className?: string
 }) {
@@ -142,6 +149,20 @@ export function RowIconActions(props: {
           ariaLabel={props.menuLabel}
           contentClassName={props.menuContentClassName ?? 'w-48'}
           modal={false}
+          trigger={
+            props.menuDisabled ? (
+              <Button
+                variant='ghost'
+                size='icon'
+                aria-disabled
+                focusableWhenDisabled
+                disabled
+                className='disabled:pointer-events-auto opacity-50'
+              >
+                <MoreHorizontal aria-hidden='true' />
+              </Button>
+            ) : undefined
+          }
         >
           <DropdownMenuGroup>
             {orderedOverflow.map((action, index) => (

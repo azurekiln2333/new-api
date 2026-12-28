@@ -285,6 +285,7 @@ export function AccountRowIconActions(props: { row: UnifiedAccountRow }) {
     <RowIconActions
       maxInline={2}
       menuLabel={t('More actions for {{name}}', { name: row.name })}
+      menuDisabled={page.metadataPending.has(rowIdentityKey(row))}
       actions={actions}
     />
   )

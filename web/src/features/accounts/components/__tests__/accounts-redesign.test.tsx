@@ -1146,34 +1146,66 @@ test('stat chip counts match the status each chip filters, and rate limit is sep
   )
 })
 
-test('a pin keeps the row in place and does not refetch the list', async () => {
+test('a pin disables the row menu while saving and re-sorts the row on refetch', async () => {
   const user = userEvent.setup()
-  const get = mockList([
-    localRow(localAccount),
-    localRow({ ...localAccount, id: 18, name: 'Second Claude' }),
-  ])
+  let pinned = false
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/credentials') {
+      // After the pin the server re-sorts the pinned row to the top.
+      const rows = [
+        { ...localRow(localAccount), pinned },
+        localRow({ ...localAccount, id: 18, name: 'Second Claude' }),
+      ]
+      return credentialsResponse(
+        pinned ? [rows[0], rows[1]] : [rows[1], rows[0]]
+      )
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  let releasePatch!: () => void
   const patch = vi.spyOn(api, 'patch').mockImplementation(async (url) => {
     if (url === '/api/account/credentials/metadata') {
+      await new Promise<void>((resolve) => {
+        releasePatch = resolve
+      })
+      pinned = true
       return { data: { success: true, data: { updated: 1 } } }
     }
     return { data: { success: true, data: {} } }
   })
 
   await mountAccounts()
-  const first = await screen.findByRole('row', { name: /Local Claude/ })
+  // The unpinned row starts below the other row.
   const second = await screen.findByRole('row', { name: /Second Claude/ })
-  // The row starts unpinned; no pinned icon.
+  const first = await screen.findByRole('row', { name: /Local Claude/ })
   expect(within(first).queryByLabelText('Pinned')).not.toBeInTheDocument()
 
-  const readsBefore = get.mock.calls.filter(
-    ([url]) => url === '/api/account/credentials'
-  ).length
-
-  // Pin the first row from its overflow menu.
+  // Pin the second row from its overflow menu.
   await user.click(
     within(first).getByRole('button', { name: 'More actions for Local Claude' })
   )
   await user.click(await screen.findByRole('menuitem', { name: 'Pin' }))
+
+  // While the patch is saving the row menu trigger is disabled.
+  await waitFor(() => {
+    expect(
+      within(first).getByRole('button', {
+        name: 'More actions for Local Claude',
+      })
+    ).toHaveAttribute('aria-disabled', 'true')
+  })
+  // The other row's menu stays usable.
+  expect(
+    within(second).getByRole('button', {
+      name: 'More actions for Second Claude',
+    })
+  ).not.toHaveAttribute('aria-disabled')
 
   await waitFor(() =>
     expect(patch).toHaveBeenCalledWith(
@@ -1183,17 +1215,20 @@ test('a pin keeps the row in place and does not refetch the list', async () => {
     )
   )
 
-  // The pinned icon shows from the cache rewrite, not a refetch.
+  // Let the save finish; the refetch re-sorts the pinned row to the top.
+  releasePatch()
   await waitFor(() =>
     expect(within(first).getByLabelText('Pinned')).toBeInTheDocument()
   )
-  // The list did not reload.
-  const readsAfter = get.mock.calls.filter(
-    ([url]) => url === '/api/account/credentials'
-  ).length
-  expect(readsAfter).toBe(readsBefore)
-  // The row did not move: it still precedes the second row.
+  // The row moved to the top.
   const rows = screen.getAllByRole('row', { name: /Claude/ })
   expect(rows[0]).toBe(first)
   expect(rows[1]).toBe(second)
+  // The menu trigger is usable again and opens.
+  const trigger = within(first).getByRole('button', {
+    name: 'More actions for Local Claude',
+  })
+  expect(trigger).not.toHaveAttribute('aria-disabled')
+  await user.click(trigger)
+  expect(await screen.findByRole('menuitem', { name: 'Unpin' })).toBeVisible()
 })

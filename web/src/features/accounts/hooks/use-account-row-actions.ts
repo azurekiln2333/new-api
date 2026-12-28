@@ -32,6 +32,10 @@ export interface AccountRowActions {
   enabledSourceIds: ReadonlySet<number>
   /** CPA sources that refused the last request; their rows cannot retry. */
   stoppedSourceIds: ReadonlySet<number>
+  /** Rows whose metadata is saving; their action trigger stays disabled until
+   * the list refetch that follows the save settles, so a second action cannot
+   * open a menu the refetch would close by re-sorting the rows. */
+  metadataPending: ReadonlySet<string>
   onRefreshUsage: (row: UnifiedAccountRow) => void
   onEdit: (account: Account) => void
   onDelete: (account: Account) => void
