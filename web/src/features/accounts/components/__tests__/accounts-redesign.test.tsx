@@ -224,6 +224,46 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+test('table cells stay inside the colgroup widths while cards size to their content', async () => {
+  const user = userEvent.setup()
+  const longReason =
+    'Refresh token was revoked by the provider. Sign in to this account again to restore its access and its usage windows.'
+  mockList([
+    {
+      ...localRow({
+        ...localAccount,
+        status: 'error',
+        error_message: longReason,
+      }),
+      group_name: 'Team Alpha',
+      tags: ['prod'],
+    },
+  ])
+  await mountAccounts()
+
+  const row = await screen.findByRole('row', { name: /Local Claude/ })
+  const clamped = row.querySelectorAll('[data-cell-clamped="true"]')
+  // account, status, usage, group_tags, expires_at, scheduling (the group is
+  // set, the account has no expiry, so five of them render).
+  expect(clamped.length).toBeGreaterThanOrEqual(4)
+  for (const cell of clamped) {
+    expect(cell).toHaveClass('w-0')
+    expect(cell).toHaveClass('min-w-full')
+  }
+  // The clamp keeps the long reason inside the cell instead of pushing the
+  // status column wider: the button truncates, not the table.
+  expect(within(row).getByRole('button', { name: longReason })).toHaveClass(
+    'truncate'
+  )
+
+  await user.click(screen.getByRole('button', { name: 'Card view' }))
+  const card = await screen.findByRole('group', { name: /Local Claude/ })
+  expect(card.querySelector('[data-cell-clamped]')).toBeNull()
+  // Source and tags stay readable inside the card: no zero-width clamp.
+  expect(within(card).getByText('Local')).toBeVisible()
+  expect(within(card).getByText('prod')).toBeVisible()
+})
+
 test('stored CPA usage renders from the list payload without a browser-memory fetch', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/cpa/sources') {

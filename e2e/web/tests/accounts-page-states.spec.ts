@@ -421,6 +421,14 @@ function credentialRow(page: Page, name: string, wide: boolean): Locator {
 const FIRST = 'Details #101: a.chen@example.com'
 const EXPIRED = 'Details #103: research@example.com'
 
+/** Platform logos load lazily; a screenshot waits until none still shows the
+ * letter placeholder, which has neither an svg nor an img inside. */
+async function expectPlatformIcons(page: Page): Promise<void> {
+  await expect(
+    page.locator('[data-slot=account-platform-icon]:not(:has(svg, img))')
+  ).toHaveCount(0)
+}
+
 for (const size of [DESKTOP, PHONE]) {
   const wide = size.width === DESKTOP.width
 
@@ -443,12 +451,14 @@ for (const size of [DESKTOP, PHONE]) {
         .getByRole('button', { name: '+1 more windows', exact: true })
         .first()
     ).toBeVisible()
+    await expectPlatformIcons(page)
     await capture(page, testInfo, 'accounts', true)
 
     if (wide) {
       // Cards hold what the rows hold, three to a line, of one height.
       await page.getByRole('button', { name: 'Card view', exact: true }).click()
       await expect(credentialRow(page, FIRST, false)).toBeVisible()
+      await expectPlatformIcons(page)
       await capture(page, testInfo, 'accounts-cards')
       const heights = await page
         .locator('[data-account-card]')
@@ -492,6 +502,7 @@ for (const size of [DESKTOP, PHONE]) {
       })
     ).toBeVisible()
     const selected = await filters.boundingBox()
+    await expectPlatformIcons(page)
     await capture(page, testInfo, 'accounts-selected')
     await page
       .getByRole('button', { name: 'Clear selection', exact: true })
@@ -504,6 +515,7 @@ for (const size of [DESKTOP, PHONE]) {
     const expired = credentialRow(page, EXPIRED, wide)
     await expect(expired).toBeVisible()
     await expect(first).toHaveCount(0)
+    await expectPlatformIcons(page)
     await capture(page, testInfo, 'accounts-abnormal')
 
     // A reason is one line; it opens to the whole text and what to do.
@@ -520,8 +532,12 @@ for (const size of [DESKTOP, PHONE]) {
       exact: true,
     })
     await expect(details.getByText(REVOKED)).toBeVisible()
+    await expectPlatformIcons(page)
     await capture(page, testInfo, 'account-details')
-    await details.getByRole('button', { name: 'Close', exact: true }).click()
+    await details
+      .locator('[data-slot=dialog-footer]')
+      .getByRole('button', { name: 'Close', exact: true })
+      .click()
     await expect(details).toHaveCount(0)
 
     await page
@@ -534,8 +550,12 @@ for (const size of [DESKTOP, PHONE]) {
     await expect(
       details.getByText('claude-a1f04c2d.json', { exact: true })
     ).toBeVisible()
+    await expectPlatformIcons(page)
     await capture(page, testInfo, 'cpa-account-details')
-    await details.getByRole('button', { name: 'Close', exact: true }).click()
+    await details
+      .locator('[data-slot=dialog-footer]')
+      .getByRole('button', { name: 'Close', exact: true })
+      .click()
 
     // The list keeps its place when the actions take over the filters.
     if (wide) {

@@ -39,6 +39,14 @@ export function AccountsDetailsDialog(props: {
     proxy = proxyLabel.label || formatNumber(account.proxy_id, locale)
   }
   const switched = (on: boolean) => (on ? t('Enabled') : t('Disabled'))
+  const email = (account.email ?? '').trim()
+  // The name is already the email for most credentials; one fact shows once.
+  const emailAdds =
+    email && email.toLowerCase() !== account.name.trim().toLowerCase()
+  // An empty metadata object says nothing, so the whole section stays away.
+  const metadataText = account.extra_json ?? JSON.stringify(account.extra)
+  const hasMetadata =
+    Boolean(metadataText?.trim()) && metadataText.trim() !== '{}'
   const times = [
     { label: t('Expires at'), value: account.expires_at },
     { label: t('Last used'), value: account.last_used_at },
@@ -81,7 +89,9 @@ export function AccountsDetailsDialog(props: {
         <DetailItem label={t('Reason')} wide>
           {account.temp_unschedulable_reason}
         </DetailItem>
-        <DetailItem label={t('Email')}>{account.email}</DetailItem>
+        {emailAdds && (
+          <DetailItem label={t('Email')}>{email}</DetailItem>
+        )}
         <DetailItem label={t('Plan')}>
           {accountPlanLabel(account.plan_type)}
         </DetailItem>
@@ -136,12 +146,14 @@ export function AccountsDetailsDialog(props: {
           ))}
         </dl>
       </section>
-      <section className='mt-4 space-y-2'>
-        <h3 className='font-medium'>{t('Metadata')}</h3>
-        <pre className='bg-muted max-h-64 overflow-y-auto rounded-md p-3 font-mono text-xs break-all whitespace-pre-wrap'>
-          {account.extra_json ?? JSON.stringify(account.extra)}
-        </pre>
-      </section>
+      {hasMetadata && (
+        <section className='mt-4 space-y-2'>
+          <h3 className='font-medium'>{t('Metadata')}</h3>
+          <pre className='bg-muted max-h-64 overflow-y-auto rounded-md p-3 font-mono text-xs break-all whitespace-pre-wrap'>
+            {metadataText}
+          </pre>
+        </section>
+      )}
       <section className='mt-4'>
         <h3 className='mb-2 font-medium'>{t('Plan usage')}</h3>
         <AccountUsageCell account={account} />

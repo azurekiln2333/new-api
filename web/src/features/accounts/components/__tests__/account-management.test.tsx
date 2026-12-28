@@ -1270,6 +1270,51 @@ test('account details expose scheduling settings and expiry without exposing cre
   expect(within(dialog).getByText(/9007199254740993/)).toBeVisible()
 })
 
+test('account details show the email only when it adds to the name, and metadata only when it holds something', () => {
+  render(
+    wrapper(
+      <AccountsDetailsDialog
+        account={{
+          ...account,
+          name: 'synthetic@example.com',
+          email: 'Synthetic@Example.com',
+          extra: {},
+          extra_json: '{}',
+        }}
+        onClose={vi.fn()}
+      />
+    )
+  )
+  const dialog = screen.getByRole('dialog', { name: 'Account details' })
+  // Name already says the email, so the Email row does not repeat it, and an
+  // empty metadata object keeps its section away.
+  expect(within(dialog).queryByText('Email')).toBeNull()
+  expect(within(dialog).queryByText('Metadata')).toBeNull()
+})
+
+test('account details keep a different email and a stored metadata document', () => {
+  render(
+    wrapper(
+      <AccountsDetailsDialog
+        account={{
+          ...account,
+          name: 'Synthetic Claude',
+          email: 'synthetic@example.com',
+          extra: { role: 'backup' },
+          extra_json: '{"role":"backup"}',
+        }}
+        onClose={vi.fn()}
+      />
+    )
+  )
+  const dialog = screen.getByRole('dialog', { name: 'Account details' })
+  expect(within(dialog).getByText('Email').nextElementSibling).toHaveTextContent(
+    'synthetic@example.com'
+  )
+  expect(within(dialog).getByText('Metadata')).toBeVisible()
+  expect(within(dialog).getByText(/"role":"backup"/)).toBeVisible()
+})
+
 test('changing account type drops hidden credentials instead of submitting stale tokens', () => {
   const values = accountFormDefaults()
   values.credentials.access_token = 'synthetic-hidden-token'

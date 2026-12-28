@@ -1,5 +1,5 @@
 import type { ColumnDef } from '@tanstack/react-table'
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Checkbox } from '@/components/ui/checkbox'
@@ -17,6 +17,22 @@ import {
   AccountRowUsage,
 } from './account-row-cells'
 import { AccountStatusCell } from './account-status'
+
+/**
+ * In the auto-layout table a cell keeps the width the colgroup gives it only
+ * when its content does not take part in sizing: `w-0 min-w-full` shrinks the
+ * wrapper to zero and stretches it back to the cell, so long text truncates
+ * instead of pushing the column wider. Only the table columns get this; the
+ * card view renders the same cells inside flex rows that must size to their
+ * content.
+ */
+function CellContent(props: { children: ReactNode }) {
+  return (
+    <div data-cell-clamped='true' className='w-0 min-w-full'>
+      {props.children}
+    </div>
+  )
+}
 
 /**
  * Columns of the credential list. The cells read the page state from the row
@@ -92,27 +108,43 @@ export function useAccountsColumns(): ColumnDef<UnifiedAccountRow>[] {
         size: 210,
         enableHiding: false,
         accessorFn: (row) => row.name,
-        cell: ({ row }) => <AccountRowIdentity row={row.original} />,
+        cell: ({ row }) => (
+          <CellContent>
+            <AccountRowIdentity row={row.original} />
+          </CellContent>
+        ),
       },
       {
         accessorKey: 'status',
         header: t('Status'),
         size: 130,
-        cell: ({ row }) => <AccountStatusCell row={row.original} />,
+        cell: ({ row }) => (
+          <CellContent>
+            <AccountStatusCell row={row.original} />
+          </CellContent>
+        ),
       },
       {
         id: 'usage',
         header: t('Plan usage'),
         size: 360,
         accessorFn: accountRowUsageSupported,
-        cell: ({ row }) => <AccountRowUsage row={row.original} />,
+        cell: ({ row }) => (
+          <CellContent>
+            <AccountRowUsage row={row.original} />
+          </CellContent>
+        ),
       },
       {
         id: 'source',
         accessorKey: 'sourceKey',
         header: t('Source'),
         size: 110,
-        cell: ({ row }) => <AccountRowSource row={row.original} />,
+        cell: ({ row }) => (
+          <CellContent>
+            <AccountRowSource row={row.original} />
+          </CellContent>
+        ),
       },
       {
         id: 'group_tags',
@@ -120,7 +152,11 @@ export function useAccountsColumns(): ColumnDef<UnifiedAccountRow>[] {
         size: 130,
         accessorFn: (row) =>
           [row.group_name ?? '', ...(row.tags ?? [])].filter(Boolean).join(' '),
-        cell: ({ row }) => <AccountRowGroupTags row={row.original} max={1} />,
+        cell: ({ row }) => (
+          <CellContent>
+            <AccountRowGroupTags row={row.original} max={1} />
+          </CellContent>
+        ),
       },
       {
         id: 'scheduling',
@@ -130,7 +166,9 @@ export function useAccountsColumns(): ColumnDef<UnifiedAccountRow>[] {
           row.kind === 'native' ? row.account.priority : null,
         cell: ({ row }) =>
           row.original.kind === 'native' ? (
-            <AccountRowScheduling account={row.original.account} />
+            <CellContent>
+              <AccountRowScheduling account={row.original.account} />
+            </CellContent>
           ) : null,
       },
       {
@@ -138,7 +176,11 @@ export function useAccountsColumns(): ColumnDef<UnifiedAccountRow>[] {
         header: t('Expires at'),
         size: 90,
         accessorFn: accountRowExpiry,
-        cell: ({ row }) => <AccountRowExpiry row={row.original} />,
+        cell: ({ row }) => (
+          <CellContent>
+            <AccountRowExpiry row={row.original} />
+          </CellContent>
+        ),
       },
       {
         id: 'actions',
