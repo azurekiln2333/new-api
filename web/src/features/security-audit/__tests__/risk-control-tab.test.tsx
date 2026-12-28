@@ -102,6 +102,7 @@ function renderTab() {
       <AuditRiskControlTab />
     </QueryClientProvider>
   )
+  return client
 }
 
 function unsupported(status: number) {
@@ -656,6 +657,40 @@ describe('risk control settings form', () => {
     expect(
       within(panel).queryByText(/Enter a whole number between/)
     ).not.toBeInTheDocument()
+    expect(threshold).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('marks the invalid input and points it at the localized reason with grouped numbers', async () => {
+    mockApi()
+    renderTab()
+    const panel = await screen.findByRole('region', { name: 'Automatic ban' })
+    const threshold = await within(panel).findByRole('spinbutton', {
+      name: 'Confirmed violations before a ban',
+    })
+    await userEvent.clear(threshold)
+    await userEvent.type(threshold, '0')
+    const reason = within(panel).getByText(
+      'Enter a whole number between 1 and 1,000.'
+    )
+    expect(reason).toBeVisible()
+    expect(threshold).toHaveAttribute('aria-invalid', 'true')
+    expect(threshold).toHaveAttribute('aria-describedby', reason.id)
+    // The minute-unit message groups the upper bound with a thousands separator.
+    const windowInput = within(panel).getByRole('spinbutton', {
+      name: 'Violation window',
+    })
+    const windowUnit = within(panel).getByRole('combobox', {
+      name: 'Violation window unit',
+    })
+    await userEvent.selectOptions(windowUnit, 'minute')
+    await userEvent.clear(windowInput)
+    await userEvent.type(windowInput, '999999')
+    expect(
+      within(panel).getByText(
+        'Enter a whole number between 1 and 43,200 minutes.'
+      )
+    ).toBeVisible()
+    expect(windowInput).toHaveAttribute('aria-invalid', 'true')
   })
 
   it('keeps the form read-only with the reason for an audit reader', async () => {
@@ -753,6 +788,88 @@ describe('risk control settings form', () => {
     )
   })
 
+  it('never writes back a value someone else saved after the operator edited the toggle', async () => {
+    let current = runtime()
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === INSTANCE_PATH) return envelope({ instances: [instance()] })
+      if (url !== RUNTIME_PATH) throw new Error(`Unexpected GET ${url}`)
+      return envelope(current)
+    })
+    const put = vi.spyOn(api, 'put').mockImplementation(async (url) => {
+      if (url === '/api/option/batch') return { data: { success: true } }
+      throw new Error(`Unexpected PUT ${url}`)
+    })
+    const client = renderTab()
+    const panel = await screen.findByRole('region', { name: 'Automatic ban' })
+    // The operator flips the toggle but has not saved yet.
+    await userEvent.click(
+      await within(panel).findByRole('switch', { name: 'Enable automatic ban' })
+    )
+    // Someone else lowers the threshold and the tab refetches with it.
+    current = runtime({
+      auto_ban: { enabled: false, threshold: 5, window_seconds: 604800 },
+    })
+    await act(() =>
+      client.invalidateQueries({ queryKey: ['security-audit-risk-control'] })
+    )
+    await within(panel).findByText(
+      'Automatic ban is off until an operator enables it. Only confirmed violations count toward the threshold; suspicion alone never bans an account.'
+    )
+    await userEvent.click(
+      within(panel).getByRole('button', { name: 'Save risk control settings' })
+    )
+    // Enabling is stricter, so the policy confirmation opens first; accepting
+    // it sends only the toggle, never the threshold someone else saved.
+    const confirm = await screen.findByRole('alertdialog')
+    await userEvent.click(
+      within(confirm).getByRole('button', { name: 'Enable automatic ban' })
+    )
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/option/batch', {
+        options: [{ key: 'security_audit.auto_ban_enabled', value: true }],
+      })
+    )
+  })
+
+  it('shows a non-minute window in seconds in the badge and the confirmation instead of rounding', async () => {
+    mockApi(
+      runtime({
+        auto_ban: { enabled: true, threshold: 3, window_seconds: 90 },
+      })
+    )
+    const put = vi.spyOn(api, 'put').mockImplementation(async (url) => {
+      if (url === '/api/option/batch') return { data: { success: true } }
+      throw new Error(`Unexpected PUT ${url}`)
+    })
+    renderTab()
+    const panel = await screen.findByRole('region', { name: 'Automatic ban' })
+    expect(
+      await within(panel).findByText('3 confirmed violations within 90 seconds')
+    ).toBeVisible()
+    expect(
+      within(panel).queryByText(/within 2 minutes/)
+    ).not.toBeInTheDocument()
+    // Lowering the threshold tightens the enabled policy; the confirmation
+    // repeats the real 90-second window, not a rounded minute value.
+    const threshold = within(panel).getByRole('spinbutton', {
+      name: 'Confirmed violations before a ban',
+    })
+    await userEvent.clear(threshold)
+    await userEvent.type(threshold, '2')
+    await userEvent.click(
+      within(panel).getByRole('button', { name: 'Save risk control settings' })
+    )
+    const confirm = await screen.findByRole('alertdialog')
+    expect(within(confirm).getAllByText(/within 90 seconds/)[0]).toBeVisible()
+    expect(
+      within(confirm).queryByText(/within 2 minutes/)
+    ).not.toBeInTheDocument()
+    await userEvent.click(
+      within(confirm).getByRole('button', { name: 'Cancel' })
+    )
+    expect(put).not.toHaveBeenCalled()
+  })
+
   it('tightening an enabled policy still passes the confirmation', async () => {
     mockApi(
       runtime({
@@ -775,13 +892,21 @@ describe('risk control settings form', () => {
     )
     const confirm = await screen.findByRole('alertdialog')
     expect(
+      within(confirm).getAllByText('Save risk control settings')[0]
+    ).toBeVisible()
+    expect(
+      within(confirm).queryByText('Enable automatic ban')
+    ).not.toBeInTheDocument()
+    expect(
       within(confirm).getByText(
         'An account with 2 confirmed violations within 7 days is banned automatically and can no longer sign in or use its keys. A root administrator can unban it from the banned accounts list. Enabling writes an audit record and applies on every node.'
       )
     ).toBeVisible()
     expect(put).not.toHaveBeenCalled()
     await userEvent.click(
-      within(confirm).getByRole('button', { name: 'Enable automatic ban' })
+      within(confirm).getByRole('button', {
+        name: 'Save risk control settings',
+      })
     )
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith('/api/option/batch', {

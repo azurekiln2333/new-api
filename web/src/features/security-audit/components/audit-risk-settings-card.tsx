@@ -24,6 +24,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
 import { toIntlLocale } from '@/i18n/languages'
@@ -70,16 +71,28 @@ function splitWindowSeconds(seconds: number): {
     return { value: seconds / WINDOW_UNIT_SECONDS.hour, unit: 'hour' }
   }
   return {
-    value: Math.max(1, Math.round(seconds / WINDOW_UNIT_SECONDS.minute)),
+    value: Math.round(seconds / WINDOW_UNIT_SECONDS.minute),
     unit: 'minute',
   }
 }
 
-/** Human window text with Intl unit inflection, for badges and the confirm dialog. */
+/**
+ * Human window text with Intl unit inflection, for badges and the confirm
+ * dialog. A window that is not a whole minute is shown in seconds so the
+ * badge never claims a different policy than the server enforces.
+ */
 function formatWindowSeconds(
   seconds: number,
   locale: string | undefined
 ): string {
+  if (seconds % 60 !== 0) {
+    return new Intl.NumberFormat(locale, {
+      style: 'unit',
+      unit: 'second',
+      unitDisplay: 'long',
+      maximumFractionDigits: 0,
+    }).format(seconds)
+  }
   const split = splitWindowSeconds(seconds)
   return new Intl.NumberFormat(locale, {
     style: 'unit',
@@ -124,8 +137,7 @@ function parseRiskSettingsDraft(
   settings?: ParsedRiskSettings
   errors: Partial<Record<'threshold' | 'window' | 'prehash', string>>
 } {
-  const errors: Partial<Record<'threshold' | 'window' | 'prehash', string>> =
-    {}
+  const errors: Partial<Record<'threshold' | 'window' | 'prehash', string>> = {}
   const threshold = Number(draft.threshold)
   if (
     draft.threshold.trim() === '' ||
@@ -151,24 +163,24 @@ function parseRiskSettingsDraft(
       errors.window = t(
         'Enter a whole number between {{min}} and {{max}} minutes.',
         {
-          min: AUTO_BAN_WINDOW_MIN_SECONDS / 60,
-          max: AUTO_BAN_WINDOW_MAX_SECONDS / 60,
+          min: formatNumber(AUTO_BAN_WINDOW_MIN_SECONDS / 60, locale),
+          max: formatNumber(AUTO_BAN_WINDOW_MAX_SECONDS / 60, locale),
         }
       )
     } else if (draft.windowUnit === 'hour') {
       errors.window = t(
         'Enter a whole number between {{min}} and {{max}} hours.',
         {
-          min: AUTO_BAN_WINDOW_MIN_SECONDS / 3600,
-          max: AUTO_BAN_WINDOW_MAX_SECONDS / 3600,
+          min: formatNumber(AUTO_BAN_WINDOW_MIN_SECONDS / 3600, locale),
+          max: formatNumber(AUTO_BAN_WINDOW_MAX_SECONDS / 3600, locale),
         }
       )
     } else {
       errors.window = t(
         'Enter a whole number between {{min}} and {{max}} days.',
         {
-          min: 1,
-          max: AUTO_BAN_WINDOW_MAX_SECONDS / 86400,
+          min: formatNumber(1, locale),
+          max: formatNumber(AUTO_BAN_WINDOW_MAX_SECONDS / 86400, locale),
         }
       )
     }
@@ -246,17 +258,21 @@ export function AuditRiskSettingsCard(props: {
   // policy card: a non-root audit reader sees the values without a control.
   const canWrite = role >= ROLE.SUPER_ADMIN
   const updateOption = useUpdateOption()
-  const [draft, setDraft] = useState<RiskSettingsDraft | null>(null)
+  // Only the operator's own edits, never a full copy of the saved policy.
+  // `value` layers this patch over the latest runtime so a value someone else
+  // changed and saved in the meantime is never written back by this form.
+  const [patch, setPatch] = useState<Partial<RiskSettingsDraft>>({})
   const [confirmEnable, setConfirmEnable] = useState<ParsedRiskSettings | null>(
     null
   )
   const autoBanSwitchLabelId = useId()
+  const thresholdErrorId = useId()
+  const windowErrorId = useId()
+  const prehashErrorId = useId()
 
   const runtime = props.runtime
   const saved = runtime ? draftFromRuntime(runtime) : null
-  // The draft applies only while the saved policy it was typed against is
-  // unchanged; a refetch with different values replaces it without an effect.
-  const value = draft ?? saved
+  const value = saved ? { ...saved, ...patch } : null
   const { settings: parsed, errors } = value
     ? parseRiskSettingsDraft(value, t, locale)
     : {
@@ -270,14 +286,42 @@ export function AuditRiskSettingsCard(props: {
   const valid = parsed !== undefined && Object.keys(errors).length === 0
   const saving = updateOption.isPending
 
-  const patchDraft = (patch: Partial<RiskSettingsDraft>) => {
+  const patchDraft = (next: Partial<RiskSettingsDraft>) => {
     if (!canWrite || saving || !value || !saved) return
-    setDraft({ ...value, ...patch })
+    const merged = { ...patch, ...next }
+    // A window edit keeps the operator's value and unit together in the
+    // patch so the pair is never split between an edit and a later unit
+    // change.
+    if (next.windowValue !== undefined || next.windowUnit !== undefined) {
+      merged.windowValue = value.windowValue
+      merged.windowUnit = value.windowUnit
+      Object.assign(merged, next)
+    }
+    // Compare the effective value against the latest saved policy so undoing
+    // an edit drops it from the request body.
+    const effective = { ...saved, ...merged }
+    for (const key of Object.keys(merged) as (keyof RiskSettingsDraft)[]) {
+      if (effective[key] === saved[key]) delete merged[key]
+    }
+    setPatch(merged)
   }
 
   const savedParsed = saved
     ? parseRiskSettingsDraft(saved, t, locale).settings
     : null
+
+  // The input rounds a saved non-minute window for display, so the parsed
+  // window only differs from the saved one when the operator actually edited
+  // the window fields. Use the runtime's exact seconds otherwise so a
+  // threshold edit never writes a rounded window back or shows the wrong
+  // policy in the confirmation.
+  const windowEdited =
+    patch.windowValue !== undefined || patch.windowUnit !== undefined
+  const exactWindowSeconds = runtime?.auto_ban.window_seconds
+  const effectiveParsed =
+    parsed && exactWindowSeconds !== undefined && !windowEdited
+      ? { ...parsed, windowSeconds: exactWindowSeconds }
+      : parsed
 
   const save = async (settings: ParsedRiskSettings) => {
     if (!savedParsed) return
@@ -288,7 +332,12 @@ export function AuditRiskSettingsCard(props: {
     if (settings.threshold !== savedParsed.threshold) {
       updates.push({ key: AUTO_BAN_THRESHOLD_KEY, value: settings.threshold })
     }
-    if (settings.windowSeconds !== savedParsed.windowSeconds) {
+    // Compare against the exact runtime window: the parsed saved window is
+    // rounded for display and would falsely flag a threshold-only edit.
+    if (
+      exactWindowSeconds !== undefined &&
+      settings.windowSeconds !== exactWindowSeconds
+    ) {
       updates.push({
         key: AUTO_BAN_WINDOW_SECONDS_KEY,
         value: settings.windowSeconds,
@@ -303,8 +352,10 @@ export function AuditRiskSettingsCard(props: {
     if (updates.length === 0) return
     try {
       await updateOption.mutateAsync(updates)
-      setDraft(null)
+      // Refetch first so the inputs never flash back to the pre-save value,
+      // then drop the local patch.
       await props.onSaved()
+      setPatch({})
     } catch {
       // useUpdateOption already surfaced the server error toast.
     }
@@ -315,13 +366,18 @@ export function AuditRiskSettingsCard(props: {
       return
     }
     if (saving) return
-    if (isStricterBan(parsed, savedParsed)) {
-      setConfirmEnable(parsed)
+    if (isStricterBan(effectiveParsed ?? parsed, savedParsed)) {
+      setConfirmEnable(effectiveParsed ?? parsed)
       return
     }
-    void save(parsed)
+    void save(effectiveParsed ?? parsed)
   }
 
+  const confirmIsEnable =
+    confirmEnable !== null &&
+    savedParsed !== null &&
+    savedParsed !== undefined &&
+    !savedParsed.enabled
   return (
     <section
       role='region'
@@ -408,6 +464,10 @@ export function AuditRiskSettingsCard(props: {
                 </span>
                 <Input
                   aria-label={t('Confirmed violations before a ban')}
+                  aria-invalid={errors.threshold ? true : undefined}
+                  aria-describedby={
+                    errors.threshold ? thresholdErrorId : undefined
+                  }
                   type='number'
                   min={AUTO_BAN_THRESHOLD_MIN}
                   max={AUTO_BAN_THRESHOLD_MAX}
@@ -420,7 +480,10 @@ export function AuditRiskSettingsCard(props: {
                   }
                 />
                 {errors.threshold ? (
-                  <span className='text-destructive block text-xs'>
+                  <span
+                    id={thresholdErrorId}
+                    className='text-destructive block text-xs'
+                  >
                     {errors.threshold}
                   </span>
                 ) : (
@@ -440,6 +503,8 @@ export function AuditRiskSettingsCard(props: {
                 <div className='flex items-stretch gap-1'>
                   <Input
                     aria-label={t('Violation window')}
+                    aria-invalid={errors.window ? true : undefined}
+                    aria-describedby={errors.window ? windowErrorId : undefined}
                     type='number'
                     min={1}
                     step={1}
@@ -450,9 +515,9 @@ export function AuditRiskSettingsCard(props: {
                       patchDraft({ windowValue: event.target.value })
                     }
                   />
-                  <select
+                  <NativeSelect
                     aria-label={t('Violation window unit')}
-                    className='border-input bg-background h-8 rounded-md border px-2 text-sm'
+                    className='h-8'
                     value={value.windowUnit}
                     disabled={!canWrite || saving}
                     onChange={(event) =>
@@ -461,13 +526,22 @@ export function AuditRiskSettingsCard(props: {
                       })
                     }
                   >
-                    <option value='minute'>{t('Minutes')}</option>
-                    <option value='hour'>{t('Hours')}</option>
-                    <option value='day'>{t('Days')}</option>
-                  </select>
+                    <NativeSelectOption value='minute'>
+                      {t('Minutes')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value='hour'>
+                      {t('Hours')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value='day'>
+                      {t('Days')}
+                    </NativeSelectOption>
+                  </NativeSelect>
                 </div>
                 {errors.window ? (
-                  <span className='text-destructive block text-xs'>
+                  <span
+                    id={windowErrorId}
+                    className='text-destructive block text-xs'
+                  >
                     {errors.window}
                   </span>
                 ) : (
@@ -484,6 +558,8 @@ export function AuditRiskSettingsCard(props: {
               </span>
               <Input
                 aria-label={t('Minimum flagged message length')}
+                aria-invalid={errors.prehash ? true : undefined}
+                aria-describedby={errors.prehash ? prehashErrorId : undefined}
                 type='number'
                 min={PREHASH_MIN_LENGTH_MIN}
                 max={PREHASH_MIN_LENGTH_MAX}
@@ -496,7 +572,10 @@ export function AuditRiskSettingsCard(props: {
                 }
               />
               {errors.prehash ? (
-                <span className='text-destructive block text-xs'>
+                <span
+                  id={prehashErrorId}
+                  className='text-destructive block text-xs'
+                >
                   {errors.prehash}
                 </span>
               ) : (
@@ -540,7 +619,11 @@ export function AuditRiskSettingsCard(props: {
         onOpenChange={(open) => {
           if (!open) setConfirmEnable(null)
         }}
-        title={t('Enable automatic ban')}
+        title={
+          confirmIsEnable
+            ? t('Enable automatic ban')
+            : t('Save risk control settings')
+        }
         desc={
           confirmEnable
             ? t(
@@ -557,7 +640,11 @@ export function AuditRiskSettingsCard(props: {
         }
         destructive
         isLoading={saving}
-        confirmText={t('Enable automatic ban')}
+        confirmText={
+          confirmIsEnable
+            ? t('Enable automatic ban')
+            : t('Save risk control settings')
+        }
         handleConfirm={() => {
           if (!confirmEnable) return
           setConfirmEnable(null)
