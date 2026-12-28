@@ -17,20 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-/**
- * Shared wording for where an instance's public IPv4 came from. The system
- * instances table and the Cloudflare DNS settings both explain the same four
- * sources, so they read this single map instead of keeping two copies.
- *
- * Keys match `info.host.ip_source`; values are translation keys. Only the
- * problem states carry an explanation — a working `env` or `trace` source is
- * self-describing next to the badge.
- */
+/** Where an instance found its public address, and what to do when it did not. */
 export const IP_SOURCE_TEXT: Record<string, string> = {
-  env: 'From INSTANCE_PUBLIC_IP',
-  trace: 'From the discovery URL',
-  unavailable:
-    'No public IPv4 was discovered. Set INSTANCE_PUBLIC_IP on the instance, or fill the discovery URL.',
-  invalid_override:
-    'INSTANCE_PUBLIC_IP is set but is not a valid IPv4 address. Fix that environment variable and restart the instance.',
+  env: 'Set by INSTANCE_PUBLIC_IP',
+  trace: 'Detected through the trace URL',
+  unavailable: 'Not detected: set INSTANCE_PUBLIC_IP or check the trace URL',
+  invalid_override: 'INSTANCE_PUBLIC_IP is not a public IPv4 address',
 }

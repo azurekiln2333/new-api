@@ -178,13 +178,15 @@ test('summarizes the online instances when every one has a public IPv4', async (
 })
 
 test.each([
+  // The test i18n uses an empty English table, so t(key) returns the key:
+  // the source badge is the raw enum, the hint is the #260 English source.
   {
     source: 'unavailable',
-    hint: 'No public IPv4 was discovered. Set INSTANCE_PUBLIC_IP on the instance, or fill the discovery URL.',
+    hint: 'Not detected: set INSTANCE_PUBLIC_IP or check the trace URL',
   },
   {
     source: 'invalid_override',
-    hint: 'INSTANCE_PUBLIC_IP is set but is not a valid IPv4 address. Fix that environment variable and restart the instance.',
+    hint: 'INSTANCE_PUBLIC_IP is not a public IPv4 address',
   },
 ])(
   'lists the problem instances with a fix hint when the source is $source',
@@ -225,10 +227,68 @@ test.each([
     })
     render(<Harness />)
 
-    // The problem node is named with its fix; the working node is not listed.
+    // The problem node is named with its source and fix; the working node is not listed.
     expect(await screen.findByText('master-1')).toBeVisible()
+    expect(screen.getByText(source)).toBeVisible()
     expect(screen.getByText(hint)).toBeVisible()
     expect(screen.queryByText('worker-1')).not.toBeInTheDocument()
+  }
+)
+
+test.each([
+  {
+    enabled: false,
+    note: 'The public IPv4 is only discovered after DNS rotation is enabled and saved.',
+  },
+  {
+    enabled: true,
+    note: 'No public IPv4 has been reported yet. Check back later.',
+  },
+])(
+  'groups unreported instances into one line when rotation enabled is $enabled',
+  async ({ enabled, note }) => {
+    useAuthStore.getState().auth.setBundle(authBundle())
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/system-info/cloudflare') {
+        return {
+          data: { success: true, message: '', data: { ...settings, enabled } },
+        }
+      }
+      if (url === '/api/system-info/instances') {
+        return {
+          data: {
+            success: true,
+            message: '',
+            data: [
+              {
+                node_name: 'master-1',
+                status: 'online',
+                info: { role: { is_master: true }, host: {} },
+              },
+              {
+                node_name: 'worker-1',
+                status: 'online',
+                info: { role: { is_master: false }, host: {} },
+              },
+              {
+                node_name: 'worker-2',
+                status: 'online',
+                info: { role: { is_master: false }, host: {} },
+              },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    render(<Harness />)
+
+    // Empty source and address collapse into one note, not a per-node list,
+    // and are never summarized as discovered.
+    expect(await screen.findByText(note)).toBeVisible()
+    expect(
+      screen.queryByText(/online instances have a public IPv4/)
+    ).not.toBeInTheDocument()
   }
 )
 

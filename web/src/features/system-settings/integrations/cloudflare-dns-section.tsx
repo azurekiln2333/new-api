@@ -79,10 +79,13 @@ const DEFAULT_TRACE_URL = 'https://1.1.1.1/cdn-cgi/trace'
 /**
  * Where every online instance's public IPv4 came from. Rotation publishes an
  * address per online node, so the settings page flags the nodes whose source
- * is missing or invalid instead of reporting only the master. Working sources
- * stay one line; `unavailable` and `invalid_override` get a fix hint.
+ * needs attention instead of reporting only the master. A node counts as
+ * discovered only when it reported a non-empty public IPv4; nodes that
+ * reported nothing are grouped into one line keyed off whether rotation is
+ * on, because the backend only probes while rotation is enabled.
  */
 function PublicIpSource(props: {
+  enabled: boolean
   instances: Awaited<ReturnType<typeof listSystemInstances>>['data']
 }) {
   const { t } = useTranslation()
@@ -92,41 +95,54 @@ function PublicIpSource(props: {
     )
   )
   if (online.length === 0) return null
-  const problems = online.filter((instance) => {
-    const source = instance.info?.host?.ip_source?.trim() ?? ''
-    return source === 'unavailable' || source === 'invalid_override'
-  })
+  const sourceOf = (instance: (typeof online)[number]) =>
+    instance.info?.host?.ip_source?.trim() ?? ''
+  const hasIp = (instance: (typeof online)[number]) =>
+    Boolean(instance.info?.host?.public_ip?.trim())
+  const discovered = online.filter(hasIp)
+  const problems = online.filter(
+    (instance) =>
+      sourceOf(instance) === 'unavailable' ||
+      sourceOf(instance) === 'invalid_override'
+  )
+  const unreported = online.filter(
+    (instance) => !hasIp(instance) && sourceOf(instance) === ''
+  )
   return (
     <div
       role='status'
       className='rounded-md border px-3 py-2 text-xs lg:col-span-2'
     >
-      {problems.length === 0 ? (
+      {problems.length === 0 && unreported.length === 0 ? (
         <p className='text-muted-foreground'>
           {t('All {{count}} online instances have a public IPv4.', {
-            count: online.length,
+            count: discovered.length,
           })}
         </p>
       ) : (
         <ul className='space-y-1.5'>
-          {problems.map((instance) => {
-            const source = instance.info?.host?.ip_source?.trim() ?? ''
-            return (
-              <li key={instance.node_name} className='space-y-0.5'>
-                <div className='flex flex-wrap items-baseline gap-x-2'>
-                  <span className='font-medium'>
-                    {getInstanceName(instance)}
-                  </span>
-                  <span className='text-muted-foreground'>
-                    {source ? t(source) : t('unavailable')}
-                  </span>
-                </div>
-                <p className='text-muted-foreground'>
-                  {t(IP_SOURCE_TEXT[source] ?? IP_SOURCE_TEXT.unavailable)}
-                </p>
-              </li>
-            )
-          })}
+          {problems.map((instance) => (
+            <li key={instance.node_name} className='space-y-0.5'>
+              <div className='flex flex-wrap items-baseline gap-x-2'>
+                <span className='font-medium'>{getInstanceName(instance)}</span>
+                <span className='text-muted-foreground'>
+                  {t(sourceOf(instance))}
+                </span>
+              </div>
+              <p className='text-muted-foreground'>
+                {t(IP_SOURCE_TEXT[sourceOf(instance)])}
+              </p>
+            </li>
+          ))}
+          {unreported.length > 0 ? (
+            <li className='text-muted-foreground'>
+              {props.enabled
+                ? t('No public IPv4 has been reported yet. Check back later.')
+                : t(
+                    'The public IPv4 is only discovered after DNS rotation is enabled and saved.'
+                  )}
+            </li>
+          ) : null}
         </ul>
       )}
     </div>
@@ -246,8 +262,8 @@ export function CloudflareDNSSection() {
   })
   // Reuse the system-info instance directory: it already reports each node's
   // public IPv4 and where that address came from (INSTANCE_PUBLIC_IP or the
-  // trace URL). The settings page reads the master node's entry so operators
-  // can confirm the discovery source without opening System Info.
+  // trace URL). The settings page flags the online nodes that still need a
+  // working source without opening System Info.
   const instancesQuery = useQuery({
     queryKey: ['system-info', 'instances'],
     queryFn: async () => {
@@ -413,7 +429,10 @@ export function CloudflareDNSSection() {
                 isSaveDisabled={isBusy && !saveMutation.isPending}
                 saveLabel='Save Cloudflare settings'
               />
-              <PublicIpSource instances={instancesQuery.data} />
+              <PublicIpSource
+                enabled={settings.enabled}
+                instances={instancesQuery.data}
+              />
               <FormField
                 control={form.control}
                 name='enabled'
