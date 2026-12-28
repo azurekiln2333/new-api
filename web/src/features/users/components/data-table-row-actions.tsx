@@ -35,6 +35,7 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
+import { RowIconActionButton } from '@/components/data-table/core/row-icon-actions'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenuItem,
@@ -89,6 +90,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [resetTwoFAOpen, setResetTwoFAOpen] = useState(false)
   const [bindingDialogOpen, setBindingDialogOpen] = useState(false)
   const [subscriptionsDialogOpen, setSubscriptionsDialogOpen] = useState(false)
+  const [managingStatus, setManagingStatus] = useState(false)
 
   const handleEdit = () => {
     setCurrentRow(user)
@@ -101,6 +103,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   const handleManage = async (action: AdminUserManageAction) => {
+    setManagingStatus(true)
     try {
       let proofToken: string | undefined
       if (action === 'promote' || action === 'demote') {
@@ -128,6 +131,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         AuthOperationError.from(error),
         t(ERROR_MESSAGES.UNEXPECTED)
       )
+    } finally {
+      setManagingStatus(false)
     }
   }
 
@@ -236,33 +241,33 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         </Tooltip>
       )}
 
+      {canManageStatus &&
+        (isDisabled ? (
+          <RowIconActionButton
+            label={t('Enable')}
+            icon={<Power aria-hidden='true' />}
+            loading={managingStatus}
+            className='text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
+            onClick={() => void handleManage('enable')}
+          />
+        ) : (
+          <RowIconActionButton
+            label={t('Disable')}
+            icon={<PowerOff aria-hidden='true' />}
+            loading={managingStatus}
+            disabled={isRoot}
+            className='text-destructive hover:text-destructive'
+            onClick={() => void handleManage('disable')}
+          />
+        ))}
+
       {canManageTarget && (
         <DataTableRowActionMenu
           ariaLabel={t('Open menu')}
           contentClassName='w-48'
         >
-          {canManageStatus &&
-            (isDisabled ? (
-              <DropdownMenuItem onClick={() => handleManage('enable')}>
-                {t('Enable')}
-                <DropdownMenuShortcut>
-                  <Power size={16} />
-                </DropdownMenuShortcut>
-              </DropdownMenuItem>
-            ) : (
-              <DropdownMenuItem
-                onClick={() => handleManage('disable')}
-                disabled={isRoot}
-              >
-                {t('Disable')}
-                <DropdownMenuShortcut>
-                  <PowerOff size={16} />
-                </DropdownMenuShortcut>
-              </DropdownMenuItem>
-            ))}
-
           {canChangeRole && isAdmin && !isRoot && (
-            <DropdownMenuItem onClick={() => handleManage('demote')}>
+            <DropdownMenuItem onClick={() => void handleManage('demote')}>
               {t('Demote')}
               <DropdownMenuShortcut>
                 <ArrowDown size={16} />
@@ -271,7 +276,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           )}
 
           {canChangeRole && !isAdmin && (
-            <DropdownMenuItem onClick={() => handleManage('promote')}>
+            <DropdownMenuItem onClick={() => void handleManage('promote')}>
               {t('Promote')}
               <DropdownMenuShortcut>
                 <ArrowUp size={16} />

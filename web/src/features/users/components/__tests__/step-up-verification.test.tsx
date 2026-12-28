@@ -368,8 +368,8 @@ it.each([
         row={{ original: { ...target, status } } as Row<User>}
       />
     )
-    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: label }))
+    // The status toggle is an inline icon button now, not a menu item.
+    await userEvent.click(screen.getByRole('button', { name: label }))
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
         '/api/user/manage',

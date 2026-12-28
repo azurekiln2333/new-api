@@ -141,21 +141,24 @@ beforeEach(() => {
   })
 })
 
-it('shows the edit entry and the action menu on root’s own row', async () => {
+it('shows the edit and status icons plus the action menu on root’s own row', async () => {
   renderWithProvider(
     <DataTableRowActions row={{ original: rootRow } as Row<User>} />
   )
   expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
+  // The status toggle moved out of the menu; it stays disabled for the root
+  // row because root cannot be disabled.
+  expect(screen.getByRole('button', { name: 'Disable' })).toBeDisabled()
   await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
-  // Bindings and subscriptions stay available; the destructive entries remain
-  // disabled for the root row.
+  // Bindings and subscriptions stay available; the destructive entry remains
+  // disabled for the root row, and the status toggle no longer lives in the
+  // menu.
   expect(
     await screen.findByRole('menuitem', { name: 'Manage Bindings' })
   ).toBeInTheDocument()
-  expect(screen.getByRole('menuitem', { name: 'Disable' })).toHaveAttribute(
-    'aria-disabled',
-    'true'
-  )
+  expect(
+    screen.queryByRole('menuitem', { name: 'Disable' })
+  ).not.toBeInTheDocument()
   expect(screen.getByRole('menuitem', { name: 'Delete' })).toHaveAttribute(
     'aria-disabled',
     'true'
@@ -183,17 +186,45 @@ it('shows only the edit entry on a plain administrator’s own row', () => {
   expect(
     screen.queryByRole('button', { name: 'Open menu' })
   ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Disable' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Enable' })
+  ).not.toBeInTheDocument()
 })
 
-it('keeps the full action menu on rows for other users', async () => {
+it('shows the inline status icon and the action menu on rows for other users', async () => {
   renderWithProvider(
     <DataTableRowActions row={{ original: peerRow } as Row<User>} />
   )
   expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
+  // An enabled peer can be disabled straight from the row; the menu keeps the
+  // remaining actions.
+  expect(screen.getByRole('button', { name: 'Disable' })).toBeEnabled()
   await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
   expect(
-    await screen.findByRole('menuitem', { name: 'Disable' })
+    await screen.findByRole('menuitem', { name: 'Manage Bindings' })
   ).toBeInTheDocument()
+  expect(
+    screen.queryByRole('menuitem', { name: 'Disable' })
+  ).not.toBeInTheDocument()
+})
+
+it('shows the enable icon on a disabled peer row', () => {
+  renderWithProvider(
+    <DataTableRowActions
+      row={
+        {
+          original: { ...peerRow, status: 2, id: 3, username: 'off-user' },
+        } as Row<User>
+      }
+    />
+  )
+  expect(screen.getByRole('button', { name: 'Enable' })).toBeEnabled()
+  expect(
+    screen.queryByRole('button', { name: 'Disable' })
+  ).not.toBeInTheDocument()
 })
 
 it('root edits its own row with group, quota and rate limit available', async () => {

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { MoreHorizontal } from 'lucide-react'
+import { Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -28,15 +28,13 @@ import {
   DataTableBulkActions,
   useDataTable,
 } from '@/components/data-table'
+import {
+  RowIconActionButton,
+  RowIconActions,
+} from '@/components/data-table/core/row-icon-actions'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { formatTimestampToDate } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -187,38 +185,29 @@ export function VendorsTable() {
       id: 'actions',
       header: t('Actions'),
       enableHiding: false,
-      size: 70,
+      size: 100,
       cell: ({ row }) => (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button variant='ghost' size='icon' aria-label={t('Open menu')} />
+        <RowIconActions>
+          <RowIconActionButton
+            label={t('Edit')}
+            icon={<Pencil aria-hidden='true' />}
+            onClick={() => {
+              setCurrentVendor(row.original)
+              setOpen('update-vendor')
+            }}
+          />
+          <RowIconActionButton
+            label={t('Delete')}
+            icon={<Trash2 aria-hidden='true' />}
+            className='text-destructive hover:text-destructive'
+            onClick={() =>
+              setOperation({
+                action: 'delete',
+                vendor_ids: [row.original.id],
+              })
             }
-          >
-            <MoreHorizontal className='size-4' />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align='end'>
-            <DropdownMenuItem
-              onClick={() => {
-                setCurrentVendor(row.original)
-                setOpen('update-vendor')
-              }}
-            >
-              {t('Edit')}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              variant='destructive'
-              onClick={() =>
-                setOperation({
-                  action: 'delete',
-                  vendor_ids: [row.original.id],
-                })
-              }
-            >
-              {t('Delete')}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          />
+        </RowIconActions>
       ),
     },
   ]

@@ -22,17 +22,14 @@ import { Power, PowerOff, Pencil, Edit } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
-import { Button } from '@/components/ui/button'
+import {
+  RowIconActionButton,
+  RowIconActions,
+} from '@/components/data-table/core/row-icon-actions'
 import {
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 
 import { handleEnableTagChannels, handleDisableTagChannels } from '../lib'
 import type { Channel } from '../types'
@@ -69,34 +66,19 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
   }
 
   return (
-    <div className='-ml-1.5 flex items-center gap-1'>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              onClick={handleEditTag}
-              aria-label={t('Edit Tag')}
-            />
-          }
-        >
-          <Edit />
-        </TooltipTrigger>
-        <TooltipContent>{t('Edit Tag')}</TooltipContent>
-      </Tooltip>
+    <RowIconActions>
+      <RowIconActionButton
+        label={t('Edit Tag')}
+        icon={<Edit aria-hidden='true' />}
+        onClick={handleEditTag}
+      />
+      <RowIconActionButton
+        label={t('Batch Edit')}
+        icon={<Pencil aria-hidden='true' />}
+        onClick={handleBatchEdit}
+      />
 
       <DataTableRowActionMenu ariaLabel={t('Open menu')}>
-        {/* Batch Edit */}
-        <DropdownMenuItem onClick={handleBatchEdit}>
-          {t('Batch Edit')}
-          <DropdownMenuShortcut>
-            <Pencil size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-
-        <DropdownMenuSeparator />
-
         {/* Enable All */}
         <DropdownMenuItem onClick={handleEnableAll}>
           {t('Enable All')}
@@ -113,6 +95,6 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
           </DropdownMenuShortcut>
         </DropdownMenuItem>
       </DataTableRowActionMenu>
-    </div>
+    </RowIconActions>
   )
 }

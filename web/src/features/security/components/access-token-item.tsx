@@ -19,13 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { History, Pencil, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
-import { Badge } from '@/components/ui/badge'
 import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-} from '@/components/ui/dropdown-menu'
+  RowIconActionButton,
+  RowIconActions,
+} from '@/components/data-table/core/row-icon-actions'
+import { Badge } from '@/components/ui/badge'
 
 import type { AccessTokenItem as AccessToken } from '../api'
 
@@ -103,34 +101,26 @@ export function AccessTokenItem(props: AccessTokenItemProps) {
           <span className='break-all'>{lastUsed}</span>
         </p>
       </div>
-      <DataTableRowActionMenu ariaLabel={t('Open menu')}>
-        <DropdownMenuItem
+      <RowIconActions>
+        <RowIconActionButton
+          label={t('Edit')}
+          icon={<Pencil aria-hidden='true' />}
           disabled={props.disabled || !props.canEdit}
           onClick={() => props.onEdit(token)}
-        >
-          {t('Edit')}
-          <DropdownMenuShortcut>
-            <Pencil size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => props.onShowRecords(token)}>
-          {t('Access records')}
-          <DropdownMenuShortcut>
-            <History size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
+        />
+        <RowIconActionButton
+          label={t('Access records')}
+          icon={<History aria-hidden='true' />}
+          onClick={() => props.onShowRecords(token)}
+        />
+        <RowIconActionButton
+          label={t('Revoke')}
+          icon={<Trash2 aria-hidden='true' />}
           disabled={props.disabled}
-          className='text-destructive focus:text-destructive'
+          className='text-destructive hover:text-destructive'
           onClick={() => props.onRevoke(token)}
-        >
-          {t('Revoke')}
-          <DropdownMenuShortcut>
-            <Trash2 size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-      </DataTableRowActionMenu>
+        />
+      </RowIconActions>
     </div>
   )
 }
