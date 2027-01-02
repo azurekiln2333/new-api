@@ -537,6 +537,9 @@ func DeleteCPASource(ctx context.Context, id int, identity AuthSessionIdentity, 
 		if err := DeleteCPAAccountMetadataForSourceTx(tx, id); err != nil {
 			return ErrCPAStorage
 		}
+		if err := DeleteCPAUsageSnapshotsForSourceTx(tx, id); err != nil {
+			return ErrCPAStorage
+		}
 		if err := tx.Delete(&row).Error; err != nil {
 			return ErrCPAStorage
 		}

@@ -31,6 +31,15 @@ interface ErrorNotificationMeta extends Record<string, unknown> {
   handleInternalServerError?: boolean
 }
 
+/**
+ * For a query whose page shows the failure with a retry: a failed load neither
+ * leaves the page nor repeats itself in a toast.
+ */
+export const SHOWN_IN_PLACE = {
+  errorToast: false,
+  handleInternalServerError: true,
+} satisfies ErrorNotificationMeta
+
 declare module '@tanstack/react-query' {
   interface Register {
     queryMeta: ErrorNotificationMeta

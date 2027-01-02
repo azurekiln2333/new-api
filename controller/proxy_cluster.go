@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -14,11 +13,16 @@ import (
 )
 
 type proxyClusterNodeView struct {
-	Name    string `json:"name"`
-	Domain  string `json:"domain"`
-	Online  bool   `json:"online"`
-	Status  string `json:"status"`
-	Applied int    `json:"applied"`
+	Name     string                      `json:"name"`
+	Domain   string                      `json:"domain"`
+	Online   bool                        `json:"online"`
+	IsMaster bool                        `json:"is_master"`
+	IsLocal  bool                        `json:"is_local"`
+	Status   string                      `json:"status"`
+	Phase    string                      `json:"phase,omitempty"`
+	Applied  int                         `json:"applied"`
+	Reason   *service.LocalMihomoReason  `json:"reason,omitempty"`
+	Skipped  []service.LocalMihomoReason `json:"skipped,omitempty"`
 }
 
 type proxyClusterView struct {
@@ -50,14 +54,27 @@ func buildProxyClusterView(ctx context.Context) (*proxyClusterView, error) {
 		online := instance.LastSeenAt > 0 && now >= instance.LastSeenAt && now-instance.LastSeenAt <= model.SystemInstanceStaleAfterSeconds
 		status := service.LocalMihomoStatusDisabled
 		applied := 0
+		phase := ""
+		var reason *service.LocalMihomoReason
+		var skipped []service.LocalMihomoReason
+		deployStartedAt := int64(0)
+		isMaster := service.LocalMihomoMasterFrom(instance.Info)
 		if instance.NodeName == localNodeName && online {
 			status = localStatus.Status
 			applied = localStatus.Applied
+			phase = localStatus.Phase
+			reason = localStatus.Reason
+			skipped = localStatus.Skipped
+			deployStartedAt = localStatus.DeployStartedAt
 		} else {
 			var info service.SystemInstanceInfo
 			if instance.Info != "" && common.UnmarshalJsonStr(instance.Info, &info) == nil && info.Mihomo != nil {
 				status = info.Mihomo.Status
 				applied = info.Mihomo.Applied
+				phase = info.Mihomo.Phase
+				reason = info.Mihomo.Reason
+				skipped = info.Mihomo.Skipped
+				deployStartedAt = info.Mihomo.DeployStartedAt
 			} else if localEnabled && online {
 				status = service.LocalMihomoStatusPending
 			}
@@ -65,9 +82,21 @@ func buildProxyClusterView(ctx context.Context) (*proxyClusterView, error) {
 		if !localEnabled {
 			status = service.LocalMihomoStatusDisabled
 			applied = 0
+			phase = ""
+			reason = nil
 		} else if !online {
 			status = service.LocalMihomoStatusUnavailable
 			applied = 0
+			phase = ""
+			reason = nil
+		} else if localEnabled && status == service.LocalMihomoStatusPending && reason == nil {
+			// An online instance that has not progressed its deployment for a
+			// minute is no longer assumed to be working; name it unresponsive
+			// so the progress table stops spinning on it. The clock starts at
+			// the deployment phase timestamp, not the instance heartbeat.
+			if deployStartedAt > 0 && now-deployStartedAt > service.LocalMihomoUnresponsiveAfterSeconds {
+				status = service.LocalMihomoStatusUnresponsive
+			}
 		}
 		if !slices.Contains([]string{
 			service.LocalMihomoStatusDisabled,
@@ -75,20 +104,52 @@ func buildProxyClusterView(ctx context.Context) (*proxyClusterView, error) {
 			service.LocalMihomoStatusReady,
 			service.LocalMihomoStatusFailed,
 			service.LocalMihomoStatusUnavailable,
+			service.LocalMihomoStatusUnresponsive,
 		}, status) {
 			status = service.LocalMihomoStatusUnavailable
+		}
+		if status != service.LocalMihomoStatusFailed {
+			reason = nil
+		}
+		if status != service.LocalMihomoStatusPending {
+			phase = ""
+		}
+		if status != service.LocalMihomoStatusReady {
+			applied = 0
+			if status != service.LocalMihomoStatusUnresponsive {
+				skipped = nil
+			}
 		}
 		domain := domains[instance.NodeName]
 		domain = strings.TrimPrefix(domain, "https://")
 		nodes = append(nodes, proxyClusterNodeView{
-			Name:    instance.NodeName,
-			Domain:  domain,
-			Online:  online,
-			Status:  status,
-			Applied: max(0, applied),
+			Name:     instance.NodeName,
+			Domain:   domain,
+			Online:   online,
+			IsMaster: isMaster,
+			IsLocal:  instance.NodeName == localNodeName,
+			Status:   status,
+			Phase:    phase,
+			Applied:  max(0, applied),
+			Reason:   reason,
+			Skipped:  skipped,
 		})
 	}
-	slices.SortFunc(nodes, func(a, b proxyClusterNodeView) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(nodes, func(a, b proxyClusterNodeView) int {
+		if a.IsMaster != b.IsMaster {
+			if a.IsMaster {
+				return -1
+			}
+			return 1
+		}
+		if a.IsLocal != b.IsLocal {
+			if a.IsLocal {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 	return &proxyClusterView{LocalEnabled: localEnabled, Nodes: nodes}, nil
 }
 
@@ -112,7 +173,10 @@ func SetProxyClusterMihomo(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	identity, ok := requireProxyProof(c, "mihomo_deploy", []int{})
+	// Enabling, disabling and retrying the engine is a routine settings action
+	// authorized by the root browser session alone, so a failed instance's
+	// Retry never re-triggers step-up verification.
+	identity, ok := requireProxyBrowserSession(c)
 	if !ok {
 		return
 	}
@@ -123,10 +187,10 @@ func SetProxyClusterMihomo(c *gin.Context) {
 	}
 	markAuditLogged(c)
 	_ = service.PublishNodeEgressRuntimeSnapshot(c.Request.Context())
-	reconcileCtx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
-	service.ReconcileLocalMihomoNow(reconcileCtx)
-	cancel()
-	service.TriggerLocalMihomoReconcile()
+	// The switch is saved; the local kernel start and the push run in the
+	// background so the request returns right away and the dialog can close.
+	// Other instances converge through their own reconcilers on the sync topic.
+	service.ReconcileLocalMihomoAsync()
 	view, err := buildProxyClusterView(c.Request.Context())
 	if err != nil {
 		proxyWriteError(c, err)

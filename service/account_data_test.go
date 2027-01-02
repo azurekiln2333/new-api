@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -857,6 +859,38 @@ func TestAccountManagementViewRedactsCredentialEchoesInEveryMetadataPosition(t *
 	assert.Contains(t, view.ExtraJSON, "9007199254740993", "metadata editing must not round through JavaScript numbers")
 }
 
+// An imported account is named after its file, which carries the e-mail address
+// and the provider. Both only say whose account it is and stay readable.
+func TestAccountManagementViewShowsWhoseAccountItIs(t *testing.T) {
+	accountStoreFixture(t)
+	for _, scenario := range []struct{ file, body, plan string }{
+		{"codex-owner@example.invalid-plus.json", `{"type":"codex","email":"owner@example.invalid","plan_type":"plus","access_token":"synthetic-owner-access"}`, "plus"},
+		{"claude-owner@example.invalid.json", `{"type":"claude","email_address":"owner@example.invalid","access_token":"synthetic-owner-access"}`, ""},
+		{"gemini-owner@example.invalid-synthetic-project.json", `{"type":"gemini","email":"owner@example.invalid","project_id":"synthetic-project","access_token":"synthetic-owner-access"}`, ""},
+	} {
+		t.Run(scenario.file, func(t *testing.T) {
+			result, err := ImportAccountCredentialFiles(t.Context(), "cliproxy-auth-files", []AccountCredentialFile{{Name: scenario.file, Data: []byte(scenario.body)}})
+			require.NoError(t, err)
+			require.Equal(t, 1, result.Created)
+			// Replacing the token must not rewrite the name either.
+			account, err := model.UpdateAccount(t.Context(), result.Items[0].AccountID, model.AccountInput{
+				Notes: common.GetPointer("was synthetic-owner-access"), Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-owner-renewed"`), "email": common.RawMessage(`"renamed@example.invalid"`)},
+			})
+			require.NoError(t, err)
+			view, err := AccountManagementView(account)
+			require.NoError(t, err)
+			assert.Equal(t, strings.TrimSuffix(scenario.file, ".json"), view.Name)
+			assert.Equal(t, "renamed@example.invalid", view.Email)
+			assert.Equal(t, scenario.plan, view.PlanType)
+			assert.Equal(t, "was [redacted]", view.Notes)
+			encoded, err := common.Marshal(view)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), "synthetic-owner-access")
+			assert.NotContains(t, string(encoded), "synthetic-owner-renewed")
+		})
+	}
+}
+
 func TestAccountUsageFetchAndStoredFailures(t *testing.T) {
 	accountStoreFixture(t)
 	for _, scenario := range []struct {
@@ -908,9 +942,9 @@ func TestAccountUsageFetchAndStoredFailures(t *testing.T) {
 	}
 }
 
-// A transient refresh failure must keep the last successful windows so the
-// page still shows the previous quota next to the short warning.
-func TestAccountUsageTransientFailureKeepsLastWindows(t *testing.T) {
+// A failed refresh must keep the last successful windows so the page still
+// shows the previous quota next to the short warning.
+func TestAccountUsageFailureKeepsLastWindows(t *testing.T) {
 	accountStoreFixture(t)
 	for _, tc := range []struct {
 		name, platform, stored string
@@ -920,6 +954,7 @@ func TestAccountUsageTransientFailureKeepsLastWindows(t *testing.T) {
 	}{
 		{"claude 429", "anthropic", `{"five_hour":{"utilization":42},"seven_day":{"utilization":10},"fetched_at":100}`, http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"Account usage is rate limited"}}`, "rate_limit"},
 		{"claude 502", "anthropic", `{"five_hour":{"utilization":42},"fetched_at":100}`, http.StatusBadGateway, `upstream down`, "upstream"},
+		{"claude 401", "anthropic", `{"five_hour":{"utilization":42},"fetched_at":100}`, http.StatusUnauthorized, `{}`, "auth"},
 		{"codex 429", "openai", `{"rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000,"reset_at":1900000000}},"fetched_at":100}`, http.StatusTooManyRequests, `{"error":{"code":429}}`, "rate_limit"},
 		{"codex malformed", "openai", `{"rate_limit":{"primary_window":{"used_percent":12}},"fetched_at":100}`, 200, `{"rate_limit":`, "response"},
 	} {
@@ -967,6 +1002,35 @@ func TestAccountUsageTransientFailureKeepsLastWindows(t *testing.T) {
 			}
 		})
 	}
+	previousClient := cnbHTTPClient
+	t.Cleanup(func() { cnbHTTPClient = previousClient })
+	cnbHTTPClient = func() *http.Client {
+		return &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("upstream down")), Request: request}, nil
+		})}
+	}
+	account, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("cnb 502"), Platform: common.GetPointer("cnb"), Type: common.GetPointer("apikey"), ExtraJSON: common.GetPointer(`{"org":"synthetic-org"}`),
+		Credentials: map[string]common.RawMessage{"apiKey": common.RawMessage(`"synthetic-workspace-key"`), "cnbToken": common.RawMessage(`"synthetic-personal-key"`)},
+	})
+	require.NoError(t, err)
+	quota, err := ParseCNBChargeQuota([]byte(`{"credit_in_milli":{"total":9000}}`), []byte(`{"credit_in_milli":2000}`), 100)
+	require.NoError(t, err)
+	encoded, err := common.Marshal(quota)
+	require.NoError(t, err)
+	require.NoError(t, model.StoreAccountUsage(t.Context(), account, string(encoded), 100))
+	for range 2 {
+		_, err = (AccountUsageFetcher{}).Refresh(t.Context(), account.Id)
+		require.NoError(t, err)
+	}
+	account, err = model.GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	view, err := AccountManagementView(account)
+	require.NoError(t, err)
+	assert.Equal(t, "upstream", view.UsageSnapshot.ErrorClass)
+	assert.EqualValues(t, 100, view.UsageSnapshot.FetchedAt)
+	require.Len(t, view.UsageSnapshot.QuotaBuckets, 3, "the last numbers survive one failure after another")
+	assert.Equal(t, 7.0, *view.UsageSnapshot.QuotaBuckets[0].Remaining)
 }
 
 func TestAccountUsageTimeoutAndRedirectDoNotLeakCredentials(t *testing.T) {
@@ -1311,4 +1375,99 @@ func TestGatewayCheckinReimportKeepsStatusScheduleAndName(t *testing.T) {
 
 	// Clearing the password leaves a password account without its credential.
 	require.ErrorIs(t, PreflightAccountCheckinCredentials(t.Context(), &model.AccountInput{ClearCredentials: []string{AccountCredentialPassword}, Credentials: map[string]common.RawMessage{AccountCredentialAuthMode: raw("password")}}, account.Id), model.ErrAccountInvalid)
+}
+
+// sealedAccount carries an empty credential set so the management view of a
+// paged row can be built without a database.
+func sealedAccount(t *testing.T, id int, status string, rateLimitResetAt, tempUnschedulableUntil int64) *model.Account {
+	t.Helper()
+	sealed, err := common.SealSecret([]byte("{}"), "accounts/credentials/"+strconv.Itoa(id))
+	require.NoError(t, err)
+	return &model.Account{Id: id, Status: status, Credentials: sealed, Extra: "{}", RateLimitResetAt: rateLimitResetAt, TempUnschedulableUntil: tempUnschedulableUntil}
+}
+
+// A rate-limited account is abnormal, not normal: it sits inside a cooldown
+// and needs attention like a failed one. status=active lists only normal rows,
+// status=error lists every abnormal row including the cooldowns, and
+// status=rate_limited lists only the cooldowns. Every matching row is counted
+// and paged, not just the rows of the current page.
+func TestAccountCredentialRateLimitedFilter(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-crypto-secret-for-filter")
+	now := time.Now().Unix()
+	local := func(id int, status string, rateLimitResetAt, tempUnschedulableUntil int64) AccountCredentialRow {
+		return AccountCredentialRow{
+			Kind: "local", RowID: "local:" + strconv.Itoa(id), SourceKey: "local", SourceLabel: "Local",
+			Status: status,
+			local:  sealedAccount(t, id, status, rateLimitResetAt, tempUnschedulableUntil),
+		}
+	}
+	rows := []AccountCredentialRow{
+		local(1, "active", now+300, 0),   // in cooldown: abnormal
+		local(2, "active", 0, now+600),   // temp unschedulable: abnormal
+		local(3, "active", now-300, 0),   // cooldown over: normal
+		local(4, "active", 0, 0),         // never limited: normal
+		local(5, "disabled", now+300, 0), // disabled wins over the cooldown
+	}
+
+	// No chip: the two cooldown rows count as abnormal, not normal.
+	list, err := QueryAccountCredentialRows(t.Context(), rows, AccountCredentialQuery{Source: "all", Visibility: "visible", Sort: "priority", Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	assert.Equal(t, 5, list.Stats.All)
+	assert.Equal(t, 2, list.Stats.Abnormal, "both cooldown rows are abnormal")
+	assert.Equal(t, 2, list.Stats.Normal, "only the rows outside a cooldown stay normal")
+	assert.Equal(t, 1, list.Stats.Disabled)
+
+	// Each status chip opens exactly the rows its number counts.
+	statusCounts := map[string]int{
+		"active":       list.Stats.Normal,
+		"error":        list.Stats.Abnormal,
+		"disabled":     list.Stats.Disabled,
+		"rate_limited": 2,
+	}
+	for status, want := range statusCounts {
+		filtered, err := QueryAccountCredentialRows(t.Context(), rows, AccountCredentialQuery{Source: "all", Status: status, Visibility: "visible", Sort: "priority", Page: 1, PageSize: 20})
+		require.NoError(t, err, status)
+		assert.Len(t, filtered.Items, want, "status=%s opens the rows its chip counts", status)
+		assert.Equal(t, want, filtered.Total, "status=%s total matches the chip", status)
+	}
+
+	// status=active lists only normal rows; status=error adds the cooldowns.
+	activeIDs := statusIDs(t, rows, "active")
+	assert.ElementsMatch(t, []int{3, 4}, activeIDs)
+	errorIDs := statusIDs(t, rows, "error")
+	assert.ElementsMatch(t, []int{1, 2}, errorIDs)
+	rateLimitedIDs := statusIDs(t, rows, "rate_limited")
+	assert.ElementsMatch(t, []int{1, 2}, rateLimitedIDs)
+}
+
+func statusIDs(t *testing.T, rows []AccountCredentialRow, status string) []int {
+	t.Helper()
+	list, err := QueryAccountCredentialRows(t.Context(), rows, AccountCredentialQuery{Source: "all", Status: status, Visibility: "visible", Sort: "priority", Page: 1, PageSize: 100})
+	require.NoError(t, err)
+	ids := make([]int, 0, len(list.Items))
+	for _, item := range list.Items {
+		ids = append(ids, item.local.Id)
+	}
+	return ids
+}
+
+// Paging a rate-limited filter returns the rows of the requested page from
+// the full filtered set, never an empty page because the matches live on
+// another page.
+func TestAccountCredentialRateLimitedFilterPages(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-crypto-secret-for-filter")
+	now := time.Now().Unix()
+	rows := make([]AccountCredentialRow, 0, 25)
+	for i := range 25 {
+		rows = append(rows, AccountCredentialRow{
+			Kind: "local", RowID: "local:" + strconv.Itoa(i+1), SourceKey: "local", SourceLabel: "Local",
+			Status: "active",
+			local:  sealedAccount(t, i+1, "active", now+300, 0),
+		})
+	}
+	query := AccountCredentialQuery{Source: "all", Status: "rate_limited", Visibility: "visible", Sort: "created", Order: "asc", Page: 2, PageSize: 20}
+	list, err := QueryAccountCredentialRows(t.Context(), rows, query)
+	require.NoError(t, err)
+	assert.Equal(t, 25, list.Total)
+	require.Len(t, list.Items, 5, "page 2 holds the remaining five rate-limited rows")
 }

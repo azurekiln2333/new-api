@@ -18,20 +18,18 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ColumnDef, ColumnFiltersState } from '@tanstack/react-table'
-import { Eye, MoreHorizontal, Trash2, Upload } from 'lucide-react'
+import { Eye, Trash2, Upload } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { DataTablePage, useDataTable } from '@/components/data-table'
+import {
+  DataTablePage,
+  RowIconActions,
+  useDataTable,
+} from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { getChannelTypeLabel } from '@/features/channels/lib'
 import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/features/system-settings/models/pricing-issues'
@@ -353,41 +351,40 @@ export function PluginsTable(props: PluginsTableProps) {
       },
       {
         id: 'actions',
-        cell: ({ row }) => (
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant='ghost'
-                  size='icon-sm'
-                  aria-label={t('Open menu')}
-                />
-              }
-            >
-              <MoreHorizontal />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align='end'>
-              <DropdownMenuItem onClick={() => props.onDetails(row.original)}>
-                <Eye />
-                {t('Details')}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => props.onUpload(row.original.meta.key)}
-              >
-                <Upload />
-                {t('Upload new version')}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={row.original.source === 'factory'}
-                variant='destructive'
-                onClick={() => setDeleteTarget(row.original)}
-              >
-                <Trash2 />
-                {t('Delete active custom version')}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ),
+        cell: ({ row }) => {
+          const isFactory = row.original.source === 'factory'
+          return (
+            <RowIconActions
+              menuLabel={t('Open menu')}
+              menuContentClassName='w-60'
+              actions={[
+                {
+                  id: 'details',
+                  label: t('Details'),
+                  icon: <Eye className='size-4' aria-hidden='true' />,
+                  onSelect: () => props.onDetails(row.original),
+                },
+                {
+                  id: 'upload',
+                  label: t('Upload new version'),
+                  icon: <Upload className='size-4' aria-hidden='true' />,
+                  onSelect: () => props.onUpload(row.original.meta.key),
+                },
+                {
+                  id: 'delete',
+                  label: t('Delete active custom version'),
+                  icon: <Trash2 className='size-4' aria-hidden='true' />,
+                  destructive: true,
+                  disabled: isFactory,
+                  disabledHint: isFactory
+                    ? t('Built-in plugins cannot be deleted')
+                    : undefined,
+                  onSelect: () => setDeleteTarget(row.original),
+                },
+              ]}
+            />
+          )
+        },
       },
     ],
     [communityIndex, i18n.language, props, statusMutation, t]

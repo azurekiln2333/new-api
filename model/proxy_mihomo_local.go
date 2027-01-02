@@ -354,7 +354,9 @@ func BeginLocalMihomoPlan(ctx context.Context, seedSecret string) (*ProxyMihomoS
 	byNode := make(map[int]*ProxyNode, len(snapshot.Nodes))
 	for i := range snapshot.Nodes {
 		node := &snapshot.Nodes[i]
-		if !node.Supported || node.ListenerPort == nil || *node.ListenerPort < ProxyMihomoLocalPortBase || *node.ListenerPort > 65535 {
+		// A node that a later import made unsupported stays in the snapshot and is
+		// skipped on its own when the plan is built.
+		if node.ListenerPort == nil || *node.ListenerPort < ProxyMihomoLocalPortBase || *node.ListenerPort > 65535 {
 			clear(localSecret)
 			return nil, nil, ErrProxyInvalid
 		}

@@ -1,246 +1,108 @@
-import { useQuery } from '@tanstack/react-query'
-import { ChevronDown } from 'lucide-react'
-import { useState } from 'react'
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
-import { LoadingState } from '@/components/loading-state'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import { getProxyNodes, getProxySubscriptions } from '../api'
-import { useProxySession } from '../hooks/use-proxy-session'
+import type { SubscriptionWork } from '../hooks/use-node-row-actions'
+import {
+  useMihomoSettings,
+  useProxyCluster,
+  useProxySubscriptions,
+} from '../hooks/use-proxy-data'
 import type { ProxySubscription } from '../types'
-import { ProxyNodeEnableButton } from './proxy-node-enable-button'
+import { ProxyClusterEngineRow } from './proxy-cluster-engine-row'
+import { SubscriptionNodes } from './subscription-nodes'
 
-export function ProxySubscriptions() {
+/** The "Subscription nodes" tab: the engine the nodes run on, then the nodes
+ * and groups of the imported subscriptions. */
+export function ProxySubscriptions(props: {
+  work: SubscriptionWork
+  /** Opens the import. With a subscription it replaces the content of it. */
+  onImport: (subscription?: ProxySubscription) => void
+  onOpenEngine: () => void
+}) {
   const { t } = useTranslation()
-  const session = useProxySession()
-  const [page, setPage] = useState(1)
-  const subscriptions = useQuery({
-    queryKey: [...session.queryKey, 'subscriptions', page],
-    queryFn: async ({ signal }) => {
-      const request = session.beginRequest(signal)
-      try {
-        const result = await getProxySubscriptions(page, request.signal)
-        if (!session.isCurrent()) {
-          throw new DOMException('Aborted', 'AbortError')
-        }
-        return result
-      } finally {
-        request.finish()
-      }
-    },
-    gcTime: 0,
-  })
-  if (subscriptions.isPending) return <LoadingState message={t('Loading...')} />
-  if (subscriptions.isError) {
-    return (
+  const subscriptions = useProxySubscriptions()
+  const settings = useMihomoSettings()
+  const cluster = useProxyCluster()
+  const engineConfigured = Boolean(settings.data?.controller_url.trim())
+  const externalEngine =
+    engineConfigured && cluster.data?.local_enabled === false
+  let content = (
+    <SubscriptionNodes
+      subscriptions={subscriptions.data}
+      work={props.work}
+      engineConfigured={engineConfigured}
+      externalEngine={externalEngine}
+      onImport={props.onImport}
+      onOpenEngine={props.onOpenEngine}
+    />
+  )
+  if (subscriptions.isLoadingError) {
+    content = (
       <ErrorState
         title={t('Failed to load subscriptions')}
+        description={getServerErrorMessage(subscriptions.error)}
         onRetry={() => void subscriptions.refetch()}
       />
     )
-  }
-  if (subscriptions.data.items.length === 0) {
-    return (
+  } else if (subscriptions.data?.length === 0) {
+    content = (
       <EmptyState
         title={t('No node subscriptions found')}
-        description={t(
-          'Select a YAML subscription file or paste its contents.'
-        )}
+        action={
+          <Button size='sm' onClick={() => props.onImport()}>
+            {t('Import node subscription')}
+          </Button>
+        }
       />
     )
   }
   return (
-    <div className='space-y-3'>
-      {subscriptions.data.items.map((subscription) => (
-        <SubscriptionCard key={subscription.id} subscription={subscription} />
-      ))}
-      {subscriptions.data.total > 100 && (
-        <div className='flex justify-end gap-2'>
+    <div className='flex min-h-full flex-col gap-3 sm:h-full'>
+      <ProxyClusterEngineRow
+        externalEngine={externalEngine}
+        onOpen={props.onOpenEngine}
+      />
+      {settings.isLoadingError && (
+        <div
+          role='alert'
+          className='text-destructive flex flex-wrap items-center gap-2 text-sm'
+        >
+          {[
+            t('Failed to load engine settings'),
+            getServerErrorMessage(settings.error),
+          ].join(' · ')}
           <Button
+            size='sm'
             variant='outline'
-            disabled={page <= 1}
-            onClick={() => setPage((value) => value - 1)}
+            onClick={() => void settings.refetch()}
           >
-            {t('Previous')}
-          </Button>
-          <Button
-            variant='outline'
-            disabled={page * 100 >= subscriptions.data.total}
-            onClick={() => setPage((value) => value + 1)}
-          >
-            {t('Next')}
+            {t('Retry')}
           </Button>
         </div>
       )}
+      {content}
     </div>
-  )
-}
-
-function SubscriptionCard(props: { subscription: ProxySubscription }) {
-  const { t, i18n } = useTranslation()
-  const subscription = props.subscription
-  const [open, setOpen] = useState(false)
-  const [page, setPage] = useState(1)
-  const session = useProxySession()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const nodes = useQuery({
-    queryKey: [
-      ...session.queryKey,
-      'subscription-nodes',
-      subscription.id,
-      page,
-    ],
-    queryFn: async ({ signal }) => {
-      const request = session.beginRequest(signal)
-      try {
-        const result = await getProxyNodes(
-          subscription.id,
-          page,
-          request.signal
-        )
-        if (!session.isCurrent()) {
-          throw new DOMException('Aborted', 'AbortError')
-        }
-        return result
-      } finally {
-        request.finish()
-      }
-    },
-    enabled: open,
-    gcTime: 0,
-  })
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className='text-base break-all'>
-          {subscription.name}
-        </CardTitle>
-        <CardDescription>
-          <Badge variant='outline'>
-            {t(subscription.source === 'url' ? 'URL' : 'File')}
-          </Badge>
-          <span className='ms-2'>
-            {t('{{count}} nodes', { count: subscription.node_count })}
-          </span>
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Collapsible open={open} onOpenChange={setOpen}>
-          <CollapsibleTrigger
-            render={
-              <Button
-                variant='outline'
-                className='max-w-full'
-                aria-label={t('View nodes {{name}}', {
-                  name: subscription.name,
-                })}
-              />
-            }
-          >
-            <span className='min-w-0 truncate'>
-              {t('View nodes {{name}}', { name: subscription.name })}
-            </span>
-            <ChevronDown className='size-4 shrink-0' aria-hidden='true' />
-          </CollapsibleTrigger>
-          <CollapsibleContent className='space-y-3 pt-3'>
-            {nodes.isPending && (
-              <LoadingState inline message={t('Loading...')} />
-            )}
-            {nodes.isError && (
-              <ErrorState
-                title={t('Failed to load nodes')}
-                onRetry={() => void nodes.refetch()}
-              />
-            )}
-            {nodes.data?.items.length === 0 && (
-              <EmptyState title={t('No subscription nodes found')} />
-            )}
-            {nodes.data && (
-              <div className='divide-y rounded-lg border'>
-                {nodes.data.items.map((node) => {
-                  const groups = subscription.groups
-                    .filter((group) => group.proxies.includes(node.name))
-                    .map((group) => group.name)
-                  let state = t('Not enabled')
-                  if (!node.supported) state = t('Unsupported node')
-                  else if (node.enabled && node.sync_status === 'failed') {
-                    state = t('Synchronization failed')
-                  } else if (node.enabled && node.sync_status === 'synced') {
-                    state = t('Ready')
-                  } else if (node.enabled) state = t('Synchronization pending')
-                  return (
-                    <div
-                      key={node.id}
-                      className='flex flex-wrap items-center justify-between gap-3 px-3 py-3'
-                    >
-                      <div className='min-w-0 flex-1'>
-                        <p className='text-sm font-medium break-all'>
-                          {node.name}
-                        </p>
-                        <p className='text-muted-foreground font-mono text-xs break-all'>
-                          {node.type} · {node.server}
-                          {node.port ? `:${node.port}` : ''}
-                        </p>
-                        <div className='mt-1 flex flex-wrap gap-1'>
-                          <Badge variant='outline'>{state}</Badge>
-                          {groups.map((group) => (
-                            <Badge key={group} variant='secondary'>
-                              {group}
-                            </Badge>
-                          ))}
-                        </div>
-                        {node.listener_port !== null && (
-                          <p className='text-muted-foreground mt-1 text-xs'>
-                            {t('Listener port')}:{' '}
-                            {formatNumber(node.listener_port, locale)}
-                          </p>
-                        )}
-                      </div>
-                      <ProxyNodeEnableButton node={node} />
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-            {nodes.data && nodes.data.total > 100 && (
-              <div className='flex justify-end gap-2'>
-                <Button
-                  variant='outline'
-                  disabled={page <= 1}
-                  onClick={() => setPage((value) => value - 1)}
-                >
-                  {t('Previous')}
-                </Button>
-                <Button
-                  variant='outline'
-                  disabled={page * 100 >= nodes.data.total}
-                  onClick={() => setPage((value) => value + 1)}
-                >
-                  {t('Next')}
-                </Button>
-              </div>
-            )}
-          </CollapsibleContent>
-        </Collapsible>
-      </CardContent>
-    </Card>
   )
 }

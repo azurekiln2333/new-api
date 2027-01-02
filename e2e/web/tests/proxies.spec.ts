@@ -1,30 +1,17 @@
 import { expect, test, type Page, type Request } from '@playwright/test'
 
 import { loginAsRoot } from './helpers/auth'
+import {
+  openEngineSettings,
+  openSubscriptionImport,
+  proxyTab,
+} from './helpers/proxies'
 
-async function verifyProxyAction(
-  page: Page,
-  expectInteractive: boolean
-): Promise<void> {
-  const dialog = page.getByRole('dialog', {
-    name: 'Security verification',
-    exact: true,
-  })
-  if (expectInteractive) {
-    await expect(dialog).toBeVisible()
-    await dialog
-      .getByLabel('Password', { exact: true })
-      .and(page.locator('input'))
-      .fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-    await expect(
-      dialog.getByRole('button', { name: 'Verify', exact: true })
-    ).toBeEnabled()
-    await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
-    await expect(dialog).toHaveCount(0)
-    return
-  }
-  // Session reuse returns a fresh per-action proof without another password.
-  await expect(dialog).toHaveCount(0)
+/** Routine proxy changes are saved by the signed-in browser session alone. */
+async function expectNoStepUp(page: Page): Promise<void> {
+  await expect(
+    page.getByRole('dialog', { name: 'Security verification', exact: true })
+  ).toHaveCount(0)
 }
 
 for (const width of [1440, 375]) {
@@ -34,28 +21,22 @@ for (const width of [1440, 375]) {
       await page.emulateMedia({ colorScheme: theme })
       await loginAsRoot(page)
       await page.goto('/proxies')
-      await expect(page.getByRole('heading', { name: 'Proxies', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'Proxy management', exact: true })).toBeVisible()
       // A failed attempt leaves its imported subscription behind, so every
       // attempt uses its own names and the row selectors stay unambiguous.
       const attempt = test.info().retry
       const name = `synthetic-proxy-${width}-${theme}-r${attempt}`
-      const receivedProofs: { action: string; proof: string }[] = []
+      const stepUpRequests: string[] = []
       let editId = 0
       let proxyCreateId = 0
       page.on('request', (request) => {
-        const url = new URL(request.url())
-        if (!url.pathname.startsWith('/api/proxy')) return
-        const proof = request.headers()['x-security-proof']
-        if (!proof) return
-        const method = request.method()
-        if (method === 'POST' && url.pathname === '/api/proxy/') {
-          receivedProofs.push({ action: 'POST /api/proxy/', proof })
-        } else if (method === 'PUT' && /^\/api\/proxy\/\d+$/.test(url.pathname)) {
-          receivedProofs.push({ action: 'PUT /api/proxy/:id', proof })
-        } else if (method === 'DELETE' && /^\/api\/proxy\/\d+$/.test(url.pathname)) {
-          receivedProofs.push({ action: 'DELETE /api/proxy/:id', proof })
-        } else if (method === 'POST' && url.pathname === '/api/proxy/subscriptions/import') {
-          receivedProofs.push({ action: 'POST /api/proxy/subscriptions/import', proof })
+        const path = new URL(request.url()).pathname
+        if (
+          path === '/api/verify' ||
+          (path.startsWith('/api/proxy') &&
+            request.headers()['x-security-proof'])
+        ) {
+          stepUpRequests.push(`${request.method()} ${path}`)
         }
       })
       page.on('response', (response) => {
@@ -65,7 +46,8 @@ for (const width of [1440, 375]) {
           })
         }
       })
-      await page.getByRole('button', { name: 'Create proxy', exact: true }).click()
+      // Without any proxy the empty list repeats the button of the header.
+      await page.getByRole('button', { name: 'Create proxy', exact: true }).first().click()
       const editor = page.getByRole('dialog', { name: 'Create proxy', exact: true })
       await editor.getByLabel('Name', { exact: true }).fill(name)
       await editor.getByLabel('Host', { exact: true }).fill('proxy.invalid')
@@ -78,7 +60,7 @@ for (const width of [1440, 375]) {
           response.request().method() === 'POST'
       )
       await editor.getByRole('button', { name: 'Save changes', exact: true }).click()
-      await verifyProxyAction(page, true)
+      await expectNoStepUp(page)
       const createdResponse = await created
       expect(createdResponse.ok()).toBe(true)
       const createdBody = (await createdResponse.json()) as { data: { id: number } }
@@ -105,16 +87,17 @@ for (const width of [1440, 375]) {
           response.request().method() === 'PUT'
       )
       await edit.getByRole('button', { name: 'Save changes', exact: true }).click()
-      await verifyProxyAction(page, false)
+      await expectNoStepUp(page)
       expect((await updated).ok()).toBe(true)
       await expect(edit).toHaveCount(0)
       await page.reload()
       await expect(page.getByText(`${name}-edited`, { exact: true })).toBeVisible()
 
-      // Probes and quality checks run from the browser session without a step-up.
-      // The fixture host is unreachable, so the probe itself may fail; what
-      // matters is that the server answered the call instead of demanding a
-      // proof. They run before the delete below removes the row.
+      // The probe runs in place: the row button shows progress, then the row
+      // shows the result. The fixture host does not exist, so the test fails
+      // and the row says why and offers to run it again. Nothing opens a
+      // dialog and nothing asks for a proof. It runs before the delete below
+      // removes the row.
       const verificationRequests: string[] = []
       const onVerify = (request: Request): void => {
         if (new URL(request.url()).pathname === '/api/verify') {
@@ -122,65 +105,55 @@ for (const width of [1440, 375]) {
         }
       }
       page.on('request', onVerify)
-      await page.getByRole('button', { name: `Test ${name}-edited`, exact: true }).click()
-      const check = page.getByRole('dialog', { name: 'Test proxy', exact: true })
       const testResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === `/api/proxy/${editId}/test` &&
           response.request().method() === 'POST'
       )
-      await check.getByRole('button', { name: 'Run check', exact: true }).click()
-      expect((await testResponse).status()).not.toBe(403)
-      await expect(
-        page.getByRole('dialog', { name: 'Security verification' })
-      ).toHaveCount(0)
-      await check
-        .locator('[data-slot="dialog-footer"]')
-        .getByRole('button', { name: 'Close', exact: true })
-        .click()
-      await page.getByRole('button', { name: `Check quality ${name}-edited`, exact: true }).click()
-      const quality = page.getByRole('dialog', { name: 'Proxy quality', exact: true })
+      await page.getByRole('button', { name: `Test ${name}-edited`, exact: true }).click()
+      const testReply = await testResponse
+      expect(testReply.status()).toBe(200)
+      expect((await testReply.json()).data.success).toBe(false)
+      await expect(page.getByRole('button', { name: `Retry ${name}-edited`, exact: true })).toBeVisible()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+
+      // A quality check has many results, so it opens the details, where it is
+      // already running. It goes on when they are closed.
       const qualityResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === `/api/proxy/${editId}/quality` &&
           response.request().method() === 'POST'
       )
-      await quality.getByRole('button', { name: 'Run check', exact: true }).click()
+      await page.getByRole('button', { name: `Check quality ${name}-edited`, exact: true }).click()
+      await expect(detail.getByRole('region', { name: 'Proxy quality', exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(detail).toHaveCount(0)
       expect((await qualityResponse).status()).not.toBe(403)
-      await expect(
-        page.getByRole('dialog', { name: 'Security verification' })
-      ).toHaveCount(0)
-      await quality
-        .locator('[data-slot="dialog-footer"]')
-        .getByRole('button', { name: 'Close', exact: true })
-        .click()
+      await expectNoStepUp(page)
       page.off('request', onVerify)
       expect(verificationRequests).toHaveLength(0)
 
-      await page.getByRole('button', { name: `Delete ${name}-edited`, exact: true }).click()
+      await page.getByRole('button', { name: `Actions for ${name}-edited`, exact: true }).click()
+      await page.getByRole('menuitem', { name: `Delete ${name}-edited` }).click()
       const removed = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === `/api/proxy/${editId}` &&
           response.request().method() === 'DELETE'
       )
       await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click()
-      await verifyProxyAction(page, false)
+      await expectNoStepUp(page)
       expect((await removed).ok()).toBe(true)
       await expect(page.getByText(`${name}-edited`, { exact: true })).toHaveCount(0)
 
-      await page.getByRole('tab', { name: 'Subscriptions', exact: true }).click()
-      // Fixed product copy on the subscription panel: the import entry and
-      // the import dialog's fields, placeholders and values. Node
-      // subscriptions keep the names their owners entered, so user rows are
-      // not part of this check.
-      await expect(page.getByRole('button', { name: 'Import node subscription', exact: true })).toBeVisible()
-      await page.getByRole('button', { name: 'Import node subscription', exact: true }).click()
-      const importer = page.getByRole('dialog', { name: 'Import node subscription', exact: true })
-      await expect(importer).toBeVisible()
+      await proxyTab(page, 'Subscription nodes').click()
+      // Fixed product copy of the import dialog: its fields, placeholders and
+      // values. Subscriptions keep the names their owners entered, so user
+      // rows are not part of this check.
+      const importer = await openSubscriptionImport(page)
       const fixedCopy = [
         importer.getByText('Name', { exact: true }),
         importer.getByText('Subscription file', { exact: true }),
-        importer.getByRole('button', { name: 'Import', exact: true }),
+        importer.getByRole('button', { name: 'Next', exact: true }),
         importer.getByRole('button', { name: 'Cancel', exact: true }),
         importer.getByLabel('Name', { exact: true }),
         importer.getByLabel('Subscription file', { exact: true }),
@@ -196,38 +169,39 @@ for (const width of [1440, 375]) {
         await expect(input).toHaveValue('')
       }
       const subscriptionName = `synthetic-sub-${width}-${theme}-r${attempt}`
+      const nodeName = `Synthetic SS ${width} ${theme} r${attempt}`
       await importer.getByLabel('Name', { exact: true }).fill(subscriptionName)
       await importer.getByLabel('Subscription file', { exact: true }).setInputFiles({
         name: 'synthetic.yaml', mimeType: 'application/yaml',
-        buffer: Buffer.from('proxies:\n  - {name: Synthetic SS, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node-only}\nproxy-groups:\n  - {name: Synthetic group, type: select, proxies: [Synthetic SS]}\n'),
+        buffer: Buffer.from(`proxies:\n  - {name: ${nodeName}, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node-only}\nproxy-groups:\n  - {name: Synthetic group, type: select, proxies: [${nodeName}]}\n`),
       })
+      // The second step names what will be created before anything is saved.
+      await importer.getByRole('button', { name: 'Next', exact: true }).click()
+      await expect(importer.getByText('1 nodes will be imported')).toBeVisible()
+      // Without an engine the nodes cannot be enabled, so it is not offered.
+      await expect(
+        importer.getByRole('checkbox', { name: 'Enable all supported nodes after import' })
+      ).not.toBeChecked()
       const imported = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === '/api/proxy/subscriptions/import' &&
           response.request().method() === 'POST'
       )
       await importer.getByRole('button', { name: 'Import', exact: true }).click()
-      await verifyProxyAction(page, false)
+      await expectNoStepUp(page)
       expect((await imported).ok()).toBe(true)
       await expect(importer).toHaveCount(0)
-      expect(receivedProofs.map((item) => item.action)).toEqual([
-        'POST /api/proxy/',
-        'PUT /api/proxy/:id',
-        'DELETE /api/proxy/:id',
-        'POST /api/proxy/subscriptions/import',
-      ])
-      expect(receivedProofs.every((item) => item.proof.length > 0)).toBe(true)
-      expect(new Set(receivedProofs.map((item) => item.proof)).size).toBe(4)
+      expect(stepUpRequests).toEqual([])
       await page.reload()
-      await page.getByRole('tab', { name: 'Subscriptions', exact: true }).click()
+      await proxyTab(page, 'Subscription nodes').click()
       // Use the names of the current attempt: a previous failed attempt may
       // have left an import behind and retries are the same test.
-      await page.getByRole('button', { name: `View nodes ${subscriptionName}`, exact: true }).click()
-      await expect(page.getByText('Synthetic SS', { exact: true }).first()).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Enable Synthetic SS', exact: true }).first()).toBeDisabled()
+      await page.getByPlaceholder('Search nodes', { exact: true }).fill(nodeName)
+      await expect(page.getByRole('button', { name: `Details ${nodeName}`, exact: true })).toBeVisible()
+      await expect(page.getByRole('switch', { name: `Enable ${nodeName}`, exact: true })).toBeDisabled()
       await expect(page.locator('body')).not.toContainText('synthetic-node-only')
-      await page.getByRole('button', { name: 'Proxy engine settings', exact: true }).click()
-      const settings = page.getByRole('dialog', { name: 'Proxy engine settings', exact: true })
+      const settings = await openEngineSettings(page)
+      await settings.getByRole('tab', { name: 'External engine', exact: true }).click()
       await expect(settings.getByLabel('Controller URL', { exact: true })).toHaveValue('')
       await expect(settings.getByLabel('Controller secret', { exact: true })).toHaveValue('')
       await expect(settings.getByLabel('Listener host', { exact: true })).toHaveValue('127.0.0.1')

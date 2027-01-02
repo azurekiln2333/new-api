@@ -3,6 +3,7 @@ package controller
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -31,9 +32,9 @@ func accountManagementFixture(t *testing.T) (*gin.Engine, service.AuthIdentity, 
 	t.Setenv("CRYPTO_SECRET", "synthetic-controller-account-key")
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
-	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.Proxy{}, &model.Option{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.CPACredentialUsageSnapshot{}, &model.Proxy{}, &model.Option{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	t.Cleanup(func() {
-		assert.NoError(t, model.DB.Migrator().DropTable(&model.AccountCNB{}, &model.Account{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.Proxy{}))
+		assert.NoError(t, model.DB.Migrator().DropTable(&model.AccountCNB{}, &model.Account{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.CPACredentialUsageSnapshot{}, &model.Proxy{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	})
 	bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "account-management")
 	require.NoError(t, err)
@@ -396,8 +397,7 @@ func TestAccountManagementListAndBatchContracts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `9007199254740993`, string(credentials["large"]))
 	assert.NotContains(t, credentials, "access_token")
-	proof = accountManagementProof(t, identity, "delete", ids)
-	response = accountManagementRequest(t, router, "POST", "/api/account/batch/delete", token, proof, map[string]any{"ids": ids})
+	response = accountManagementRequest(t, router, "POST", "/api/account/batch/delete", token, "", map[string]any{"ids": ids})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	for _, id := range ids {
 		_, err := model.GetAccount(t.Context(), id)
@@ -488,20 +488,24 @@ func TestAccountManagementProofExpiryReplayTargetAndAuditFailure(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), `"success":true`)
 
-	// Destructive delete and plaintext export still strictly enforce single-use operation-bound proofs.
+	// Deleting needs only the live root session; plaintext export still enforces single-use operation-bound proofs.
+	response = accountManagementRequest(t, router, "DELETE", fmt.Sprintf("/api/account/%d", createdEnvelope.Data.Id), token, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	_, err = model.GetAccount(t.Context(), createdEnvelope.Data.Id)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	for _, scenario := range []string{"missing", "other target", "expired", "other session", "replay"} {
 		t.Run(scenario, func(t *testing.T) {
 			target, err := model.CreateAccount(t.Context(), model.AccountInput{
-				Name: common.GetPointer("delete proof target " + scenario), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+				Name: common.GetPointer("export proof target " + scenario), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
 				Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-proof-access"`)},
 			})
 			require.NoError(t, err)
-			targetPath := fmt.Sprintf("/api/account/%d", target.Id)
+			targetPath := fmt.Sprintf("/api/account/export?ids=%d", target.Id)
 			ids := []int{target.Id}
 			if scenario == "other target" {
 				ids[0]++
 			}
-			proof := accountManagementProof(t, identity, "delete", ids)
+			proof := accountManagementProof(t, identity, "export", ids)
 			if scenario == "missing" {
 				proof = ""
 			}
@@ -515,15 +519,12 @@ func TestAccountManagementProofExpiryReplayTargetAndAuditFailure(t *testing.T) {
 				credential = bundle.AccessToken
 			}
 			if scenario == "replay" {
-				first := accountManagementRequest(t, router, "DELETE", targetPath, token, proof, nil)
-				require.Contains(t, first.Body.String(), `"success":true`)
+				first := accountManagementRequest(t, router, "GET", targetPath, token, proof, nil)
+				require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 			}
-			response := accountManagementRequest(t, router, "DELETE", targetPath, credential, proof, nil)
+			response := accountManagementRequest(t, router, "GET", targetPath, credential, proof, nil)
 			assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-			if scenario != "replay" {
-				_, err := model.GetAccount(t.Context(), target.Id)
-				assert.NoError(t, err, "unauthorized delete must preserve the account")
-			}
+			assert.NotContains(t, response.Body.String(), "synthetic-proof-access", "an unauthorized export must disclose nothing")
 		})
 	}
 	proof := accountManagementProof(t, identity, "export", []int{account.Id})
@@ -727,6 +728,7 @@ func TestAccountManagementMetadataHTTPContracts(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
 	assert.Equal(t, 4, listed.Data.Total)
+	assert.Equal(t, service.AccountCredentialStats{All: 4, Normal: 4}, listed.Data.Stats)
 	require.Len(t, listed.Data.Items, 1)
 	assert.True(t, listed.Data.Items[0].Pinned, "pin tier is computed before paging")
 	assert.Equal(t, "local", listed.Data.Items[0].Kind)
@@ -738,6 +740,7 @@ func TestAccountManagementMetadataHTTPContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
 		assert.Equal(t, 2, listed.Data.Total)
+		assert.Equal(t, service.AccountCredentialStats{All: 2, Normal: 2}, listed.Data.Stats)
 		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
 	}
 	response = accountManagementRequest(t, router, http.MethodGet, "/api/account/groups?source=all", token, "", nil)
@@ -749,9 +752,11 @@ func TestAccountManagementMetadataHTTPContracts(t *testing.T) {
 	response = accountManagementRequest(t, router, http.MethodGet, "/api/account/credentials", token, "", nil)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
 	assert.Equal(t, 2, listed.Data.Total)
+	assert.Equal(t, service.AccountCredentialStats{All: 2, Normal: 2, Hidden: 2}, listed.Data.Stats)
 	response = accountManagementRequest(t, router, http.MethodGet, "/api/account/credentials?visibility=hidden", token, "", nil)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
 	assert.Equal(t, 2, listed.Data.Total)
+	assert.Equal(t, service.AccountCredentialStats{All: 2, Normal: 2, Hidden: 2}, listed.Data.Stats)
 	response = accountManagementRequest(t, router, http.MethodPatch, "/api/account/credentials/metadata", token, "", map[string]any{"items": []model.AccountMetadataIdentity{items[0], {Kind: "cpa", SourceID: sources[1].Id, AuthIndex: "missing.json"}}, "group_name": "not committed"})
 	assert.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
 	stored, err := model.GetAccount(t.Context(), account.Id)
@@ -765,6 +770,7 @@ func TestAccountManagementMetadataHTTPContracts(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
 	assert.Equal(t, 3, listed.Data.Total)
+	assert.Equal(t, service.AccountCredentialStats{All: 2, Normal: 2, Hidden: 1}, listed.Data.Stats)
 	assert.Contains(t, response.Body.String(), `"source_id":`+strconv.Itoa(sources[0].Id))
 	assert.NotContains(t, response.Body.String(), "synthetic-private-error")
 	metadata, err := model.ListCPAAccountMetadata(t.Context(), []int{sources[0].Id})
@@ -871,24 +877,119 @@ func TestAccountManagementMetadataCPAProjectionBeforeFilteringAndPaging(t *testi
 	assert.NotNil(t, empty.Data.Errors)
 }
 
-func TestAccountManagementMetadataSortMissingAndCollectedValues(t *testing.T) {
-	_, _, _ = accountManagementFixture(t)
-	rows := []service.AccountCredentialRow{
-		{Kind: "cpa", RowID: "cpa:1:a", SourceKey: "cpa:1", AccountMetadataValues: model.AccountMetadataValues{Tags: []string{}}},
-		{Kind: "local", RowID: "local:2", SourceKey: "local", Account: &service.AccountView{Account: model.Account{Id: 2, Priority: 0, Platform: "anthropic", CreatedTime: 2, LastUsedAt: 6}, UsageSnapshot: &service.AccountUsageSnapshot{FiveHour: &service.AccountUsageWindow{Utilization: common.GetPointer(25.0)}, FetchedAt: 1}}},
-		{Kind: "local", RowID: "local:3", SourceKey: "local", Account: &service.AccountView{Account: model.Account{Id: 3, Priority: 50, CreatedTime: 3}}},
+// Sorting, counting and searching read what is stored, across local accounts and
+// CPA credentials together. A row without the value stays behind the others.
+func TestAccountManagementCredentialListReadsStoredValues(t *testing.T) {
+	router, _, token := accountManagementFixture(t)
+	create := func(name string, priority int, credentials map[string]common.RawMessage, stored map[string]any) {
+		account, err := model.CreateAccount(t.Context(), model.AccountInput{
+			Name: &name, Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"), Priority: &priority, Credentials: credentials,
+		})
+		require.NoError(t, err)
+		require.NoError(t, model.DB.Model(&model.Account{}).Where("id = ?", account.Id).Updates(stored).Error)
 	}
-	for _, order := range []string{"asc", "desc"} {
-		for _, sort := range []string{"priority", "quota_remaining", "recent", "created"} {
-			query := service.AccountCredentialQuery{Source: "all", Visibility: "all", Sort: sort, Order: order, Page: 1, PageSize: 20}
-			result, err := service.QueryAccountCredentialRows(t.Context(), rows, query)
-			require.NoError(t, err)
-			require.Len(t, result.Items, 3)
-			assert.Equal(t, "cpa:1:a", result.Items[2].RowID, sort+" "+order+": missing authoritative CPA values stay last")
-			if sort == "quota_remaining" || sort == "recent" {
-				assert.Equal(t, "local:2", result.Items[0].RowID)
-			}
+	create("used", 0, map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-sort-access"`), "email": common.RawMessage(`"owner@example.invalid"`)}, map[string]any{
+		"created_time": 2, "last_used_at": 6, "weight": 5, "usage_fetched_at": 1,
+		"usage_snapshot": `{"five_hour":{"utilization":25},"seven_day":{"utilization":60},"error_class":"rate_limit","fetched_at":1}`,
+	})
+	create("paused", 50, map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-sort-other"`)}, map[string]any{"created_time": 3, "weight": 1, "quota_paused": true})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"files":[{"auth_index":"cpa-unread","provider":"claude","status":"active"},{"auth_index":"cpa-used","provider":"claude","status":"active"}]}`)
+	}))
+	t.Cleanup(upstream.Close)
+	sealed, err := common.SealSecret([]byte("synthetic-sort-management-key"), "cpa_sources/management_key")
+	require.NoError(t, err)
+	source := model.CPASource{Name: "Sorted", BaseURL: upstream.URL, SealedKey: sealed, Enabled: true, Revision: "sorted-v1"}
+	require.NoError(t, model.DB.Create(&source).Error)
+	previousClient := service.DefaultCPAClient
+	service.DefaultCPAClient = &service.CPAClient{Database: model.DB, HTTPClient: upstream.Client()}
+	t.Cleanup(func() { service.DefaultCPAClient = previousClient })
+	written, err := model.SaveCPAUsageSnapshot(t.Context(), model.DB, model.CPAUsageSnapshotWrite{
+		SourceID: source.Id, AuthIndex: "cpa-used", Provider: "claude", Revision: source.Revision, UsageJSON: `{"five_hour":{"utilization":95},"fetched_at":1}`, FetchedAt: 1,
+	})
+	require.NoError(t, err)
+	require.True(t, written)
+	list := func(query string) ([]string, service.AccountCredentialStats) {
+		response := accountManagementRequest(t, router, http.MethodGet, "/api/account/credentials?"+query, token, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var listed struct {
+			Data service.AccountCredentialList `json:"data"`
 		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
+		names := make([]string, 0, len(listed.Data.Items))
+		for _, item := range listed.Data.Items {
+			names = append(names, item.Name)
+		}
+		return names, listed.Data.Stats
+	}
+	for query, want := range map[string][]string{
+		"sort=priority&order=asc":         {"used", "paused", "cpa-unread", "cpa-used"},
+		"sort=priority&order=desc":        {"paused", "used", "cpa-unread", "cpa-used"},
+		"sort=weight&order=asc":           {"paused", "used", "cpa-unread", "cpa-used"},
+		"sort=created&order=desc":         {"paused", "used", "cpa-unread", "cpa-used"},
+		"sort=recent&order=desc":          {"used", "paused", "cpa-unread", "cpa-used"},
+		"sort=quota_remaining&order=desc": {"used", "cpa-used", "paused", "cpa-unread"},
+		"sort=quota_remaining&order=asc":  {"cpa-used", "used", "paused", "cpa-unread"},
+		"status=error":                    {"paused"},
+		"status=active":                   {"used", "cpa-unread", "cpa-used"},
+		"keyword=OWNER%40example":         {"used"},
+	} {
+		names, _ := list(query)
+		assert.Equal(t, want, names, query)
+	}
+	// An account paused for its quota is not a healthy one, and listing one status
+	// leaves the counts of the others alone.
+	for _, query := range []string{"", "status=error", "status=disabled"} {
+		_, stats := list(query)
+		assert.Equal(t, service.AccountCredentialStats{All: 4, Normal: 3, Abnormal: 1}, stats, query)
+	}
+}
+
+// Every way to add an account asks for its first usage read.
+func TestAccountManagementNewAccountsQueueTheirFirstUsageRead(t *testing.T) {
+	router, identity, token := accountManagementFixture(t)
+	document := map[string]any{"access_token": "synthetic-first-read"}
+	for _, scenario := range []struct {
+		name string
+		add  func() *httptest.ResponseRecorder
+	}{
+		{"create", func() *httptest.ResponseRecorder {
+			return accountManagementRequest(t, router, http.MethodPost, "/api/account/", token, accountManagementProof(t, identity, "create", []int{}), map[string]any{
+				"name": "created", "platform": "anthropic", "type": "oauth", "credentials": document,
+			})
+		}},
+		{"import", func() *httptest.ResponseRecorder {
+			return accountManagementRequest(t, router, http.MethodPost, "/api/account/import", token, accountManagementProof(t, identity, "import", []int{}), map[string]any{
+				"proxies": []any{}, "accounts": []any{map[string]any{"name": "imported", "platform": "anthropic", "type": "oauth", "credentials": document, "concurrency": 3, "priority": 50}},
+			})
+		}},
+		{"import credentials", func() *httptest.ResponseRecorder {
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			part, err := writer.CreateFormFile("files", "first.json")
+			require.NoError(t, err)
+			_, err = part.Write([]byte(`{"type":"claude","access_token":"synthetic-first-read"}`))
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/account/import/credentials?source=cliproxy-auth-files", &body)
+			request.Header.Set("Content-Type", writer.FormDataContentType())
+			request.Header.Set("Authorization", "Bearer "+token)
+			request.Header.Set("X-Security-Proof", accountManagementProof(t, identity, "import-credentials", []int{}))
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			return response
+		}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			require.NoError(t, model.DB.Where("1 = 1").Delete(&model.SystemTask{}).Error)
+			require.NoError(t, model.DB.Model(&model.Account{}).Where("1 = 1").Update("usage_fetched_at", 1).Error)
+			response := scenario.add()
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			task, err := model.GetLatestSystemTask("account_usage_refresh")
+			require.NoError(t, err)
+			require.NotNil(t, task)
+			assert.Equal(t, model.SystemTaskStatusPending, task.Status)
+		})
 	}
 }
 
@@ -974,4 +1075,38 @@ func TestAccountManagementImportExportSub2APIProxyPayload(t *testing.T) {
 	for _, secret := range []string{"synthetic-controller-proxy-primary-secret", "synthetic-controller-proxy-backup-secret", "synthetic-controller-proxy-access"} {
 		assert.NotContains(t, string(encodedAudits), secret)
 	}
+}
+
+// A canceled browser request and a timed-out one must not both read as
+// "Request failed": the row that was never started tells the operator whether
+// she navigated away or the upstream was slow.
+func TestRefreshCPAUsageItemsDistinguishesCancelFromTimeout(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	targets := []cpaUsageTarget{{SourceID: 1, AuthIndex: "one.json"}}
+
+	build := func(ctx context.Context) []gin.H {
+		request := httptest.NewRequestWithContext(ctx, "POST", "/api/account/batch/refresh-usage", nil)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = request
+		return refreshCPAUsageItems(c, targets)
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	items := build(canceled)
+	require.Len(t, items, 1)
+	assert.False(t, items[0]["success"].(bool))
+	assert.Equal(t, "CPA_CANCELED", items[0]["code"])
+	assert.Equal(t, "canceled", items[0]["error_class"])
+	assert.Equal(t, "Refresh canceled", items[0]["message"])
+
+	deadline, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	items = build(deadline)
+	require.Len(t, items, 1)
+	assert.False(t, items[0]["success"].(bool))
+	assert.Equal(t, "CPA_TIMEOUT", items[0]["code"])
+	assert.Equal(t, "timeout", items[0]["error_class"])
+	assert.Equal(t, "Request timed out. Try again later.", items[0]["message"])
 }

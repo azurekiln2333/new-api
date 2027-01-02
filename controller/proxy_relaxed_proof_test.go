@@ -31,7 +31,8 @@ func TestProxyRelaxedProofActionsRequireBrowserSessionButNoProof(t *testing.T) {
 	require.NoError(t, err)
 	proxyID := fmt.Sprint(proxy.Id)
 	response := adminUserRequest(http.MethodPost, "/api/proxy/"+proxyID+"/test", "{}", "", identity, common.RoleRootUser, proxyEgressGroupParams(proxyID), TestManagedProxy)
-	assert.Equal(t, http.StatusBadGateway, response.Code, "the probe runs without a proof and reports its real failure")
+	require.Equal(t, http.StatusOK, response.Code, "the probe runs without a proof")
+	assert.Contains(t, response.Body.String(), `"failure_class":"network"`, "the probe reports its real failure")
 
 	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "relaxed-proof-node")
 	require.NoError(t, err)
@@ -121,12 +122,7 @@ func TestProxyRelaxedProofActionsRequireBrowserSessionButNoProof(t *testing.T) {
 		})
 	}
 
-	// Retained proof actions still reject a root browser session with no proof.
 	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+group.ID+"?expected_revision=2", "", "", identity, common.RoleRootUser, proxyEgressGroupParams(group.ID), DeleteEgressGroup)
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
-
-	deleteProof := proxyEgressProof(t, identity, "egress_group_delete", []int{groupID})
-	response = adminUserRequest(http.MethodDelete, "/api/proxy/egress/groups/"+group.ID+"?expected_revision=2", "", deleteProof, identity, common.RoleRootUser, proxyEgressGroupParams(group.ID), DeleteEgressGroup)
 	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Error(t, model.DB.First(&model.EgressGroup{}, groupID).Error, "the group is deleted without a proof")
 }

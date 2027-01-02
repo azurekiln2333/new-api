@@ -954,17 +954,23 @@ it('sorts legacy levels, excludes auto and keeps full-list positions while filte
     'Move auto up',
     'Move auto down',
   ]) {
-    expect(table.getByRole('button', { name })).toBeDisabled()
+    // Row actions stay focusable when unavailable, so their hint can be read.
+    expect(table.getByRole('button', { name })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
   }
   const search = screen.getByRole('textbox', {
     name: 'Search groups by name or description',
   })
   await user.type(search, 'Standard')
   expect(table.getAllByRole('cell')[0]).toHaveTextContent('2')
-  expect(table.getByRole('button', { name: 'Move default up' })).toBeDisabled()
+  expect(
+    table.getByRole('button', { name: 'Move default up' })
+  ).toHaveAttribute('aria-disabled', 'true')
   expect(
     table.getByRole('button', { name: 'Move default down' })
-  ).toBeDisabled()
+  ).toHaveAttribute('aria-disabled', 'true')
   await user.clear(search)
   const move = table.getByRole('button', { name: 'Move default up' })
   move.focus()

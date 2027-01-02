@@ -22,13 +22,12 @@ export function ProxyBulkActions(props: { table: Table<ProxyView> }) {
   const selected = props.table
     .getFilteredSelectedRowModel()
     .rows.map((row) => row.original)
-  const ordinary = selected.filter((proxy) => proxy.node_id === null)
-  const contentToCopy = ordinary
+  const ids = selected.map((proxy) => proxy.id).sort((a, b) => a - b)
+  const contentToCopy = selected
     .map((proxy) => `${proxy.protocol}://${proxy.host}:${proxy.port}`)
     .join('\n')
   const removal = useMutation({
     mutationFn: async () => {
-      const ids = ordinary.map((proxy) => proxy.id).sort((a, b) => a - b)
       const authorized = await session.authorize('batch_delete', ids)
       if (!authorized) return false
       try {
@@ -57,8 +56,6 @@ export function ProxyBulkActions(props: { table: Table<ProxyView> }) {
   })
 
   const doExport = async () => {
-    const ids = ordinary.map((proxy) => proxy.id).sort((a, b) => a - b)
-    if (!ids.length) return
     const authorized = await session.authorize('export', ids)
     if (!authorized) return
     try {
@@ -76,35 +73,39 @@ export function ProxyBulkActions(props: { table: Table<ProxyView> }) {
 
   return (
     <>
-      <DataTableBulkActions table={props.table} entityName={t('proxy')}>
+      <DataTableBulkActions
+        table={props.table}
+        entityName={t('proxy')}
+        placement='toolbar'
+      >
         <CopyButton
           value={contentToCopy}
           variant='outline'
-          size='icon'
-          className='size-8'
+          size='sm'
           tooltip={t('Copy selected proxies')}
           successTooltip={t('Copied!')}
           aria-label={t('Copy selected proxies')}
-        />
+        >
+          {t('Copy')}
+        </CopyButton>
         <Button
           variant='outline'
-          size='icon'
-          className='size-8'
+          size='sm'
           aria-label={t('Export selected proxies')}
-          disabled={!ordinary.length}
           onClick={() => void doExport()}
         >
           <Download aria-hidden='true' />
+          {t('Export')}
         </Button>
         <Button
           variant='destructive'
-          size='icon'
-          className='size-8'
+          size='sm'
           aria-label={t('Delete selected proxies')}
-          disabled={!ordinary.length || removal.isPending}
+          disabled={removal.isPending}
           onClick={() => setDeleteOpen(true)}
         >
           <Trash2 aria-hidden='true' />
+          {t('Delete')}
         </Button>
       </DataTableBulkActions>
       <ConfirmDialog
@@ -112,23 +113,16 @@ export function ProxyBulkActions(props: { table: Table<ProxyView> }) {
         onOpenChange={(open) => {
           if (!removal.isPending) setDeleteOpen(open)
         }}
-        title={t('Delete {{count}} proxies?', { count: ordinary.length })}
+        title={t('Delete {{count}} proxies?', { count: selected.length })}
         desc={t('This cannot be undone.')}
         destructive
         isLoading={removal.isPending}
         confirmText={t('Delete')}
-        handleConfirm={() => {
-          if (ordinary.length) removal.mutate()
-        }}
+        handleConfirm={() => removal.mutate()}
       >
         {removal.isError && (
           <p role='alert' className='text-destructive text-sm'>
             {t('Failed to delete proxies')}
-          </p>
-        )}
-        {selected.some((proxy) => proxy.node_id !== null) && (
-          <p className='text-muted-foreground text-sm'>
-            {t('Managed engine listeners cannot be deleted from this list.')}
           </p>
         )}
       </ConfirmDialog>

@@ -33,7 +33,9 @@ import { cn } from '@/lib/utils'
 
 type DataTableBulkActionsProps<TData> = {
   table: Table<TData>
-  placement?: 'floating' | 'inline'
+  /** `toolbar` has no surface of its own: it takes the place of the filters
+   * inside the card that holds them. */
+  placement?: 'floating' | 'inline' | 'toolbar'
   entityName: string
   children: React.ReactNode
 }
@@ -183,10 +185,10 @@ export function DataTableBulkActions<TData>({
       >
         <div
           className={cn(
-            'p-2 shadow-none',
-            'rounded-xl border',
-            'bg-background/95 supports-[backdrop-filter]:bg-background/60 backdrop-blur-lg',
-            'flex flex-wrap items-center gap-2'
+            'flex flex-wrap items-center gap-2',
+            placement === 'toolbar'
+              ? 'min-h-8'
+              : 'bg-background/95 supports-[backdrop-filter]:bg-background/60 rounded-xl border p-2 shadow-none backdrop-blur-lg'
           )}
         >
           <Tooltip>
@@ -228,8 +230,9 @@ export function DataTableBulkActions<TData>({
               {selectedCount}
             </Badge>{' '}
             <span className='hidden sm:inline'>
-              {entityName}
-              {selectedCount > 1 && /^[a-z]+$/i.test(entityName) ? 's' : ''}
+              {selectedCount > 1 && /^[a-z]+$/i.test(entityName)
+                ? `${entityName.replace(/([^aeiou])y$/i, '$1ie')}s`
+                : entityName}
             </span>{' '}
             {t('selected')}
           </div>
