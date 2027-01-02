@@ -234,10 +234,27 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                       })
                     }}
                   />
-                  <ChannelCheckinPanel
-                    channel={props.channel}
-                    open={props.open}
-                  />
+                  {props.channel.site_type === 'none' ||
+                  !props.channel.site_type ? (
+                    <section
+                      aria-label={t('Channel check-in')}
+                      className='min-w-0 space-y-3 rounded-lg border p-3'
+                    >
+                      <h3 className='text-sm font-medium'>
+                        {t('Channel check-in')}
+                      </h3>
+                      <p className='text-muted-foreground text-sm'>
+                        {t(
+                          'Check-in is off while Site type is None. Edit the channel and set Site type to Sub2API or New API to enable it.'
+                        )}
+                      </p>
+                    </section>
+                  ) : (
+                    <ChannelCheckinPanel
+                      channel={props.channel}
+                      open={props.open}
+                    />
+                  )}
                 </>
               ) : null}
               {body}

@@ -133,6 +133,92 @@ function mockVerificationAndSettings(scope = 'instance_dns.update') {
   })
 }
 
+test('shows the current instance public IPv4 and its discovery source from the instance directory', async () => {
+  useAuthStore.getState().auth.setBundle(authBundle())
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/system-info/cloudflare') {
+      return { data: { success: true, message: '', data: settings } }
+    }
+    if (url === '/api/system-info/instances') {
+      return {
+        data: {
+          success: true,
+          message: '',
+          data: [
+            {
+              node_name: 'worker-1',
+              status: 'online',
+              info: { role: { is_master: false }, host: {} },
+            },
+            {
+              node_name: 'master-1',
+              status: 'online',
+              info: {
+                role: { is_master: true },
+                node: { name: 'master-1' },
+                host: { public_ip: '203.0.113.7', ip_source: 'env' },
+              },
+            },
+          ],
+        },
+      }
+    }
+    throw new Error(`Unexpected GET ${url}`)
+  })
+  render(<Harness />)
+
+  expect(await screen.findByText('Current instance public IPv4')).toBeVisible()
+  expect(screen.getByText('203.0.113.7')).toBeVisible()
+  expect(
+    screen.getByText(
+      'INSTANCE_PUBLIC_IP is set and takes precedence over the discovery URL.'
+    )
+  ).toBeVisible()
+})
+
+test.each([
+  {
+    source: 'unavailable',
+    hint: 'No public IPv4 was discovered. Set INSTANCE_PUBLIC_IP on the instance, or fill the discovery URL below.',
+  },
+  {
+    source: 'invalid_override',
+    hint: 'INSTANCE_PUBLIC_IP is set but is not a valid IPv4 address. Fix that environment variable and restart the instance.',
+  },
+])(
+  'guides the operator when the source is $source',
+  async ({ source, hint }) => {
+    useAuthStore.getState().auth.setBundle(authBundle())
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/system-info/cloudflare') {
+        return { data: { success: true, message: '', data: settings } }
+      }
+      if (url === '/api/system-info/instances') {
+        return {
+          data: {
+            success: true,
+            message: '',
+            data: [
+              {
+                node_name: 'master-1',
+                status: 'online',
+                info: {
+                  role: { is_master: true },
+                  host: { public_ip: '', ip_source: source },
+                },
+              },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    render(<Harness />)
+
+    expect(await screen.findByText(hint)).toBeVisible()
+  }
+)
+
 test('saving includes a replacement token only in the exact proved PUT body', async () => {
   mockVerificationAndSettings()
   const put = vi.spyOn(api, 'put').mockResolvedValue({
