@@ -1,11 +1,13 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
-import { afterEach, expect, test } from 'vitest'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
 
+import { summarizeAccountUsage } from '../../lib/usage-summary'
 import type { AccountQuotaWireBucket } from '../../quota-types'
 import {
   AccountUsageDisplay,
   type AccountQuotaBucket,
 } from '../account-usage-display'
+import { AccountUsageMeter } from '../account-usage-meter'
 
 afterEach(cleanup)
 
@@ -309,4 +311,87 @@ test('wire percentages coexist with legacy windows without duplicate rendering a
   expect(screen.getByRole('alert')).toHaveTextContent('Access token expired')
   expect(screen.queryByText('0 credits')).not.toBeInTheDocument()
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+})
+
+test('a window appearing after a long idle mount uses the current clock for its reset countdown', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-22T00:00:00Z'))
+    const view = render(<AccountUsageMeter snapshot={null} />)
+    act(() => {
+      vi.advanceTimersByTime(30 * 60_000)
+    })
+    const resetAt = Math.floor(Date.now() / 1000) + 1800
+    view.rerender(
+      <AccountUsageMeter
+        snapshot={{
+          fetched_at: Math.floor(Date.now() / 1000),
+          five_hour: {
+            utilization: 12,
+            resets_at: new Date(resetAt * 1000).toISOString(),
+          },
+        }}
+      />
+    )
+    expect(screen.getByRole('group', { name: '5h' })).toHaveTextContent(
+      /in 30 ?m/
+    )
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('reset countdown advances on the minute interval when a window has a reset time', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-22T00:00:00Z'))
+    const resetAt = Math.floor(Date.now() / 1000) + 1800
+    render(
+      <AccountUsageMeter
+        snapshot={{
+          fetched_at: 1,
+          five_hour: {
+            utilization: 12,
+            resets_at: new Date(resetAt * 1000).toISOString(),
+          },
+        }}
+      />
+    )
+    const group = screen.getByRole('group', { name: '5h' })
+    expect(group).toHaveTextContent(/in 30 ?m/)
+    act(() => {
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(group).toHaveTextContent(/in 29 ?m/)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('percentage buckets become one bar each and never a raw amount line', () => {
+  const summary = summarizeAccountUsage({
+    fetched_at: 1,
+    rate_limit: {
+      primary_window: { used_percent: 21, limit_window_seconds: 18000 },
+      secondary_window: { used_percent: 48, limit_window_seconds: 604800 },
+    },
+    quota_buckets: [
+      {
+        id: 'kimi-weekly',
+        label: '',
+        kind: 'rolling_percent',
+        unit: 'percent',
+        state: 'known',
+        total: 200,
+        remaining: 150,
+        utilization: 25,
+      },
+    ],
+  } as never)
+  expect(summary.windows.map((row) => [row.label, row.percent])).toEqual([
+    ['5h', 21],
+    ['7d', 48],
+    ['7d', 25],
+  ])
+  expect(summary.buckets).toEqual([])
 })

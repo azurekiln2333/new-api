@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -268,6 +269,10 @@ func CreateCPASource(c *gin.Context) {
 		writeCPAError(c, err)
 		return
 	}
+	// Pull usage once right away, without waiting for the schedule.
+	if created.Enabled {
+		service.RequestCPAUsageRefresh(c.Request.Context())
+	}
 	markAuditLogged(c)
 	common.ApiSuccess(c, created)
 }
@@ -333,6 +338,11 @@ func UpdateCPASource(c *gin.Context) {
 		return
 	}
 	service.DefaultCPAClient.InvalidateSourceCache(id)
+	// Saving starts a new revision that hides the stored usage, so pull it again
+	// instead of leaving the page empty until the next scheduled run.
+	if saved.Enabled {
+		service.RequestCPAUsageRefresh(c.Request.Context())
+	}
 	markAuditLogged(c)
 	common.ApiSuccess(c, saved)
 }
@@ -436,10 +446,80 @@ func GetCPASourceCredentialUsage(c *gin.Context) {
 	}
 	result, err := service.DefaultCPAClient.SourceCredentialUsage(c.Request.Context(), id, c.Param("auth_index"))
 	if err != nil {
+		// A provider refusal still has last-good numbers in the database; send
+		// them with the error instead of dropping the snapshot the list shows.
+		if snapshot, snapshotErr := service.DefaultCPAClient.SourceCredentialUsageSnapshot(c.Request.Context(), id, c.Param("auth_index")); snapshotErr == nil && snapshot != nil {
+			status, code, class, message := cpaErrorInfo(err)
+			common.ApiErrorStatus(c, status, common.NewMessage(message), gin.H{
+				"code": code, "error_class": class, "usage_snapshot": snapshot,
+			})
+			return
+		}
 		writeCPAError(c, err)
 		return
 	}
 	common.ApiSuccess(c, result)
+}
+
+type cpaCredentialStatusItem struct {
+	AuthIndex string `json:"auth_index"`
+	Disabled  *bool  `json:"disabled"`
+}
+
+// PatchCPACredentialStatus enables or disables CPA credentials through CPA's
+// own /auth-files/status management API. Each item reports its own outcome.
+func PatchCPACredentialStatus(c *gin.Context) {
+	if _, ok := cpaSession(c); !ok {
+		return
+	}
+	sourceID, ok := cpaSourceID(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		Items []cpaCredentialStatusItem `json:"items"`
+	}
+	if err := common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20), &input); err != nil ||
+		len(input.Items) == 0 || len(input.Items) > 100 {
+		writeCPAError(c, model.ErrCPASettingsInvalid)
+		return
+	}
+	for _, item := range input.Items {
+		if item.AuthIndex == "" || len(item.AuthIndex) > 128 || strings.ContainsAny(item.AuthIndex, "/\\\x00\r\n") || item.Disabled == nil {
+			writeCPAError(c, model.ErrCPASettingsInvalid)
+			return
+		}
+	}
+	items := make([]gin.H, 0, len(input.Items))
+	for _, item := range input.Items {
+		result := gin.H{"auth_index": item.AuthIndex, "success": true, "message": ""}
+		if err := service.DefaultCPAClient.PatchCPACredentialStatus(c.Request.Context(), sourceID, item.AuthIndex, *item.Disabled); err != nil {
+			_, code, class, message := cpaErrorInfo(err)
+			result["success"], result["code"], result["error_class"], result["message"] = false, code, class, message
+		}
+		items = append(items, result)
+	}
+	// The credential lists are cached for a minute; drop them so the next list
+	// shows the new state.
+	service.DefaultCPAClient.InvalidateSourceCache(sourceID)
+	service.DefaultCPAClient.InvalidateSourceCache(0)
+	// The toggle changes upstream credential state, so it carries the same
+	// durable audit obligation as the other CPA credential mutations. Only the
+	// source id, auth indices, requested state and per-item outcome are recorded.
+	auditItems := make([]map[string]any, 0, len(input.Items))
+	for index, item := range input.Items {
+		auditItems = append(auditItems, map[string]any{
+			"auth_index": item.AuthIndex, "disabled": *item.Disabled, "success": items[index]["success"],
+		})
+	}
+	if _, err := model.RecordManagementAuditDurable(c.Request.Context(), buildAuditDraft(snapshotAuditActor(c), "cpa.credentials.status", map[string]any{
+		"source_id": sourceID, "items": auditItems, "verification_method": "session",
+	})); err != nil {
+		writeCPAError(c, err)
+		return
+	}
+	markAuditLogged(c)
+	common.ApiSuccess(c, gin.H{"items": items})
 }
 
 func cpaErrorInfo(err error) (status int, code, class, message string) {

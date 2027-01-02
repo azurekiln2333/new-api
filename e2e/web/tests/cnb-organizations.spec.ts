@@ -71,14 +71,37 @@ for (const width of [1440, 375]) {
           name: `Details #${accountId}: ${org}`,
         })
         await expect(row).toBeVisible()
+        // Design 12-24 rule 9: at 375 the row is a single-column card with no
+        // table header, and the page never scrolls horizontally.
+        if (width < 640) {
+          await expect(page.getByRole('columnheader')).toHaveCount(0)
+          await expect(page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).resolves.toBe(true)
+          const cardBox = (await row.boundingBox())!
+          expect(cardBox.width).toBeLessThanOrEqual(width)
+          expect(cardBox.x).toBeGreaterThanOrEqual(0)
+          expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(width)
+          await expect(row.evaluate((element) => element.scrollWidth <= element.clientWidth)).resolves.toBe(true)
+        }
         await expect(row).toContainText('CNB')
         await expect(row).toContainText('Unknown')
         await expect(row).not.toContainText('synthetic-workspace-api-key')
 
-        // Every row action is the same icon-only control with an accessible
-        // name; no row mixes text buttons with glyphs.
+        // The row keeps its icon-only Edit and More actions; Manage, group,
+        // tags, Pin, Hide and Delete live in the row's More menu.
+        const edit = row.getByRole('button', { name: 'Edit', exact: true })
+        await expect(edit).toBeVisible()
+        await expect(edit).toHaveAttribute('aria-label', 'Edit')
+        await expect(edit).toHaveText('')
+        await expect(
+          row.getByRole('button', { name: 'Test', exact: true })
+        ).toHaveCount(0)
+        // Design 12-24 rule 4: the More trigger is an icon-only button named
+        // by aria-label. The account row menu trigger is `More actions for <name>`.
+        const rowMore = row.getByRole('button', { name: `More actions for ${org}`, exact: true })
+        await expect(rowMore).toHaveAttribute('aria-label', `More actions for ${org}`)
+        await expect(rowMore).toHaveText('')
+        await rowMore.click()
         for (const name of [
-          'Edit',
           'Manage',
           'Change group',
           'Edit tags',
@@ -86,14 +109,11 @@ for (const width of [1440, 375]) {
           'Hide',
           'Delete',
         ]) {
-          const action = row.getByRole('button', { name, exact: true })
+          const action = page.getByRole('menuitem', { name, exact: true })
           await expect(action).toBeVisible()
-          await expect(action).toHaveAttribute('aria-label', name)
-          await expect(action).toHaveText('')
+          await expect(action).toHaveText(name)
         }
-        await expect(
-          row.getByRole('button', { name: 'Test', exact: true })
-        ).toHaveCount(0)
+        await page.keyboard.press('Escape')
 
         await row.getByText(org, { exact: true }).click()
         const details = page.getByRole('dialog', {

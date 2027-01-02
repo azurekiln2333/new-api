@@ -871,6 +871,7 @@ jobs:
           for DIALECT in sqlite mysql postgres; do
             LOG_FILE="$OUTPUT_DIR/$DIALECT.jsonl"
             TEST_CPA_DIALECT="$DIALECT" go test -race -json -p 1 -count=1 ./router -run '^(TestCPA|TestPublicKeyUsageLookup|TestR90VerifyRoleBranchesThroughRouter$)' 2>&1 | tee "$LOG_FILE"
+            TEST_CPA_DIALECT="$DIALECT" TEST_TASK_DB_DIALECT="$DIALECT" go test -json -p 1 -count=1 ./model -run '^(TestCPAUsageSnapshotDatabaseMatrix|TestCPAUsageSnapshotRefreshQueue|TestBatchUpdateAccounts)$' 2>&1 | tee "$OUTPUT_DIR/model-$DIALECT.jsonl"
           done
           python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
           import collections
@@ -893,6 +894,13 @@ jobs:
               "TestCPAUsageCredentialRefusalDoesNotRejectManagementKey",
               "TestCPAUsageProviderFailuresKeepManagementAdmissionOpen",
               "TestCPAUsageUnknownManagementEnvelopeKeepsAdmissionClosed",
+              "TestCPAUsageSnapshotsPersistAndAppearOnCredentials",
+              "TestCPABatchRefreshUsageAcceptsMixedLocalAndCPA",
+              "TestCPABatchUpdateAccountsAndCpaToggle",
+              "TestCPACredentialStatusToggle",
+              "TestCPAUsageSnapshotDatabaseMatrix",
+              "TestCPAUsageSnapshotRefreshQueue",
+              "TestBatchUpdateAccounts",
               "TestCPACredentialDisplayRedactsControlObfuscatedManagementKey",
               "TestCPAUnknownOutcomeProbeKeepsFenceUntilValidatedSuccess",
               "TestCPAOrdinaryOptionsRejectDatabaseEquivalentProtectedKeys",
@@ -932,18 +940,19 @@ jobs:
           for dialect in ("sqlite", "mysql", "postgres"):
               passed = collections.Counter()
               rejected = []
-              for line in (output / f"{dialect}.jsonl").read_text().splitlines():
-                  try:
-                      event = json.loads(line)
-                  except json.JSONDecodeError:
-                      continue
-                  if event.get("Package") != "github.com/QuantumNous/new-api/router":
-                      continue
-                  name, action = event.get("Test", ""), event.get("Action")
-                  if action == "pass":
-                      passed[name] += 1
-                  elif action in ("skip", "fail"):
-                      rejected.append((name, action))
+              for file_name in (f"{dialect}.jsonl", f"model-{dialect}.jsonl"):
+                  for line in (output / file_name).read_text().splitlines():
+                      try:
+                          event = json.loads(line)
+                      except json.JSONDecodeError:
+                          continue
+                      if event.get("Package") != "github.com/QuantumNous/new-api/router" and event.get("Package") != "github.com/QuantumNous/new-api/model":
+                          continue
+                      name, action = event.get("Test", ""), event.get("Action")
+                      if action == "pass":
+                          passed[name] += 1
+                      elif action in ("skip", "fail"):
+                          rejected.append((name, action))
               missing = sorted(name for name in required if passed[name] != 1)
               if missing or rejected:
                   raise SystemExit(f"{dialect}: missing/repeated required passes={missing}; skipped/failed={rejected}")
